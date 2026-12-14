@@ -59,16 +59,7 @@ function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T |
  * `Session.interrupt` returns false when nothing runs in this process (a retry that started cancelled).
  * End any claimed turn with OpenCode's own events and release its claim atomically so no later sweep resumes it.
  */
-async function interruptClaimed(
-  host: BootedHost,
-  id: SessionMessage.ID,
-  ended: { signal: AbortSignal },
-): Promise<void> {
-  try {
-    await host.run(host.session.cancelInbox({ sessionID: SESSION_ID, inboxID: id }), ended);
-  } catch (err) {
-    if (!isNotFound(err) && !isInboxConflict(err)) throw err;
-  }
+async function interruptClaimed(host: BootedHost, ended: { signal: AbortSignal }): Promise<void> {
   const suspended = await host.run(host.store.listSuspended(), ended);
   if (!suspended.includes(SESSION_ID)) return;
   const all = await host.run(host.session.messages({ sessionID: SESSION_ID, order: 'asc' }), ended);
@@ -230,12 +221,22 @@ export function ask(
           );
         }
         if (!endedSignal.aborted) {
-          // Cancellation: interrupt a running turn, or end a claimed one, so no later sweep resumes it.
+          // Take this turn's queued prompt back first so an attempt end between steps can only leave an earlier turn
+          // (which the next sweep handles), then interrupt a running turn or end a claimed one.
           try {
+            await host.run(
+              host.session.cancelInbox({ sessionID: SESSION_ID, inboxID: id }).pipe(
+                Effect.catchIf(
+                  (err) => isNotFound(err) || isInboxConflict(err),
+                  () => Effect.void,
+                ),
+              ),
+              ended,
+            );
             if (await host.run(host.session.interrupt(SESSION_ID), ended)) {
               await host.run(host.session.wait(SESSION_ID), ended);
             } else {
-              await interruptClaimed(host, id, ended);
+              await interruptClaimed(host, ended);
             }
           } catch {
             // Attempt ended while interrupting, or the session was already gone.

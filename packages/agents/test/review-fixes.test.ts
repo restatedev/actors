@@ -412,7 +412,7 @@ describe('OpenCode fixes (AG-2, AG-3, AG-4, AG-5, C1, M-AG5)', () => {
     expect(capturedSignal?.aborted).toBe(true);
   });
 
-  it('C1 & AG-5: retry with prompt already in inbox succeeds without conflict, and orphaned user message does not hang', async () => {
+  it('retry with prompt already in inbox succeeds without conflict', async () => {
     const object = objectOf(ocObj, async () => undefined);
     const opts = {
       config: { default_agent: 'build' },
@@ -452,6 +452,41 @@ describe('OpenCode fixes (AG-2, AG-3, AG-4, AG-5, C1, M-AG5)', () => {
     const answer = await object.run('inv-queued', (ctx) => opencodeAsk(ctx, opts, 'Hello', { requestId: 'queued' }))
       .result;
     expect(answer).toBe('From inbox');
+  }, 30_000);
+
+  it('orphaned user message with no active execution rejects with unanswered: no active execution instead of hanging', async () => {
+    const object = objectOf(ocObj, async () => undefined);
+    const opts = {
+      config: { default_agent: 'build' },
+      model: MODEL,
+      agent: 'build',
+      fetch: scriptedFetch,
+      plugins: [scriptedPlugin],
+    };
+    // Promote a user message, kill the attempt mid-model-request, then release the claim without writing an idle record.
+    const inModel = Promise.withResolvers<void>();
+    script.reply = (_req, signal) =>
+      new Promise((_resolve, reject) => {
+        inModel.resolve();
+        signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+      });
+    const first = object.run('inv-seed', (ctx) => opencodeAsk(ctx, opts, 'Hello', { requestId: 'orphan' }));
+    await inModel.promise;
+    first.kill();
+    await first.result.catch(() => {});
+
+    await object.run('release-claim', async (ctx) => {
+      const host = await bootOpenCode(database(ctx.db, 'opencode'), opts);
+      try {
+        await host.run(host.store.release('ses_main' as Session.ID));
+      } finally {
+        await host.close();
+      }
+    }).result;
+
+    await expect(
+      object.run('inv-orphan', (ctx) => opencodeAsk(ctx, opts, 'Hello', { requestId: 'orphan' })).result,
+    ).rejects.toMatchObject({ name: 'TerminalError', message: 'unanswered: no active execution' });
   }, 30_000);
 });
 
