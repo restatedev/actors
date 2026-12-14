@@ -101,7 +101,20 @@ test('[S-5] a context has the key, the request, the database, calls, cancel, wor
     views: { db: async (ctx) => Object.keys(ctx.db).toSorted() },
   });
   assert.deepEqual(await invoke(seen, 'keys', fakeHost({ map, service: 'seen' })), {
-    ctx: ['cancel', 'db', 'invocation', 'key', 'request', 'rpc', 'send', 'span', 'stoppable', 'suspendable', 'working'],
+    ctx: [
+      'cancel',
+      'db',
+      'invocation',
+      'invocationOf',
+      'key',
+      'request',
+      'rpc',
+      'send',
+      'span',
+      'stoppable',
+      'suspendable',
+      'working',
+    ],
     db: ['execute', 'get', 'query', 'transaction', 'values'],
   });
   assert.deepEqual(await invoke(seen, 'db', fakeHost({ map, service: 'seen' })), ['get', 'query', 'values']);
@@ -261,14 +274,14 @@ test("[S-41][S-42][S-43] on an attempt not served by Restate, ctx.invocation's s
     handlers: {
       stored: async (ctx) => ctx.invocation.storage.get('next'),
       signalled: async (ctx) => ctx.invocation.signal('go').readAt(0),
-      sent: async (ctx) => ctx.invocation('inv_1aGuEfH1fC0F1tDaHYyy2FfUD7DhkVvjSl').signal('go').resolve(1),
+      sent: async (ctx) => ctx.invocationOf('inv_1aGuEfH1fC0F1tDaHYyy2FfUD7DhkVvjSl').signal('go').resolve(1),
     },
   });
   for (const handler of ['stored', 'signalled', 'sent']) {
     await assert.rejects(
       invoke(waiting, handler, fakeHost({ map: new Map(), service: 'waiting' })),
       (error: Error) =>
-        error instanceof restate.TerminalError && /needs an attempt served by Restate/.test(error.message),
+        error instanceof restate.TerminalError && /need an attempt served by Restate/.test(error.message),
     );
   }
 });

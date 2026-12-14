@@ -138,7 +138,8 @@ interface SessionContext {
   stoppable<T>(fn: (signal: AbortSignal) => T | Promise<T>): Promise<T>; // the same, with a stop signal
   suspendable<T>(fn: () => T | Promise<T>): Promise<T>; // the scopes around fn stop keeping the attempt alive
   span<T>(name: string, fn: () => Promise<T>): Promise<T>; // fn's calls, sends and commits nested in a span of Restate's UI
-  readonly invocation: Invocation; // this invocation's storage and signals; invocation(id): send another a signal
+  readonly invocation: Invocation; // this invocation's storage and signals
+  readonly invocationOf: (invocationId: string) => InvocationReference; // another invocation: signal(name).resolve(payload) or .reject(reason)
 }
 
 interface ViewContext {
@@ -153,7 +154,7 @@ interface ViewContext {
 Neither has the object's key/value state, `run`, `sleep`, awakeables or
 promises: the database is a session's only state. A handler's `invocation`
 holds what belongs to its invocation alone, a key/value storage and the
-signals the invocation received, and `invocation(id)` sends another
+signals the invocation received, and `invocationOf(id)` sends another
 invocation a signal ([signals](../../docs/sessions/signals.md)). You can await their
 operations concurrently, with `Promise.all` or `Promise.race`.
 

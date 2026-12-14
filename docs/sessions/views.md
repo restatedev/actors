@@ -75,7 +75,7 @@ sequenceDiagram
 ## What a view can do
 
 - `ctx.key`, `ctx.request`, `ctx.db` with `query`, `get` and `values`, `ctx.rpc` and `ctx.cancel`. Nothing else: no
-  `send`, `working`, `stoppable`, `suspendable`, `invocation`, `execute` or `transaction`.
+  `send`, `working`, `stoppable`, `suspendable`, `invocation`, `invocationOf`, `execute` or `transaction`.
 - A writing statement through `query` fails with an SQL error, which reaches the view as a `TerminalError`: the view's
   database is read-only.
 - `ctx.cancel` lets a view stop a handler of its own key ([cancellation](cancellation.md#example)).

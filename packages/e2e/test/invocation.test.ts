@@ -1,8 +1,9 @@
 // A handler's `ctx.invocation` against a real Restate server: its storage
 // across a retry and a suspension, and the signals it received, read by index
 // before and while it waits, again by a retry, and through a process that goes
-// away between acting on one and storing the position; the signals it sends,
-// awaited until applied; and the docs' example (packages/examples/docs/signals.ts).
+// away between acting on one and storing the position; the signals it sends
+// (`ctx.invocationOf`), awaited until applied; and the docs' example
+// (packages/examples/docs/signals.ts).
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as restate from '@restatedev/sessions';
 import { goAway } from '@restatedev/sessions/internal';
@@ -59,10 +60,11 @@ const inbox = restate.sessionObject({
     reads: async (ctx: restate.SessionContext, count: number) =>
       Promise.all(Array.from({ length: count }, (_, i) => ctx.invocation.signal('item').readAt(i))),
     /** Sends `item` to `target`. */
-    sends: async (ctx: restate.SessionContext, target: string) => ctx.invocation(target).signal('item').resolve('late'),
+    sends: async (ctx: restate.SessionContext, target: string) =>
+      ctx.invocationOf(target).signal('item').resolve('late'),
     /** Sends `item` to `target`, then waits at a gate the test holds. */
     sendsThenWaits: async (ctx: restate.SessionContext, target: string) => {
-      await ctx.invocation(target).signal('item').resolve('applied');
+      await ctx.invocationOf(target).signal('item').resolve('applied');
       await ctx.working(() => gate(`sends/${ctx.request.id}`));
     },
     /** Sends `item` to `target`, from a transaction that then rolls back; what the transaction wrote. */
@@ -70,7 +72,7 @@ const inbox = restate.sessionObject({
       await ctx.db
         .transaction(async (tx) => {
           await tx.execute("INSERT INTO acts VALUES (0, 'rolled back', 1)");
-          await ctx.invocation(target).signal('item').resolve('from the transaction');
+          await ctx.invocationOf(target).signal('item').resolve('from the transaction');
           throw new restate.TerminalError('roll back');
         })
         .catch(() => {});
@@ -78,14 +80,14 @@ const inbox = restate.sessionObject({
     },
     /** Sends `item` to `target` on every attempt; attempt 1 then fails. */
     sendsOnEachAttempt: async (ctx: restate.SessionContext, target: string) => {
-      await ctx.invocation(target).signal('item').resolve(`from attempt ${ctx.request.attempt}`);
+      await ctx.invocationOf(target).signal('item').resolve(`from attempt ${ctx.request.attempt}`);
       if (ctx.request.attempt === 1) throw new Error('once more');
     },
     /** Marks its start, waits until the invocation is cancelled, then sends `item` to `target` and answers. */
     sendsCancelled: async (ctx: restate.SessionContext, target: string) => {
       reading.add(ctx.request.id);
       await ctx.stoppable((stop) => new Promise((resolve) => stop.addEventListener('abort', resolve)));
-      await ctx.invocation(target).signal('item').resolve('after the cancellation');
+      await ctx.invocationOf(target).signal('item').resolve('after the cancellation');
       return 'sent';
     },
     /** What its own invocation's storage holds under `seen`. */

@@ -1,7 +1,8 @@
 // The driver of an attempt (`src/driver.ts`) over a VM of the test's: which
 // waits a cancellation rejects or refuses, the heartbeat interval as the
 // attempt starts, what a timer can hold, when an attempt Restate shut down
-// counts as one nothing kept alive, and a handler's `ctx.invocation` over it.
+// counts as one nothing kept alive, and a handler's `ctx.invocation` and
+// `ctx.invocationOf` over it.
 // The VM here makes handles and hands back the notifications the test queues;
 // everything on the wire is in packages/e2e/test.
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -138,7 +139,7 @@ const unused = () => {
   throw new Error('not in this test');
 };
 
-const invocationOn = (driver: AttemptDriver, serde?: restate.Serde<unknown>) => {
+const contextOn = (driver: AttemptDriver, serde?: restate.Serde<unknown>) => {
   const host: AttemptHost = {
     key: 'k',
     request: {} as restate.SessionRequest,
@@ -148,14 +149,14 @@ const invocationOn = (driver: AttemptDriver, serde?: restate.Serde<unknown>) => 
     send: unused,
     cancel: unused,
   };
-  return contextOf(host, memoryDatabase(), serde === undefined ? undefined : { serde }).invocation;
+  return contextOf(host, memoryDatabase(), serde === undefined ? undefined : { serde });
 };
 
 it("[S-41][S-42][S-43] a handler's ctx.invocation over the driver: storage and signals in JSON whatever the handler's serde, a key never set read as null, a signal read anew at every call, one with nothing as undefined, a failure as its TerminalError; a send resolves once applied, a string rejection a TerminalError of code 500", async () => {
   const vm = new TestVm();
   const driver = attemptOn(vm);
   // A handler whose serde is not JSON.
-  const invocation = invocationOn(driver, restate.serde.binary);
+  const { invocation, invocationOf } = contextOn(driver, restate.serde.binary);
   const { storage } = invocation;
   storage.set('next', 3);
   storage.set('order', { sku: 'a', qty: 2 });
@@ -164,7 +165,7 @@ it("[S-41][S-42][S-43] a handler's ctx.invocation over the driver: storage and s
   const keys = storage.keys();
   const approvals = invocation.signal<string>('approval');
   const [first, empty, failed] = [0, 1, 2].map((i) => approvals.readAt(i));
-  const target = invocation('inv_1').signal('approval');
+  const target = invocationOf('inv_1').signal('approval');
   const sends = [
     target.resolve({ ok: true }),
     target.reject('no'),
@@ -211,7 +212,7 @@ it("[S-41][S-42][S-43] a handler's ctx.invocation over the driver: storage and s
 it('[S-42] a signal payload that is not JSON rejects readAt with a TerminalError of code 400', async () => {
   const vm = new TestVm();
   const driver = attemptOn(vm);
-  const read = invocationOn(driver).signal('item').readAt(0);
+  const read = contextOn(driver).invocation.signal('item').readAt(0);
   vm.answer('signal item#0', { kind: 'success', bytes: Buffer.from('not-json{') });
   await tick(driver);
   const error = await read.then(
@@ -225,7 +226,7 @@ it('[S-42] a signal payload that is not JSON rejects readAt with a TerminalError
 it('[S-13][S-41] ctx.invocation.storage set and clear are dropped after the attempt ended, and still throw an invalid input on a live attempt', async () => {
   const vm = new TestVm();
   const driver = attemptOn(vm);
-  const { storage } = invocationOn(driver);
+  const { storage } = contextOn(driver).invocation;
   vm.setState = (_scope, key) => {
     if (key === '') throw new Error('INVALID_INPUT 400: empty state key');
     vm.made.push(`set ${key}`);

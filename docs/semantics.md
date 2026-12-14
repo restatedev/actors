@@ -123,7 +123,7 @@ endpoint that binds a session object hands out its request handler. Source:
 
 **S-5.** A view's context has `key`, `request`, `db` (`query`, `get`,
 `values`), `rpc` and `cancel`, and nothing else: no `send`, `working`,
-`stoppable`, `suspendable`, `span`, `invocation`, `execute` or
+`stoppable`, `suspendable`, `span`, `invocation`, `invocationOf`, `execute` or
 `transaction`. Its session runs `PRAGMA query_only = 1`, and the addon opens
 it as a reader, which refuses a write too: a writing statement through
 `query` fails with an `SqlError` (either alone refuses it), which reaches the
@@ -589,7 +589,7 @@ write that follows it leaves the commit without the write, and the next
 attempt finds the one and not the other. A view's context has no
 `invocation` (S-5); on an attempt with no VM (a test's), each of the four
 throws a `TerminalError`. Who sees it, and for how long, is A-50. Source:
-`packages/sessions/src/object.ts` `invocationOf`, `driverOf`;
+`packages/sessions/src/object.ts` `ownInvocation`, `driverOf`;
 `packages/sessions/src/driver.ts` `AttemptDriver.stateGet`,
 `AttemptDriver.stateSet`, `AttemptDriver.stateClear`, `AttemptDriver.tell`,
 `AttemptDriver.stateKeys`; `packages/sessions/native/src/node.rs`
@@ -607,11 +607,11 @@ message. A read is a wait on Restate for another's result, as a `ctx.rpc`
 result is (S-18, S-19, S-11). A view's context has no `invocation` (S-5);
 on an attempt with no VM, `readAt` throws a `TerminalError`. Which signal a
 read finds is A-51. Source: `packages/sessions/src/object.ts`
-`invocationOf`; `packages/sessions/src/driver.ts` `AttemptDriver.signalRead`,
+`ownInvocation`; `packages/sessions/src/driver.ts` `AttemptDriver.signalRead`,
 `AttemptDriver.issue`. Read: `restate-sdk-shared-core@b0db3a8`
 `src/explicit_recovery/vm/transitions/actions.rs` `CmdSignalRead`.
 
-**S-43.** `ctx.invocation(invocationId).signal(name)` returns a reference
+**S-43.** `ctx.invocationOf(invocationId).signal(name)` returns a reference
 with `resolve(payload)` and `reject(reason)`. Each makes one signal send to
 that invocation, wanting its result, and returns a promise that resolves once
 Restate applied the send (A-52): `resolve` sends the payload written as JSON,
@@ -623,7 +623,7 @@ A send is a send for a cancellation (S-20). Made in a transaction's body, it
 is sent at once, apart from the commit's atomic group, and stays sent when
 the transaction rolls back: the addon's commit carries the transaction's
 calls' sends alone (`VmCommit`). Every attempt that reaches a send sends
-again. A view's context has no `invocation` (S-5). Source:
+again. A view's context has no `invocationOf` (S-5). Source:
 `packages/sessions/src/object.ts` `referenceTo`;
 `packages/sessions/src/driver.ts` `AttemptDriver.signalSend`,
 `AttemptDriver.ask`; `packages/sessions/native/src/node.rs` `VmCommit`.
