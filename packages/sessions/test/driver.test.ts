@@ -8,8 +8,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as restate from '@restatedev/sessions';
 import { contextOf, type AttemptHost } from '@restatedev/sessions/internal';
 import { AttemptDriver, heartbeatMs, MAX_TIMER_MS } from '../src/driver.ts';
+import { CONTENT_TYPE, serveSession, type Stream } from '../src/handler.ts';
 import { Vm, type VmNotification } from '../src/vm.ts';
-import { memoryDatabase } from './support.ts';
+import { memoryDatabase, sqlAttempt } from './support.ts';
 
 /** A VM that records the actions made, numbers their handles, and returns the notifications queued. */
 class TestVm {
@@ -137,21 +138,24 @@ const unused = () => {
   throw new Error('not in this test');
 };
 
-it("[S-41][S-42][S-43] a handler's ctx.invocation over the driver: storage and signals in JSON whatever the handler's serde, a key never set read as null, a signal read anew at every call, one with nothing as undefined, a failure as its TerminalError; a send resolves once applied, a string rejection a TerminalError of code 500", async () => {
-  const vm = new TestVm();
-  const driver = attemptOn(vm);
-  const request = {} as restate.SessionRequest;
+const invocationOn = (driver: AttemptDriver, serde?: restate.Serde<unknown>) => {
   const host: AttemptHost = {
     key: 'k',
-    request,
+    request: {} as restate.SessionRequest,
     stop: driver.stop,
     driver,
     call: unused,
     send: unused,
     cancel: unused,
   };
+  return contextOf(host, memoryDatabase(), serde === undefined ? undefined : { serde }).invocation;
+};
+
+it("[S-41][S-42][S-43] a handler's ctx.invocation over the driver: storage and signals in JSON whatever the handler's serde, a key never set read as null, a signal read anew at every call, one with nothing as undefined, a failure as its TerminalError; a send resolves once applied, a string rejection a TerminalError of code 500", async () => {
+  const vm = new TestVm();
+  const driver = attemptOn(vm);
   // A handler whose serde is not JSON.
-  const { invocation } = contextOf(host, memoryDatabase(), { serde: restate.serde.binary });
+  const invocation = invocationOn(driver, restate.serde.binary);
   const { storage } = invocation;
   storage.set('next', 3);
   storage.set('order', { sku: 'a', qty: 2 });
@@ -202,6 +206,112 @@ it("[S-41][S-42][S-43] a handler's ctx.invocation over the driver: storage and s
     'send inv_1 approval 403 denied',
     'signal approval#0',
   ]);
+});
+
+it('[S-42] a signal payload that is not JSON rejects readAt with a TerminalError of code 400', async () => {
+  const vm = new TestVm();
+  const driver = attemptOn(vm);
+  const read = invocationOn(driver).signal('item').readAt(0);
+  vm.answer('signal item#0', { kind: 'success', bytes: Buffer.from('not-json{') });
+  await tick(driver);
+  const error = await read.then(
+    () => undefined,
+    (caught: unknown) => caught,
+  );
+  expect(error).toBeInstanceOf(restate.TerminalError);
+  expect((error as restate.TerminalError).code).toBe(400);
+});
+
+it('[S-13][S-41] ctx.invocation.storage set and clear are dropped after the attempt ended, and still throw an invalid input on a live attempt', async () => {
+  const vm = new TestVm();
+  const driver = attemptOn(vm);
+  const { storage } = invocationOn(driver);
+  vm.setState = (_scope, key) => {
+    if (key === '') throw new Error('INVALID_INPUT 400: empty state key');
+    vm.made.push(`set ${key}`);
+  };
+  vm.clearState = (_scope, key) => {
+    if (key === '') throw new Error('INVALID_INPUT 400: empty state key');
+    vm.made.push(`clear ${key}`);
+  };
+  expect(() => storage.set('', 1)).toThrow(restate.TerminalError);
+  expect(() => storage.clear('')).toThrow(restate.TerminalError);
+  await shutDown(vm, driver);
+  expect(() => storage.set('k', 1)).not.toThrow();
+  expect(() => storage.clear('k')).not.toThrow();
+  expect(vm.made).toEqual([]);
+});
+
+it('[S-30] ctx.send and tx.send reject a negative or non-finite delay with a TerminalError of code 400 and send nothing', async () => {
+  const target = restate.service({ name: 'Target', handlers: { go: async () => {} } });
+  const badDelays = [-1, { milliseconds: -5 }, Number.NaN, Number.POSITIVE_INFINITY] as const;
+
+  const ctxErrors: unknown[] = [];
+  const caller = restate.sessionObject({
+    name: 'DelayCaller',
+    handlers: {
+      run: async (ctx) => {
+        for (const delay of badDelays) {
+          try {
+            ctx.send(target, { delay }).go();
+          } catch (error) {
+            ctxErrors.push(error);
+          }
+        }
+        return 'ok';
+      },
+    },
+  });
+  const frameTypes: number[] = [];
+  const done = Promise.withResolvers<void>();
+  const stream: Stream = {
+    headers: { 'content-type': CONTENT_TYPE },
+    body: {
+      async *[Symbol.asyncIterator]() {
+        yield START;
+        await done.promise;
+      },
+    },
+    writeHead() {},
+    write(chunk) {
+      const buf = Buffer.from(chunk);
+      for (let offset = 0; offset + 8 <= buf.length;) {
+        const type = buf.readUInt16BE(offset);
+        frameTypes.push(type);
+        if (type === 0x0003) done.resolve();
+        offset += 8 + buf.readUInt32BE(offset + 4);
+      }
+    },
+    close() {
+      done.resolve();
+    },
+  };
+  await serveSession(caller, 'run', stream);
+  expect(ctxErrors).toHaveLength(badDelays.length);
+  for (const error of ctxErrors) {
+    expect(error).toBeInstanceOf(restate.TerminalError);
+    expect((error as restate.TerminalError).code).toBe(400);
+  }
+  // Only the final EndMessage (0x0003) is emitted: no send action frame was written.
+  expect(frameTypes).toEqual([0x0003]);
+
+  const sent: restate.GenericSend<Uint8Array>[] = [];
+  const attempt = sqlAttempt({ map: new Map(), send: (s) => void sent.push(s) });
+  await attempt.end(() =>
+    attempt.db.transaction(async (tx) => {
+      for (const delay of badDelays) {
+        let caught: unknown;
+        try {
+          tx.send(target, { delay }).go();
+        } catch (error) {
+          caught = error;
+        }
+        expect(caught).toBeInstanceOf(restate.TerminalError);
+        expect((caught as restate.TerminalError).code).toBe(400);
+      }
+    }),
+  );
+  expect(sent).toEqual([]);
 });
 
 describe('the heartbeat interval', () => {

@@ -131,4 +131,3 @@ sequenceDiagram
 - [A-9](../semantics.md#restate), [A-11](../semantics.md#restate),
   [A-45](../semantics.md#further-framework-and-storage-assumptions): keys and their retention (not for a workflow's
   `run`), commands stored in order, one keyed client.
-- [Known limits](../semantics.md#7-known-limits-and-open-decisions): the S-31, S-32 row.
