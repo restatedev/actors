@@ -4,6 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import * as restate from '@restatedev/sessions';
 import { database, invoke } from '@restatedev/sessions/internal';
+import { handlerEntry } from '../src/object.ts';
 import { fakeHost } from './support.ts';
 
 const notes = restate.sessionObject({
@@ -65,6 +66,19 @@ describe('__query', () => {
       expect((error as restate.TerminalError).code).toBe(400);
     }
     expect(((await query({ sql: 'SELECT count(*) AS n FROM notes' })) as { rows: unknown }).rows).toEqual([[2]]);
+  });
+
+  it('speaks JSON whatever the serde of the object or of the endpoint', () => {
+    const bytes: restate.Serde<unknown> = {
+      contentType: 'application/octet-stream',
+      serialize: (value) => value as Uint8Array,
+      deserialize: (data) => data,
+    };
+    const binary = restate.sessionObject({ name: 'query-binary', options: { serde: bytes }, handlers: {} });
+    for (const run of [handlerEntry(binary, '__query'), handlerEntry(notes, '__query', { serde: bytes })]) {
+      expect(run?.inputSerde).toBe(restate.serde.json);
+      expect(run?.outputSerde).toBe(restate.serde.json);
+    }
   });
 
   it("reads one of the key's other databases", async () => {

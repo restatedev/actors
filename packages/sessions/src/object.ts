@@ -610,7 +610,8 @@ export function sessionObject<
     fn: async () => undefined,
     view: true,
     query: true,
-    options: {},
+    // JSON whatever the object's or the endpoint's serde: the runtime sends JSON and the UI reads JSON.
+    options: { serde: restate.serde.json },
     objectOptions: options,
     object,
   });
