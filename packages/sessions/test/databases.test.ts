@@ -98,4 +98,23 @@ describe("a key's other database", () => {
     await attempt.end(async () => {});
     expect(() => database(attempt.db, 'library')).toThrow(/ended/);
   });
+
+  it('resolves a name by the attempt’s root, whatever database handle is passed', async () => {
+    const map = new Map<string, Uint8Array>();
+    const attempt = sqlAttempt({ map });
+    const rows = await attempt.end(async () => {
+      const a = database(attempt.db, 'a');
+      const b1 = database(attempt.db, 'b');
+      const b2 = database(a, 'b');
+      expect(b2).toBe(b1);
+      expect(database(a, 'a')).toBe(a);
+      await b1.execute('CREATE TABLE t (v TEXT)');
+      await b1.execute("INSERT INTO t VALUES ('first')");
+      expect(await b2.values('SELECT v FROM t')).toEqual([['first']]);
+      await b1.execute("INSERT INTO t VALUES ('second')");
+      await b2.execute("INSERT INTO t VALUES ('third')");
+      return b1.values('SELECT v FROM t ORDER BY rowid');
+    });
+    expect(rows).toEqual([['first'], ['second'], ['third']]);
+  });
 });

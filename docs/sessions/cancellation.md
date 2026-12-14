@@ -122,9 +122,10 @@ const draft = {
 };
 ```
 
-- `ctx.cancel(id)` issues the cancellation at once and returns nothing; handlers and views both have it. An id that
-  does not start with `inv` throws a `TerminalError`. A retry cancels again: get the id from something every attempt
-  reads the same (a call with an idempotency key, the input), not from what is running at that moment.
+- `ctx.cancel(id)` issues the cancellation at once and returns nothing; handlers and views both have it. An id that is
+  not an invocation id in Restate's format throws a `TerminalError` of code 400 at once, and nothing is sent. A retry
+  cancels again: get the id from something every attempt reads the same (a call with an idempotency key, the input), not
+  from what is running at that moment.
 - A kill, through Restate's admin API, is not a cancellation: it ends the invocation at once, and the handler learns
   nothing of it. Use it when a handler does not stop; [agents](../agents/turns.md#how-a-turn-ends) says what a killed
   turn leaves.

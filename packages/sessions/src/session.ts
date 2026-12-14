@@ -390,7 +390,7 @@ export class Attempt {
   /** {@link end} began: the other databases are ending. */
   private ending = false;
 
-  constructor(host: AttemptHost, view: boolean, config: ObjectConfig = {}, name?: string) {
+  constructor(host: AttemptHost, view: boolean, config: ObjectConfig = {}, name?: string, root?: Attempt) {
     this.host = host;
     this.view = view;
     this.config = config;
@@ -406,7 +406,7 @@ export class Attempt {
       transaction: (body) => this.asked(() => this.transaction(body)),
     };
     ensuring(this.db, (schemas) => this.asked(() => this.call((db) => this.ensureSchemas(db, schemas))));
-    ATTEMPT.on(this.db, this);
+    ATTEMPT.on(this.db, root ?? this);
   }
 
   /**
@@ -426,7 +426,8 @@ export class Attempt {
   database(name: string): Database {
     if (this.ended || this.ending) throw new Error('the handler has ended: its SQL session is closed');
     let other = this.databases.get(name);
-    if (other === undefined) this.databases.set(name, (other = new Attempt(this.host, this.view, this.config, name)));
+    if (other === undefined)
+      this.databases.set(name, (other = new Attempt(this.host, this.view, this.config, name, this)));
     return other.db;
   }
 

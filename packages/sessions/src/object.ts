@@ -388,7 +388,14 @@ function invocationOf(host: AttemptHost): Invocation {
         quiet(
           driverOf(host)
             .signalRead(name, index)
-            .then((bytes) => json.deserialize(bytes) as T),
+            .then((bytes) => {
+              try {
+                return json.deserialize(bytes) as T;
+              } catch (error) {
+                const message = error instanceof Error ? error.message : String(error);
+                throw new restate.TerminalError(`failed to deserialize the signal: ${message}`, { errorCode: 400 });
+              }
+            }),
         ),
     }),
   };

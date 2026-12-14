@@ -46,7 +46,7 @@ import {
   type VmNotification,
 } from './vm.ts';
 
-/** Restate's inactivity timeout when neither the handler nor its object sets one: the server's default. */
+/** Restate's inactivity timeout when the handler, its object and the endpoint's default service options set none: the server's default. */
 export const DEFAULT_INACTIVITY_TIMEOUT_MS = 60_000;
 
 /** The longest delay a timer holds: Node runs a longer one after 1 ms. */
@@ -61,8 +61,8 @@ export const MAX_TIMER_MS = 2 ** 31 - 1;
  *
  * Restate shuts down an attempt it has heard nothing from for its inactivity
  * timeout, and a third of it leaves room for a late beat. A timeout set only
- * on the server, or on the endpoint's default service options, is not seen
- * here: a deployment that shortens it there must shorten this with it.
+ * on the server or through the admin API is not seen here: a deployment that
+ * shortens it there must shorten this with it.
  */
 export function heartbeatMs(inactivityTimeoutMs?: number): number {
   const set = Number(process.env.RESTATE_SESSIONS_HEARTBEAT);
@@ -158,8 +158,8 @@ export interface AttemptOptions {
   explicitCancellation?: boolean;
   /**
    * Restate's inactivity timeout for this handler, in milliseconds, as the
-   * handler or its object sets it: the heartbeat interval is a third of it
-   * (see {@link heartbeatMs}).
+   * handler, its object or the endpoint's default service options set it:
+   * the heartbeat interval is a third of it (see {@link heartbeatMs}).
    */
   inactivityTimeoutMs?: number;
 }
@@ -637,11 +637,11 @@ export class AttemptDriver {
   }
 
   stateSet(key: string, value: Uint8Array): void {
-    this.act((vm) => vm.setState('invocation', key, value, false, this.optionsOf(key)));
+    this.tell((vm) => vm.setState('invocation', key, value, false, this.optionsOf(key)));
   }
 
   stateClear(key: string): void {
-    this.act((vm) => vm.clearState('invocation', key, false, this.optionsOf(key)));
+    this.tell((vm) => vm.clearState('invocation', key, false, this.optionsOf(key)));
   }
 
   stateKeys(): Promise<string[]> {
