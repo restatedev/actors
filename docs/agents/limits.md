@@ -164,6 +164,11 @@ call that must not happen after a cancellation.
 
 ## OpenCode
 
+**A key keeps the `model` and `agent` of its first turn.** `options.model` and
+`options.agent` are passed to OpenCode when `ses_main` is created on a key's
+first `ask`; deploying or calling `ask` later with another model or agent does
+not change keys that already have a session.
+
 **`messages()` must run in a handler and runs OpenCode's migrations** (T-6,
 T-44, A-53). Booting OpenCode runs its SQLite migrations on the `opencode`
 database, so `messages(ctx, options)` cannot run in a view. Today: read

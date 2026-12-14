@@ -764,4 +764,64 @@ describe('cancellation', () => {
     await expect(run.result).rejects.toBeInstanceOf(restate.CancelledError);
     expect(script.requests).toHaveLength(1);
   }, 30_000);
+
+  it('[C-12] cancelling while an earlier killed turn is resuming removes the queued prompt from session_inbox, the next ask makes one model request for its own message, and re-asking with the cancelled requestId runs a fresh turn', async () => {
+    const object = objectOf(bank, async () => undefined);
+    const opts = optionsOf();
+
+    // 1. inv1 starts a model request and is killed mid-turn, leaving ses_main claimed.
+    const inFirst = Promise.withResolvers<void>();
+    script.reply = (_req, signal) =>
+      new Promise((_resolve, reject) => {
+        inFirst.resolve();
+        signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+      });
+    const first = object.run('inv1', (ctx) => ask(ctx, opts, 'First'));
+    await inFirst.promise;
+    first.kill();
+    await first.result.catch(() => {});
+
+    // 2. inv2 sweeps and resumes inv1 while queueing msg_inv2 in session_inbox, then is cancelled.
+    const inResumed = Promise.withResolvers<void>();
+    script.reply = (_req, signal) =>
+      new Promise((_resolve, reject) => {
+        inResumed.resolve();
+        signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+      });
+    let ocDb: restate.Database | undefined;
+    const second = object.run('inv2', (ctx) => {
+      ocDb = database(ctx.db, 'opencode');
+      return ask(ctx, opts, 'Second');
+    });
+    await inResumed.promise;
+    const deadline = Date.now() + 4_000;
+    while ((await ocDb!.query<{ id: string }>("SELECT id FROM session_inbox WHERE id = 'msg_inv2'")).length === 0) {
+      if (Date.now() >= deadline) throw new Error('waited for msg_inv2 in session_inbox');
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    second.cancel();
+    await expect(second.result).rejects.toBeInstanceOf(restate.CancelledError);
+
+    // 3. session_inbox no longer holds the cancelled prompt.
+    const inboxAfter = await object.run('check-inbox', (ctx) =>
+      database(ctx.db, 'opencode').query<{ id: string }>('SELECT id FROM session_inbox'),
+    ).result;
+    expect(inboxAfter).toEqual([]);
+
+    // 4. Next ask makes exactly one model request, for its own message (never running 'Second').
+    script.reply = ({ prompt }) => ({ text: `Reply: ${textOf(prompt.at(-1)!)}` });
+    const beforeThird = script.requests.length;
+    const third = await object.run('inv3', (ctx) => ask(ctx, opts, 'Third')).result;
+    expect(third).toBe('Reply: Third');
+    const duringThird = script.requests.slice(beforeThird);
+    expect(duringThird).toHaveLength(1);
+    expect(duringThird[0]!.prompt.map(textOf)).not.toContain('Second');
+    expect(textOf(duringThird[0]!.prompt.at(-1)!)).toBe('Third');
+
+    // 5. Re-asking with the cancelled requestId: msg_inv2 was taken back before promotion, so it runs a fresh turn.
+    const beforeReask = script.requests.length;
+    const reasked = await object.run('inv4', (ctx) => ask(ctx, opts, 'Second again', { requestId: 'inv2' })).result;
+    expect(reasked).toBe('Reply: Second again');
+    expect(script.requests.length - beforeReask).toBe(1);
+  }, 30_000);
 });
