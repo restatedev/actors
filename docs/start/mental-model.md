@@ -32,8 +32,9 @@ flowchart TB
 - A **view** runs beside the handlers, whenever it is called, and only reads. It reads the database as committed when
   its invocation started.
 - A handler's context has `key`, `request`, `db`, `rpc`, `send`, `cancel`, `working`, `stoppable`, `suspendable`,
-  `span` and `invocation` (its invocation's own storage and signals: [signals](../sessions/signals.md)). A view's has
-  `key`, `request`, a read-only `db`, `rpc` and `cancel`.
+  `span`, `invocation` (its invocation's own storage and signals: [signals](../sessions/signals.md)) and
+  `invocationOf` (another invocation, to send it a signal). A view's has `key`, `request`, a read-only `db`, `rpc` and
+  `cancel`.
 - Neither has the object's key/value state, `run`, `sleep` or awakeables. Journaled work goes in a regular Restate
   service or object, which a handler calls.
 

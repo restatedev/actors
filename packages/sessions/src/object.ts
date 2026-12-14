@@ -132,19 +132,22 @@ export interface SessionContext {
   span<T>(name: string, fn: () => Promise<T>): Promise<T>;
   /**
    * What belongs to this invocation alone: its storage, and the signals it
-   * received; called with another invocation's id, a reference to send that
-   * invocation signals. Values and payloads are JSON, whatever the handler's
-   * `serde`. On an attempt not served by Restate (a test's), each call throws
-   * a `TerminalError`.
-   *
-   *   await ctx.invocation(invocationId).signal('approval').resolve(true);
+   * received. Values and payloads are JSON, whatever the handler's `serde`.
+   * On an attempt not served by Restate (a test's), each call throws a
+   * `TerminalError`.
    */
   readonly invocation: Invocation;
+  /**
+   * Another invocation, by its id (`inv_…`), to send signals to. Payloads
+   * are JSON, whatever the handler's `serde`. On an attempt not served by
+   * Restate (a test's), each send throws a `TerminalError`.
+   *
+   *   await ctx.invocationOf(invocationId).signal('approval').resolve(true);
+   */
+  readonly invocationOf: (invocationId: string) => InvocationReference;
 }
 
 export interface Invocation {
-  /** Another invocation, by its id (`inv_…`), to send signals to. */
-  (invocationId: string): InvocationReference;
   /**
    * Every attempt of the invocation finds it, no other invocation does, and
    * it ends with the invocation. `get` is `null` for a key never set or
@@ -356,22 +359,24 @@ export function contextOf(
     stoppable: (fn) => stop.stoppable(fn),
     suspendable: (fn) => stop.suspendable(fn),
     span: (name, fn) => (host.driver === undefined ? fn() : host.driver.inSpan(name, fn)),
-    invocation: invocationOf(host),
+    invocation: ownInvocation(host),
+    invocationOf: (invocationId) => referenceTo(host, invocationId),
   };
   return Object.freeze(HOST.on(context, host));
 }
 
 /** The VM's driver of the attempt over `host`. */
 function driverOf(host: AttemptHost): AttemptDriver {
-  if (host.driver === undefined) throw new restate.TerminalError('ctx.invocation needs an attempt served by Restate');
+  if (host.driver === undefined)
+    throw new restate.TerminalError('ctx.invocation and ctx.invocationOf need an attempt served by Restate');
   return host.driver;
 }
 
 // The driver is looked up on each call: a test's host has none. A read is quiet, as the driver's are: the
 // attempt's end rejects it, also when nothing awaits it.
-function invocationOf(host: AttemptHost): Invocation {
+function ownInvocation(host: AttemptHost): Invocation {
   const { json } = restate.serde;
-  const own: Pick<Invocation, 'storage' | 'signal'> = {
+  return {
     storage: {
       get: <T>(key: string) =>
         quiet(
@@ -399,7 +404,6 @@ function invocationOf(host: AttemptHost): Invocation {
         ),
     }),
   };
-  return Object.assign((invocationId: string) => referenceTo(host, invocationId), own);
 }
 
 function referenceTo(host: AttemptHost, invocationId: string): InvocationReference {

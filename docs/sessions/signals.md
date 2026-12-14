@@ -1,8 +1,8 @@
 # Invocation storage and signals
 
 A handler's `ctx.invocation` holds what belongs to its invocation alone: a key/value storage that every attempt of the
-invocation finds, and the signals the invocation received. Called with another invocation's id, it sends that
-invocation a signal. This page shows how to wait for signals and handle each once, keeping the position in that
+invocation finds, and the signals the invocation received. `ctx.invocationOf(invocationId)` sends another invocation
+a signal. This page shows how to wait for signals and handle each once, keeping the position in that
 storage, and how to send one.
 
 ## Example
@@ -41,7 +41,7 @@ A voter sends its vote to the poll's invocation, by its id:
 ```ts
 async function cast(ctx: restate.SessionContext, { invocationId, choice }: { invocationId: string; choice: string }) {
   // Resolves once Restate applied the send. A retry sends it again, which collect counts once.
-  await ctx.invocation(invocationId).signal<Vote>('vote').resolve({ voter: ctx.key, choice });
+  await ctx.invocationOf(invocationId).signal<Vote>('vote').resolve({ voter: ctx.key, choice });
 }
 ```
 
@@ -115,9 +115,10 @@ sequenceDiagram
 
 ## Sending
 
-- `ctx.invocation(invocationId).signal(name)` has `resolve(payload)` and `reject(reason)`, as the Restate SDK's
-  context has. Each returns a promise that resolves once Restate applied the send: it is on record, and on its way to
-  the invocation, which keeps it. The payload is written as JSON; a `reason` that is a string is the message of a
+- A session object's context has `invocationOf(invocationId)`, while a regular service's context keeps the Restate
+  SDK's `ctx.invocation(id)`. `ctx.invocationOf(invocationId).signal(name)` has `resolve(payload)` and
+  `reject(reason)`. Each returns a promise that resolves once Restate applied the send: it is on record, and on its
+  way to the invocation, which keeps it. The payload is written as JSON; a `reason` that is a string is the message of a
   `TerminalError` of code 500.
 - Every attempt that reaches a send sends again, and each send adds a signal to the target's queue: `cast` makes a
   retry's second vote harmless because `collect` counts one vote per voter.
@@ -135,7 +136,7 @@ sequenceDiagram
   actions. Values are read and written as JSON, whatever the handler's `serde` option.
 - Every attempt of the invocation finds it. Another invocation, of the same key or not, does not, and it ends with the
   invocation. It is not part of the key's database.
-- A view has no `ctx.invocation`. On an attempt not served by Restate (a test's host, see [testing](../applications/testing.md)), its
+- A view has no `ctx.invocation` or `ctx.invocationOf`. On an attempt not served by Restate (a test's host, see [testing](../applications/testing.md)), their
   calls throw a `TerminalError`.
 
 ## Exactly

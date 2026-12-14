@@ -449,6 +449,7 @@ await check(
       'cancel',
       'db',
       'invocation',
+      'invocationOf',
       'key',
       'request',
       'rpc',

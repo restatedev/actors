@@ -383,7 +383,7 @@ Run the suites on Node 24, which this repository requires.
 - **`ctx.span`** and **`ctx.request.attempt`**: a span of Restate's UI around
   a handler's work, and the attempt's number.
 - **`ctx.invocation`**: the invocation's own storage, and the signals it
-  received, read by index; `ctx.invocation(id)` sends another invocation a
+  received, read by index; `ctx.invocationOf(id)` sends another invocation a
   signal ([signals](../../../docs/sessions/signals.md)).
 
 ## What differs from the SDK's path, beyond the VM

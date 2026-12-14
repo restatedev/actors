@@ -42,7 +42,7 @@ async function collect(ctx: restate.SessionContext, voters: number) {
 // #region cast
 async function cast(ctx: restate.SessionContext, { invocationId, choice }: { invocationId: string; choice: string }) {
   // Resolves once Restate applied the send. A retry sends it again, which collect counts once.
-  await ctx.invocation(invocationId).signal<Vote>('vote').resolve({ voter: ctx.key, choice });
+  await ctx.invocationOf(invocationId).signal<Vote>('vote').resolve({ voter: ctx.key, choice });
 }
 // #endregion
 

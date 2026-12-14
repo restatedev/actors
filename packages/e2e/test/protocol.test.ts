@@ -85,13 +85,13 @@ const ledger = restate.sessionObject({
     },
     /** Signals `approval` to another invocation, and waits until Restate applied it. */
     notify: async (ctx: restate.SessionContext, target: string) => {
-      await ctx.invocation(target).signal('approval').resolve('shipped');
+      await ctx.invocationOf(target).signal('approval').resolve('shipped');
       return 'notified';
     },
     /** Signals `approval` to another invocation, carrying a failure. */
     reject: async (ctx: restate.SessionContext, target: string) => {
       await ctx
-        .invocation(target)
+        .invocationOf(target)
         .signal('approval')
         .reject(new restate.TerminalError('rejected', { errorCode: 403 }));
       return 'rejected';
@@ -110,7 +110,7 @@ const ledger = restate.sessionObject({
           note(error);
         }
         try {
-          await ctx.invocation(malformed).signal('done').resolve('x');
+          await ctx.invocationOf(malformed).signal('done').resolve('x');
         } catch (error) {
           note(error);
         }
