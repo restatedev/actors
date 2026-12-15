@@ -83,7 +83,7 @@ the key's `opencode` database, sweeps any cut-off turn via OpenCode's `SessionRe
 submits the message under `requestId` (default `ctx.request.id`) if the session does not already hold it, waits for the
 session to settle via OpenCode's event bus, and tears down the host before returning the answer's text.
 
-In Restate's UI (the invocation's page, Waterfall tab) each step and tool call of a turn is a span of its own:
+In Restate's UI (the invocation's page, its timeline) each step and tool call of a turn is a span of its own:
 
 - **Model step:** `model <provider>/<model id>` (for example `model openai/gpt-6-sol`). OpenCode's `session.step.streamed` event carries no status and fires before
   mid-stream failures, whereas `session.step.ended`, `session.step.failed` and `session.retry.scheduled` fire after the

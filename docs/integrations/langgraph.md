@@ -119,7 +119,7 @@ finds that message in the thread: if its run finished, it returns its answer
 without running; if the run was cut off, it resumes it from its last stored
 step.
 
-In Restate's UI (the invocation's page, Waterfall tab) each step of a turn is
+In Restate's UI (the invocation's page, its timeline) each step of a turn is
 a span of its own: each node's run is `node <name>` (`node model`,
 `node tools`), each model request `model <provider>/<model name>`
 (`model openai/gpt-6-sol`), from the names the model gives LangChain, and

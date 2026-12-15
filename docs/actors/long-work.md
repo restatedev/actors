@@ -65,9 +65,8 @@ async function order(ctx: restate.ActorContext, prompt: string) {
   handler from its first line and waits again, without end, and the invocation stays running. The process logs a
   warning as each such attempt ends: "Restate ended the attempt after hearing nothing from it for its inactivity
   timeout, and runs the handler again from its first line: nothing kept the attempt alive. …". On the invocation's
-  page, the Attempts tab shows it: one attempt after another, each ended "Restarted" after the inactivity timeout, the
-  next started at once with the cause "Restart", none with an error. Put such work in `ctx.working` or
-  `ctx.stoppable`.
+  page, the timeline shows it: a run of attempts marked "Restarted", each ended after the inactivity timeout and the
+  next started at once, none with an error. Put such work in `ctx.working` or `ctx.stoppable`.
 - The warning is logged only when the attempt waited on nothing of Restate's: an attempt that suspends on a call or a
   signal logs nothing, and neither does one the process ends (a SIGTERM), a cancelled, killed or paused one, or one a
   scope keeps alive. A scope whose heartbeats are too slow for a timeout set only on the server is restarted
