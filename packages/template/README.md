@@ -16,7 +16,7 @@ You need Node 24 or later and Docker. This directory is a project of its
 own: copy it, and install it with npm.
 
 ```sh
-npx degit restatedev/sdk-sessions/packages/template#v0.14.1 wallet
+npx degit restatedev/actors/packages/template#v0.14.1 wallet
 cd wallet
 npm install
 ```
@@ -37,7 +37,7 @@ curl localhost:8080/wallet/alice/hello
 ```
 
 Restate runs from the runtime's image that serves actors
-([getting started](https://github.com/restatedev/sdk-sessions/blob/main/docs/start/first-actor.md#run-it)).
+([getting started](https://github.com/restatedev/actors/blob/main/docs/start/first-actor.md#run-it)).
 It runs in Docker, so it reaches the lesson at `host.docker.internal`.
 
 To move on, stop the lesson, start the next one, and run the `register`
@@ -83,8 +83,8 @@ Lesson 09 uses OpenAI's models, with your API key in `OPENAI_API_KEY`.
 
 ## Next
 
-- [`@restatedev/actors`](https://github.com/restatedev/sdk-sessions/blob/main/packages/actors/README.md) covers everything the
-  lessons use, in full, and [`@restatedev/agents`](https://github.com/restatedev/sdk-sessions/blob/main/packages/agents/README.md) the
+- [`@restatedev/actors`](https://github.com/restatedev/actors/blob/main/packages/actors/README.md) covers everything the
+  lessons use, in full, and [`@restatedev/agents`](https://github.com/restatedev/actors/blob/main/packages/agents/README.md) the
   integrations, pi's, LangGraph's and OpenCode's.
-- [The examples](https://github.com/restatedev/sdk-sessions/blob/main/packages/examples/README.md) put pi, LangGraph and OpenCode on an
+- [The examples](https://github.com/restatedev/actors/blob/main/packages/examples/README.md) put pi, LangGraph and OpenCode on an
   actor, with a tool that moves money in another actor.

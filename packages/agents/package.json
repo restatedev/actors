@@ -5,7 +5,7 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/restatedev/sdk-sessions.git",
+    "url": "git+https://github.com/restatedev/actors.git",
     "directory": "packages/agents"
   },
   "files": [
