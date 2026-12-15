@@ -362,7 +362,13 @@ export class AttemptDriver {
 
   /** Unconditionally release native/timer resources held by this driver. */
   dispose(): void {
-    this.end(new AttemptShutDown());
+    if (this.ended === undefined) {
+      this.end(new AttemptShutDown());
+    } else {
+      this.stopHeartbeats();
+      this.vm.endStateWaits();
+      this.vm.clearScheduler();
+    }
   }
 
   get over(): Error | undefined {
