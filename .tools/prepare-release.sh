@@ -82,7 +82,7 @@ pnpm install --lockfile-only --reporter=silent
 
 # The pages that tell a reader to copy the tutorial take it at this release's tag, so that the copy and the packages
 # npm installs for it are of one version, whatever main has become since.
-COPY='restatedev/sdk-sessions/packages/template'
+COPY='restatedev/actors/packages/template'
 for doc in README.md packages/template/README.md; do
   sed -E "s|($COPY)(#v[0-9A-Za-z.-]+)?( wallet)|\\1#$TAG\\3|" "$doc" >"$doc.tmp" && mv "$doc.tmp" "$doc"
   if ! grep -q "$COPY#$TAG wallet" "$doc"; then
