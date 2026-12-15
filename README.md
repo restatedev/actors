@@ -90,7 +90,7 @@ Restate's UI at <http://localhost:9070> shows each invocation and its attempts, 
 stock by calling another actor, charges a card in `ctx.working`, books a courier by calling a service that
 waits on a durable timer, and commits the payment along with a send that ships the order later:
 
-![Waterfall for an invocation of orders/place with one attempt, showing the record, reserve, charge, courier, and confirm spans on a timeline alongside the calls to stock/reserve and courier/book and the commits](docs/images/ui-steps-waterfall.png)
+![The timeline of an invocation of orders/place with one attempt: the record, reserve, charge, courier, and confirm spans on a time axis, with the calls to stock/reserve and courier/book, the commits, and the send of orders/ship](docs/images/ui-steps-timeline.png)
 
 When an attempt fails, Restate runs the handler again from its first line against what the database has committed. In
 this invocation of the same handler, the payment provider fails the first attempt after the handler commits the order,
@@ -98,11 +98,7 @@ and the process is killed during the charge on the second attempt. Both retries 
 because the reserve call has an idempotency key, it matches the first call and gets its result. The third attempt
 returns. The example's top comment shows how to make its attempts fail this way (`FLAKY`):
 
-![The Attempts tab for an invocation of orders/place: attempt 1 failed with "payment provider unavailable" after committing the order, attempt 2 failed when its process was killed during the charge, and attempt 3 ran every span, committed, sent orders/ship, and returned](docs/images/ui-retries-attempts.png)
-
-The same invocation as a waterfall, showing the backoff between attempts:
-
-![Waterfall for the same invocation: three attempts, the first two failed in red and the last in green, with their spans, calls, commits, and the backoffs between them](docs/images/ui-retries-waterfall.png)
+![The timeline of an invocation of orders/place with three attempts: attempt 1 committed the order and failed in its charge span with "payment provider unavailable", attempt 2 failed when its process was killed during the charge, and attempt 3 ran every span, committed, sent orders/ship, and succeeded](docs/images/ui-retries-timeline.png)
 
 ## pi on an actor
 
@@ -126,7 +122,7 @@ In Restate's UI, each model request and tool call of a turn is a span of its own
 an agent with a scripted model makes a model request, runs a tool that calls another actor, makes a second
 request, runs two tools at once, and makes a last request:
 
-![Waterfall for an invocation of planner/alice/chat with one attempt: the spans model scripted/planner, tool check_stock with its call to stock/count, model scripted/planner, tool quote and tool reserve side by side, and model scripted/planner again, among pi's commits](docs/images/ui-pi-turn-waterfall.png)
+![The timeline of an invocation of planner/chat with one attempt: the spans model scripted/planner, tool check_stock with its call to stock/count, model scripted/planner, tool quote and tool reserve side by side, and model scripted/planner again, after pi's first commits](docs/images/ui-pi-turn-timeline.png)
 
 ## LangGraph on an actor
 
@@ -168,7 +164,7 @@ history: async (ctx) =>
 In Restate's UI, each node's run, model request, and tool call of a turn is a span of its own, beside LangGraph's
 commits of each step. Here the same turn as above, on LangGraph:
 
-![Waterfall for an invocation of planner/alice/chat with one attempt: the spans node model and model scripted/planner, node tools and tool check_stock with its call to stock/count, node model again, node tools with tool quote and tool reserve side by side, and a last node model, with a commit after each step](docs/images/ui-langgraph-turn-waterfall.png)
+![The timeline of an invocation of planner/chat with one attempt: the spans node model and model scripted/planner, node tools and tool check_stock with its call to stock/count, node model again, node tools with tool quote and tool reserve side by side, and a last node model, each node with its commits](docs/images/ui-langgraph-turn-timeline.png)
 
 ## OpenCode on an actor
 
