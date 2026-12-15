@@ -60,7 +60,7 @@ await restate.serve(notes);
 Requires Node 24 and Docker. Copy the template and start it:
 
 ```sh
-npx degit restatedev/actors/packages/template#v0.15.0 wallet
+npx degit restatedev/actors/packages/template#v0.16.0 wallet
 cd wallet
 npm install
 node src/01_actor.ts
