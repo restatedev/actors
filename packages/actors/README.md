@@ -19,7 +19,7 @@ It runs beside the published SDK, version 1.18.2, which it pins
 An actor runs on Restate's **explicit recovery protocol**, version 1
 (content type `application/vnd.restate.invocation.explicitrecovery.v1`), over
 HTTP/2 only. It needs the runtime image
-`ghcr.io/restatedev/restate:1.8.2-sessions`. This
+`ghcr.io/restatedev/restate:1.8.2-actors`. This
 package serves discovery itself, as manifest v6: every actor's
 handler is declared with `protocolFamily: EXPLICIT_RECOVERY`, beside the
 protocol's range (`explicitRecoveryProtocol`); a Restate that takes no

@@ -31,7 +31,7 @@ Restate where the lesson is:
 ```sh
 node src/01_actor.ts                                                            # the lesson, on port 9080
 docker run --rm -p 8080:8080 -p 9070:9070 --add-host=host.docker.internal:host-gateway \
-  ghcr.io/restatedev/restate:1.8.2-sessions
+  ghcr.io/restatedev/restate:1.8.2-actors
 npx @restatedev/restate -y deployments register --force http://host.docker.internal:9080   # tell Restate where it is
 curl localhost:8080/wallet/alice/hello
 ```

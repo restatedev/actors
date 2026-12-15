@@ -25,7 +25,7 @@ This repository has two libraries:
   OpenCode. The framework keeps its storage in the key's database; each turn survives a crash and stops on cancellation.
 
 Actors run on Restate's explicit recovery protocol, so they need the
-`ghcr.io/restatedev/restate:1.8.2-sessions` image. See [Getting started](#getting-started) to run it.
+`ghcr.io/restatedev/restate:1.8.2-actors` image. See [Getting started](#getting-started) to run it.
 
 ## An actor
 
@@ -70,7 +70,7 @@ Start Restate:
 
 ```sh
 docker run --rm -p 8080:8080 -p 9070:9070 --add-host=host.docker.internal:host-gateway \
-  ghcr.io/restatedev/restate:1.8.2-sessions
+  ghcr.io/restatedev/restate:1.8.2-actors
 ```
 
 Register the service and call it:

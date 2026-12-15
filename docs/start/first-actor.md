@@ -62,11 +62,11 @@ node notes.ts                                   # the service, on port 9080
 ```
 
 In another terminal, start Restate. Actors run on Restate's explicit recovery protocol, which no released
-Restate serves yet: run the runtime's image for actors, `ghcr.io/restatedev/restate:1.8.2-sessions`.
+Restate serves yet: run the runtime's image for actors, `ghcr.io/restatedev/restate:1.8.2-actors`.
 
 ```sh
 docker run --rm -p 8080:8080 -p 9070:9070 --add-host=host.docker.internal:host-gateway \
-  ghcr.io/restatedev/restate:1.8.2-sessions
+  ghcr.io/restatedev/restate:1.8.2-actors
 ```
 
 Port 8080 is Restate's ingress, where requests go. Port 9070 is its admin API and its UI, <http://localhost:9070>,

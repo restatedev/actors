@@ -4,7 +4,7 @@ How to build on actors (`@restatedev/actors`), and how to run an agent framework
 OpenCode (`@restatedev/agents`). Read Start in order; after that, go to the page your question is about.
 
 **Prerequisites.** Node 24 or later, and a Restate server that speaks the explicit recovery protocol: the image
-`ghcr.io/restatedev/restate:1.8.2-sessions` ([your first actor](start/first-actor.md#run-it)).
+`ghcr.io/restatedev/restate:1.8.2-actors` ([your first actor](start/first-actor.md#run-it)).
 
 ## Contents
 

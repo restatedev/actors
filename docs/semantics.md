@@ -1194,7 +1194,7 @@ false, and how we would notice.
 
 The Restate this repository runs on serves the explicit recovery protocol,
 version 1: no released Restate does yet. It is the image
-`ghcr.io/restatedev/restate:1.8.2-sessions`; the
+`ghcr.io/restatedev/restate:1.8.2-actors`; the
 assumptions below were read against it.
 
 **A-1.** Restate runs at most one exclusive invocation per key at a time, and

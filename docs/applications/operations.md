@@ -104,7 +104,7 @@ the first database open. Keep twice `RESTATE_ACTORS_HEARTBEAT` below Restate's i
 
 ## Limits
 
-- A Restate with the explicit recovery protocol: the image `ghcr.io/restatedev/restate:1.8.2-sessions`
+- A Restate with the explicit recovery protocol: the image `ghcr.io/restatedev/restate:1.8.2-actors`
   ([your first actor](../start/first-actor.md#run-it)); Node 24 or later; `@restatedev/restate-sdk` 1.18.2,
   which the package pins.
 - One writer per key: handlers run one at a time per key, and views beside them.
