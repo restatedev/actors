@@ -133,7 +133,7 @@ interface ActorContext {
   readonly key: string;
   readonly invocation: Invocation; // id, target, attempt, headers, body, abortSignal, cancelSignal, storage, signal(name)
   readonly db: Database;
-  readonly rpc: Rpc;
+  readonly rpc: Rpc; // options: idempotencyKey, headers, cancelSignal (false: a cancellation does not reject the call)
   readonly send: Send;
   readonly cancel: Cancel; // cancel an invocation, by its id
   working<T>(fn: () => T | Promise<T>): Promise<T>; // keep the attempt alive while fn runs
@@ -164,7 +164,7 @@ interface ViewContext {
 | `abortSignal`          | Yes     | Yes  | Aborts when the attempt ends, with what ended it.                                         |
 | `cancelSignal`         | Yes     | Yes  | Aborts once: with `CancelledError` on cancellation, or with what ended the attempt first. |
 | `storage`              | Yes     | No   | Invocation key/value storage (`get`, `set`, `clear`, `keys`), kept across attempts.       |
-| `signal(name)`         | Yes     | No   | Signals received under `name` (`readAt(index)`).                                          |
+| `signal(name)`         | Yes     | No   | Signals received under `name` (`readAt(index, { cancelSignal? })`).                       |
 
 Neither has key/value state, `run`, `sleep`, awakeables or
 promises: the database is an actor's only state. A handler's `invocation`
@@ -380,6 +380,9 @@ When Restate cancels an invocation:
   the next `ctx.rpc` or signal read rejects with `CancelledError` before
   issuing anything. After that one rejection, later calls work so a handler can
   compensate. `ctx.send`, `ctx.cancel` and `tx.send` never fail on cancellation.
+- A call or signal read with `cancelSignal: false` opts out: it is not
+  rejected, nor refused before it is made. A pending call is still cancelled,
+  and settles with whatever its callee ends with.
 - Once cancellation arrived at the attempt, a handler (or view) that rejects
   ends the invocation with `CancelledError` (`[409] Cancelled`) without retry,
   whatever it threw; one that returns answers with its value. (The database

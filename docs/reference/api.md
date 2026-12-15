@@ -37,6 +37,10 @@ Re-exports `@restatedev/restate-sdk` (including `service`, `object`, `workflow`,
 | `ctx.span(name, fn)`                   | Yes                  | No                     | `<T>(name: string, fn: () => Promise<T>) => Promise<T>` — a span in Restate's UI, with what `fn` does under it.                                               |
 | `ctx.invocationOf(id).signal<T>(name)` | Yes                  | No                     | `{ resolve(payload?: T): Promise<void>, reject(reason: string \| TerminalError): Promise<void> }`.                                                            |
 
+Call options, and a signal read's (`readAt(index, { cancelSignal })`), take `cancelSignal?: boolean`: with `false`, a
+cancellation neither rejects the wait nor refuses it before it is made, and a call settles as its callee ends. Send
+options take none.
+
 ### `ctx.invocation` (`ViewInvocation` / `Invocation`)
 
 | Field            | Handler | View | Type & meaning                                                                                            |
@@ -53,7 +57,7 @@ Re-exports `@restatedev/restate-sdk` (including `service`, `object`, `workflow`,
 | `abortSignal`    | Yes     | Yes  | `AbortSignal` — aborts when this attempt ends, with the error that ended it.                              |
 | `cancelSignal`   | Yes     | Yes  | `AbortSignal` — aborts once: with `CancelledError` on cancellation, or with what ended the attempt first. |
 | `storage`        | Yes     | No   | `InvocationStorage` — `{ get<T>(k), set(k, v), clear(k), keys() }` JSON values kept across attempts.      |
-| `signal(name)`   | Yes     | No   | `<T>(name: string) => InvocationSignal<T>` — `{ readAt(index) }` to read signals sent to this invocation. |
+| `signal(name)`   | Yes     | No   | `<T>(name: string) => InvocationSignal<T>` — `{ readAt(index, opts?) }` to read the invocation's signals. |
 
 ### Selected `@restatedev/actors/internal` exports (tests & integrations)
 

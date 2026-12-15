@@ -150,10 +150,11 @@ export interface Invocation extends ViewInvocation {
 interface SignalReceiver<T> {
   /**
    * The signal at `index`: its payload, or a rejection with the
-   * `TerminalError` it carries. A wait on Restate, as a `ctx.rpc` is. The
-   * receiver keeps no position: every call is a new read.
+   * `TerminalError` it carries. A wait on Restate, as a `ctx.rpc` is, and with
+   * `cancelSignal: false` one a cancellation does not reject. The receiver
+   * keeps no position: every call is a new read.
    */
-  readAt(index: number): Promise<T>;
+  readAt(index: number, options?: { cancelSignal?: boolean }): Promise<T>;
 }
 
 interface InvocationReference {
@@ -370,10 +371,10 @@ function ownInvocation(host: AttemptHost): Invocation {
       keys: () => driverOf(host).stateKeys(),
     },
     signal: <T>(name: string) => ({
-      readAt: (index: number) =>
+      readAt: (index: number, options?: { cancelSignal?: boolean }) =>
         quiet(
           driverOf(host)
-            .signalRead(name, index)
+            .signalRead(name, index, options?.cancelSignal)
             .then((bytes) => {
               try {
                 return json.deserialize(bytes) as T;

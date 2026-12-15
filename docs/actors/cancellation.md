@@ -66,9 +66,9 @@ async function draft(ctx: restate.ActorContext, text: string) {
 ```mermaid
 flowchart TD
     C["Restate cancels the invocation"] --> S["ctx.invocation.cancelSignal aborts with CancelledError"]
-    S --> P{"ctx.rpc results or signal reads pending?"}
+    S --> P{"ctx.rpc results or signal reads pending, not opted out?"}
     P -- yes --> R["each rejects with CancelledError; pending calls are cancelled"]
-    P -- no --> N["next ctx.rpc or signal read rejects with CancelledError before issuing"]
+    P -- no --> N["next ctx.rpc or signal read not opted out rejects with CancelledError before issuing"]
     R --> E{"function settles"}
     N --> E
     E -- rejects --> X["invocation ends with CancelledError (409), whatever it threw"]
@@ -82,7 +82,7 @@ flowchart TD
   (SQL errors and calls after the attempt's end still fail).
 - **Waits on Restate:** every pending `ctx.rpc` result and signal read of this attempt rejects with `CancelledError`,
   and those pending calls are cancelled. If none is pending, the next `ctx.rpc` or signal read rejects before issuing
-  anything. Later calls work, so the handler can compensate.
+  anything. Later calls work, so the handler can compensate. A wait can [opt out](#a-wait-that-opts-out).
 - **Sends and storage:** cancellation never fails `ctx.send`, `ctx.cancel`, `tx.send`, `ctx.invocation.storage`, or
   signal sends ([signals](signals.md#sending)). A transaction awaiting a rejected `ctx.rpc` rolls back unless it catches
   it.
@@ -90,7 +90,35 @@ flowchart TD
   with `CancelledError` (409) without retry, whatever it threw; one that returns answers. (The database save that
   follows can still fail the attempt.)
 - **Views:** run on the same path, so the same rules hold.
-- **No opt-out:** `explicitCancellation` is refused when an actor is defined or bound.
+- **No `explicitCancellation`:** it is refused when an actor is defined or bound.
+
+## A wait that opts out
+
+A call (`ctx.rpc(target, { cancelSignal: false })`, or the option in a literal target) or a signal read
+(`readAt(i, { cancelSignal: false })`) that opts out is not rejected by a cancellation:
+
+<!-- from: packages/examples/docs/cancellation.ts#opt-out -->
+
+```ts
+async function pay(ctx: restate.ActorContext, amount: number) {
+  // A cancellation still cancels the charge, but does not reject this call: it settles as the charge ends,
+  // with the receipt if the charge went through first, or with the charge's failure.
+  const options = { idempotencyKey: `${ctx.invocation.id}:charge`, cancelSignal: false };
+  const receipt = await ctx.rpc(payments, options).charge(amount);
+  await ctx.db.execute('INSERT OR IGNORE INTO checkouts (id, receipt) VALUES (?, ?)', [ctx.invocation.id, receipt]);
+  return receipt;
+}
+```
+
+- **A pending call** that opted out is still cancelled with the others, and settles with whatever its callee ends with:
+  its terminal error once it ended cancelled (a `TerminalError` of code 409, not a `CancelledError`), or its value if
+  it handled its cancellation and returned. **A pending signal read** that opted out keeps waiting for its signal.
+- **The other waits:** the cancellation still aborts `cancelSignal` and rejects every pending wait that did not opt out.
+  If it rejected none, the next `ctx.rpc` or signal read that does not opt out rejects before issuing anything.
+- **Made after the cancellation** (on this attempt or a later one of the invocation), a call that opts out is made and
+  not cancelled, and leaves that rejection to the next wait that does not opt out.
+- **Its use:** a compensating call, which a cancelled invocation must still make; or a caller that needs to know how
+  its callee ended. Sends take no `cancelSignal`: a cancellation never fails them.
 
 ## A cancellation of a suspended invocation
 
@@ -111,6 +139,6 @@ flowchart TD
 
 - [S-12](../semantics.md#keep-alive), [S-14](../semantics.md#keep-alive), [S-15](../semantics.md#the-signals),
   [S-16](../semantics.md#cancellation)–[S-24](../semantics.md#cancellation),
-  [S-36](../semantics.md#how-an-attempt-ends).
+  [S-36](../semantics.md#how-an-attempt-ends), [S-44](../semantics.md#cancellation).
 - [A-6](../semantics.md#restate)–[A-8](../semantics.md#restate), [A-13](../semantics.md#restate),
   [Known limits](../semantics.md#7-known-limits-and-open-decisions) (S-24, S-18, S-14, A-13).

@@ -341,6 +341,7 @@ function hostOf(driver: AttemptDriver, invocation: ViewInvocation, vm: Vm): Atte
         input: (call.inputSerde ?? restate.serde.json).serialize(call.parameter),
         idempotencyKey: call.idempotencyKey,
         headers: Object.entries(call.headers ?? {}).map(([key, value]) => ({ key, value })),
+        cancelSignal: call.cancelSignal,
       });
       // Marked handled: a handler need not await a call (a lost race), and it
       // rejects at the end of every attempt, even a successful one.

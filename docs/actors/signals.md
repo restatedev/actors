@@ -100,7 +100,8 @@ sequenceDiagram
   an attempt that waits past the inactivity timeout outside `ctx.working` is shut down, the
   invocation suspends, and the signal starts the next attempt from the handler's first line
   ([long work](long-work.md#what-suspends)). A cancellation rejects it with a `CancelledError`
-  ([cancellation](cancellation.md)).
+  ([cancellation](cancellation.md)), unless it is read with `readAt(i, { cancelSignal: false })`: then it keeps
+  waiting ([a wait that opts out](cancellation.md#a-wait-that-opts-out)).
 - The receiver keeps no position. A handler that handles each signal once keeps its own, as `collect` keeps
   `position` in `ctx.invocation.storage`.
 - Storing the position and committing the row are two writes. An attempt that ends between them (a crash, a SIGTERM)

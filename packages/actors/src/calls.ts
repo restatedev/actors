@@ -27,10 +27,16 @@ export interface CallOptions {
    */
   idempotencyKey?: string;
   headers?: Record<string, string>;
+  /**
+   * `false`: a cancellation of the calling invocation does not reject the
+   * call, nor refuse it before it is made. A pending call is still cancelled,
+   * and settles as its callee ends. Default `true`.
+   */
+  cancelSignal?: boolean;
 }
 
-/** Options of a send. */
-export interface SendOptions extends CallOptions {
+/** Options of a send: a cancellation never fails a send, so it takes no `cancelSignal`. */
+export interface SendOptions extends Omit<CallOptions, 'cancelSignal'> {
   /** How long after the send (for `tx.send`, after the commit) the target runs. */
   delay?: Duration | number;
 }
@@ -133,10 +139,10 @@ type Defined = {
 };
 
 /** The target, key and options from the arguments of a typed client. */
-function clientOf(args: unknown[]): { def: Defined; key: string | undefined; options: SendOptions } {
+function clientOf(args: unknown[]): { def: Defined; key: string | undefined; options: CallOptions & SendOptions } {
   const [def, second, third] = args as [Defined, unknown, unknown];
   const key = typeof second === 'string' ? second : undefined;
-  const options = ((typeof second === 'string' ? third : second) ?? {}) as SendOptions;
+  const options = ((typeof second === 'string' ? third : second) ?? {}) as CallOptions & SendOptions;
   const keyed = def._kind !== 'service';
   if (keyed && key === undefined) {
     throw new TerminalError(`${def.name} takes a key: call it with its key`);
@@ -166,13 +172,13 @@ function proxy(call: (method: string, input: unknown) => unknown): never {
  * handler's `serde` option; a literal target is JSON unless it gives serdes.
  */
 export function rpcOf(
-  call: (call: restate.GenericCall<unknown, unknown>) => Promise<unknown>,
+  call: (call: restate.GenericCall<unknown, unknown> & { cancelSignal?: boolean }) => Promise<unknown>,
   fallback: Serde<unknown> = serde.json,
 ): Rpc {
   return (...args: unknown[]) => {
     if (isLiteral(args[0])) {
-      const { service, key, handler, input, inputSerde, outputSerde, idempotencyKey, headers } = args[0] as Target &
-        CallOptions & { outputSerde?: Serde<unknown> };
+      const { service, key, handler, input, inputSerde, outputSerde, idempotencyKey, headers, cancelSignal } =
+        args[0] as Target & CallOptions & { outputSerde?: Serde<unknown> };
       return call({
         service,
         method: handler,
@@ -182,6 +188,7 @@ export function rpcOf(
         outputSerde: outputSerde ?? serde.json,
         idempotencyKey,
         headers,
+        cancelSignal,
       });
     }
     const { def, key, options } = clientOf(args);
@@ -195,6 +202,7 @@ export function rpcOf(
         outputSerde: def._handlers?.[method]?._outputSerde ?? fallback,
         idempotencyKey: options.idempotencyKey,
         headers: options.headers,
+        cancelSignal: options.cancelSignal,
       }),
     );
   };

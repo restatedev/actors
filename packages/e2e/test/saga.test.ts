@@ -53,8 +53,8 @@ const orders = restate.actor({
       const id = ctx.key;
       // The same on every attempt: a repeated call reaches the invocation the
       // first attempt started.
-      const callStep = (service: string, handler: string, step: string) =>
-        ctx.rpc({ service, key: id, handler, input: id, idempotencyKey: `${ctx.invocation.id}/${step}` });
+      const callStep = (service: string, handler: string, step: string, cancelSignal = true) =>
+        ctx.rpc({ service, key: id, handler, input: id, idempotencyKey: `${ctx.invocation.id}/${step}`, cancelSignal });
       const read = () => ctx.db.get<Order>('SELECT status, undo FROM orders WHERE id = ?', [id]);
       const record = (status: Order['status']) =>
         ctx.db.execute('UPDATE orders SET status = ? WHERE id = ?', [status, id]);
@@ -77,15 +77,9 @@ const orders = restate.actor({
           undo = HAPPENED[order.status]!.filter((s) => s !== didNotHappen).join(',');
           await ctx.db.execute("UPDATE orders SET status = 'compensating', undo = ? WHERE id = ?", [undo, id]);
         }
+        // A compensating call opts out of the cancellation: a cancelled invocation makes it, and waits for it.
         for (const s of undo.split(',').filter(Boolean)) {
-          const run = () => callStep(UNDO[s]!.service, UNDO[s]!.handler, `undo-${s}`);
-          try {
-            await run();
-          } catch (error) {
-            // A resumed attempt of a cancelled invocation carries its cancellation to its first ctx.rpc.
-            if (error instanceof CancelledError) await run();
-            else throw error;
-          }
+          await callStep(UNDO[s]!.service, UNDO[s]!.handler, `undo-${s}`, false);
         }
         await record('compensated');
       };
@@ -235,7 +229,7 @@ describe.skipIf(skip)('a saga in an actor, against a Restate server', () => {
     expect(await outcomes(id)).toEqual(['returned']);
   });
 
-  it('[S-21][S-24] f: suspended in the middle of compensating: the next attempt, cancelled from its start, finishes it with the same keys', async () => {
+  it('[S-21][S-24][S-44] f: suspended in the middle of compensating: the next attempt, cancelled from its start, finishes it with the same keys', async () => {
     const id = await placing('sf', ['SagaInventory/*/reserve', 'SagaInventory/*/release']);
     await heldStep('SagaInventory/sf/reserve');
     await admin(id, 'cancel');
@@ -254,7 +248,7 @@ describe.skipIf(skip)('a saga in an actor, against a Restate server', () => {
     ]);
     expect(await stored('sf')).toEqual({ status: 'compensated', undo: 'reserve' });
     // Attempt 1 caught the cancellation; attempt 2 read `compensating` from ctx.db (which never fails on cancel)
-    // and threw TerminalError to resume compensation, where the first ctx.rpc took the carried cancellation.
+    // and threw TerminalError to resume compensation, whose calls opt out of the carried cancellation.
     expect(caught.get('sf')).toEqual(['CancelledError', 'TerminalError']);
   });
 

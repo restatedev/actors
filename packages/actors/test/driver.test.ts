@@ -103,6 +103,21 @@ const outcome = (promise: Promise<unknown>) =>
     (error: unknown) => ({ error: (error as Error).name }),
   );
 
+/** Whether `promise` is still pending once the microtasks queued now have run. */
+const isPending = async (promise: Promise<unknown>) => {
+  let done = false;
+  promise.then(
+    () => (done = true),
+    () => (done = true),
+  );
+  await new Promise((resolve) => setImmediate(resolve));
+  return !done;
+};
+
+/** The result of a call of `handler` on the driver. */
+const callResult = (driver: AttemptDriver, handler: string, cancelSignal?: boolean) =>
+  driver.call({ service: 'B', handler, input: new Uint8Array(), cancelSignal }).result;
+
 describe('ctx.invocation on the driver', () => {
   it('[S-3] carries every field of the specification with no extraArgs or attemptCompletedSignal', () => {
     const vm = new TestVm();
@@ -190,6 +205,120 @@ describe('which waits a cancellation takes', () => {
     expect(vm2.made).toEqual([]);
     void driver2.call({ service: 'B', handler: 'second', input: new Uint8Array() }).result;
     expect(vm2.made).toEqual(['id second', 'call second']);
+  });
+});
+
+describe('waits that opt out of the cancellation (cancelSignal: false)', () => {
+  it.each([
+    [
+      'its callee’s terminal error',
+      { kind: 'failure', failure: { code: 409, message: 'cancelled', metadata: [] } },
+      { error: 'TerminalError' },
+    ],
+    ['its callee’s value', { kind: 'success', bytes: Buffer.from('"refunded"') }, { value: Buffer.from('"refunded"') }],
+  ] as const)(
+    '[S-44] a pending ctx.rpc that opted out is not rejected by a cancellation; its call is cancelled, and it settles with %s',
+    async (_, end, settles) => {
+      const vm = new TestVm();
+      const driver = attemptOn(vm);
+      const refund = callResult(driver, 'refund', false);
+      vm.answer('id refund', { kind: 'invocationId', id: 'inv_refund' });
+      vm.cancel();
+      await tick(driver);
+      await driver.cancellingCalls;
+      expect(driver.stop.cancelled).toBe(true);
+      expect(await isPending(refund)).toBe(true);
+      expect(vm.made).toEqual(['id refund', 'call refund', 'cancel inv_refund']);
+      vm.answer('call refund', end);
+      await tick(driver);
+      expect(await outcome(refund)).toEqual(settles);
+    },
+  );
+
+  it('[S-44] a pending signal read that opted out is not rejected by a cancellation, and resolves when its signal arrives', async () => {
+    const vm = new TestVm();
+    const driver = attemptOn(vm);
+    const decision = contextOn(driver).invocation.signal<string>('decision').readAt(0, { cancelSignal: false });
+    vm.cancel();
+    await tick(driver);
+    expect(driver.stop.cancelled).toBe(true);
+    expect(await isPending(decision)).toBe(true);
+    vm.answer('signal decision#0', { kind: 'success', bytes: Buffer.from('"yes"') });
+    await tick(driver);
+    expect(await decision).toBe('yes');
+  });
+
+  it('[S-44] with only waits that opted out pending, a cancellation refuses the next ordinary ctx.rpc or signal read before issuing, and the one after works; a call and a read that opt out in between are issued and do not take the refusal', async () => {
+    // Next ctx.rpc case
+    const vm = new TestVm();
+    const driver = attemptOn(vm);
+    void callResult(driver, 'refund', false);
+    void driver.signalRead('go', 0, false);
+    vm.cancel();
+    await tick(driver);
+    void callResult(driver, 'release', false);
+    void driver.signalRead('go', 1, false);
+    const charge = outcome(callResult(driver, 'charge'));
+    void callResult(driver, 'ship');
+    expect(vm.made).toEqual([
+      'id refund',
+      'call refund',
+      'signal go#0',
+      'id release',
+      'call release',
+      'signal go#1',
+      'id ship',
+      'call ship',
+    ]);
+    expect(await charge).toEqual({ error: 'CancelledError' });
+
+    // Next signal read case
+    const vm2 = new TestVm();
+    const driver2 = attemptOn(vm2);
+    void driver2.signalRead('go', 0, false);
+    vm2.cancel();
+    await tick(driver2);
+    void callResult(driver2, 'release', false);
+    const read = outcome(driver2.signalRead('go', 1));
+    void driver2.signalRead('go', 2);
+    expect(vm2.made).toEqual(['signal go#0', 'id release', 'call release', 'signal go#2']);
+    expect(await read).toEqual({ error: 'CancelledError' });
+  });
+
+  it('[S-18][S-44] with an ordinary wait and waits that opted out pending, a cancellation rejects only the ordinary one, and the next ordinary call is issued', async () => {
+    const vm = new TestVm();
+    const driver = attemptOn(vm);
+    const charge = outcome(callResult(driver, 'charge'));
+    const refund = callResult(driver, 'refund', false);
+    const decision = driver.signalRead('decision', 0, false);
+    vm.cancel();
+    await tick(driver);
+    expect(await charge).toEqual({ error: 'CancelledError' });
+    expect(await isPending(refund)).toBe(true);
+    expect(await isPending(decision)).toBe(true);
+    void callResult(driver, 'ship');
+    expect(vm.made).toEqual([
+      'id charge',
+      'call charge',
+      'id refund',
+      'call refund',
+      'signal decision#0',
+      'id ship',
+      'call ship',
+    ]);
+  });
+
+  it('[S-21][S-44] an attempt that starts cancelled issues the call and the read that opt out, and refuses the first ordinary one', async () => {
+    const vm = new TestVm();
+    vm.cancelled = true;
+    const driver = attemptOn(vm);
+    driver.invocation();
+    void callResult(driver, 'refund', false);
+    void driver.signalRead('go', 0, false);
+    const charge = outcome(callResult(driver, 'charge'));
+    void callResult(driver, 'ship');
+    expect(vm.made).toEqual(['id refund', 'call refund', 'signal go#0', 'id ship', 'call ship']);
+    expect(await charge).toEqual({ error: 'CancelledError' });
   });
 });
 

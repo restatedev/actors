@@ -178,6 +178,29 @@ test('[S-29] calls: typed, with options with the target; and literal', async () 
   ]);
 });
 
+test('[S-44] cancelSignal is an option of a call, typed or literal; a send takes none: its type refuses it', async () => {
+  const calls: Made[] = [];
+  const sends: Made[] = [];
+  const caller = restate.actor({
+    name: 'caller',
+    handlers: {
+      call: async (ctx) => {
+        await ctx.rpc(account, 'bob', { cancelSignal: false }).balance();
+        await ctx.rpc<number>({ service: 'account', key: 'bob', handler: 'balance', cancelSignal: false });
+        await ctx.rpc(account, 'bob').balance();
+        // @ts-expect-error a send takes no cancelSignal
+        ctx.send(account, 'bob', { cancelSignal: false }).balance();
+        // @ts-expect-error nor a literal one
+        ctx.send({ service: 'account', key: 'bob', handler: 'balance', cancelSignal: false });
+      },
+    },
+  });
+  await invoke(caller, 'call', fakeHost({ map: new Map(), service: 'caller', calls, sends, answer: () => 5 }));
+  const balance = { service: 'account', method: 'balance', key: 'bob', parameter: undefined };
+  assert.deepEqual(calls, [{ ...balance, cancelSignal: false }, { ...balance, cancelSignal: false }, balance]);
+  assert.deepEqual(sends, [balance, balance]);
+});
+
 test('an actor, object or workflow needs its key, a service has none', async () => {
   const pricing = restate.service({
     name: 'pricing',

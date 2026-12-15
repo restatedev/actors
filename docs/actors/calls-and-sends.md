@@ -112,7 +112,9 @@ sequenceDiagram
   without a key, or a service with one, throws a `TerminalError`.
 - `ctx.rpc({ service, key, handler, input, inputSerde, outputSerde, idempotencyKey, headers })`: a call to a target known
   only at run time. `ctx.send` takes the same shapes.
-- Call options: `idempotencyKey`, `headers`. Send options add `delay`, in milliseconds or a `Duration`.
+- Call options: `idempotencyKey`, `headers`, `cancelSignal` (`false`: a cancellation of the caller does not reject the
+  call, which settles as its callee ends: [a wait that opts out](cancellation.md#a-wait-that-opts-out)). Send options
+  are `idempotencyKey`, `headers` and `delay`, in milliseconds or a `Duration`.
 - A send or call with an empty idempotency key, or a send with a negative delay, throws a `TerminalError` of code 400,
   and is not made.
 - A send returns nothing, and no invocation id. When you need a call's result, make the call before the transaction,

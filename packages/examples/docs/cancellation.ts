@@ -1,7 +1,8 @@
 /**
  * docs/actors/cancellation.md: a handler that records its cancellation, a
- * view that cancels it (a Stop button), and a handler that stops its own work
- * on `ctx.invocation.cancelSignal` and returns a partial result.
+ * view that cancels it (a Stop button), a handler that stops its own work
+ * on `ctx.invocation.cancelSignal` and returns a partial result, and a handler
+ * whose call a cancellation does not reject: it settles as its callee ends.
  *
  *   node docs/cancellation.ts
  *   curl localhost:8080/shop/alice/checkout/send --json '20'    # Restate answers with the invocation's id
@@ -69,6 +70,17 @@ async function draft(ctx: restate.ActorContext, text: string) {
 }
 // #endregion
 
+// #region opt-out
+async function pay(ctx: restate.ActorContext, amount: number) {
+  // A cancellation still cancels the charge, but does not reject this call: it settles as the charge ends,
+  // with the receipt if the charge went through first, or with the charge's failure.
+  const options = { idempotencyKey: `${ctx.invocation.id}:charge`, cancelSignal: false };
+  const receipt = await ctx.rpc(payments, options).charge(amount);
+  await ctx.db.execute('INSERT OR IGNORE INTO checkouts (id, receipt) VALUES (?, ?)', [ctx.invocation.id, receipt]);
+  return receipt;
+}
+// #endregion
+
 const shop = restate.actor({
   name: 'shop',
   schema: [
@@ -76,7 +88,7 @@ const shop = restate.actor({
     'CREATE TABLE cancelled (id TEXT PRIMARY KEY)',
     'CREATE TABLE drafts (id TEXT PRIMARY KEY, text TEXT NOT NULL)',
   ],
-  handlers: { checkout, draft },
+  handlers: { checkout, draft, pay },
   views: { stop },
 });
 
