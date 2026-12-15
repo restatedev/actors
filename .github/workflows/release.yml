@@ -72,7 +72,7 @@ jobs:
 
           # The pages that tell a reader to copy the tutorial take it at this tag.
           for doc in README.md packages/template/README.md; do
-            if ! grep -q "restatedev/sdk-sessions/packages/template#v$VERSION wallet" "$doc"; then
+            if ! grep -q "restatedev/actors/packages/template#v$VERSION wallet" "$doc"; then
               echo "::error::$doc does not copy the tutorial at v$VERSION. Create the release tag with .tools/prepare-release.sh"
               exit 1
             fi
