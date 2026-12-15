@@ -401,7 +401,7 @@ gets the signal. Not observed by a test on a server: two `ctx.suspendable` in
 one scope, a database call inside `fn`, and the cancellation of a paused scope
 (the unit tests of `Stop` count the pauses).
 Source: `packages/actors/src/stop.ts` `Stop.suspendable`,
-`enclosing`, `Scope.pause`, `Scope.resume`, `locateScopes`;
+`Stop.#enclosing`, `Scope.pause`, `Scope.resume`, `locateScopes`;
 `packages/actors/src/actor.ts` `openScope`.
 
 **S-27.** A wait on Restate (a `ctx.rpc`) made while the count is above 0 keeps
@@ -1591,7 +1591,7 @@ These rules are stated more strongly than the code behaves, or their tests would
 | Rule | Change the tests do not notice                                                                                                                                  |
 | ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | C-6  | Removing `cancelPreviousCalls` from `AttemptDriver.cancelled`: the host of `packages/agents`' unit tests cancels no callee (the S-18 and S-23 tests notice it). |
-| S-26 | Dropping `scope.stop === this` from `enclosing`, so a `ctx.suspendable` pauses an enclosing scope of another attempt.                                           |
+| S-26 | Dropping `scope.stop === this` from `Stop.#enclosing`, so a `ctx.suspendable` pauses an enclosing scope of another attempt.                                     |
 | S-40 | Logging the warning for a view's attempt too (dropping the `entry.view` check in `serveActor`): no test restarts a view.                                        |
 
 ## 8. Where each rule is tested

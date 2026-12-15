@@ -207,10 +207,10 @@ importers:
         specifier: 1.8.0
         version: 1.8.0
       '@restatedev/actors':
-        specifier: ^0.14.1
+        specifier: ^0.15.0
         version: link:../actors
       '@restatedev/agents':
-        specifier: ^0.14.1
+        specifier: ^0.15.0
         version: link:../agents
 
 packages:
