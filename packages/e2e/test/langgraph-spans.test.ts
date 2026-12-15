@@ -8,7 +8,7 @@
 // what it asks for depends on the turn's message.
 import { setTimeout as sleep } from 'node:timers/promises';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import * as restate from '@restatedev/sessions';
+import * as restate from '@restatedev/actors';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { AIMessage, type BaseMessage } from '@langchain/core/messages';
 import type { ChatResult } from '@langchain/core/outputs';
@@ -16,7 +16,7 @@ import { tool } from '@langchain/core/tools';
 import { MessagesAnnotation, StateGraph } from '@langchain/langgraph';
 import { ToolNode, toolsCondition } from '@langchain/langgraph/prebuilt';
 import { z } from 'zod';
-import { ask, sessionContext, SqlCheckpointSaver } from '@restatedev/agents/langgraph';
+import { ask, actorContext, SqlCheckpointSaver } from '@restatedev/agents/langgraph';
 import {
   admin,
   attach,
@@ -72,9 +72,9 @@ class Scripted extends BaseChatModel {
   }
 }
 
-const spanStock = restate.sessionObject({
+const spanStock = restate.actor({
   name: 'GraphSpanStock',
-  handlers: { count: async (_ctx: restate.SessionContext, sku: string) => `${sku}: 7 in stock` },
+  handlers: { count: async (_ctx: restate.ActorContext, sku: string) => `${sku}: 7 in stock` },
 });
 
 const bySku = z.object({ sku: z.string() });
@@ -83,7 +83,7 @@ const bySku = z.object({ sku: z.string() });
 const graphTools = [
   tool(
     async ({ sku }, config) => {
-      const ctx = sessionContext(config);
+      const ctx = actorContext(config);
       await sleep(300);
       return ctx.rpc(spanStock, 'main', { idempotencyKey: `${ctx.key}:${config.toolCall!.id}` }).count(sku);
     },
@@ -91,9 +91,9 @@ const graphTools = [
   ),
   tool(
     async ({ sku }, config) => {
-      const ctx = sessionContext(config);
+      const ctx = actorContext(config);
       await sleep(300);
-      // A statement of the tool's own, on the object's database.
+      // A statement of the tool's own, on the actor's database.
       await ctx.db.execute('INSERT INTO notes (sku) VALUES (?)', [sku]);
       return `noted ${sku}`;
     },
@@ -107,7 +107,7 @@ const graphTools = [
   ),
   tool(
     async (_args, config) => {
-      const ctx = sessionContext(config);
+      const ctx = actorContext(config);
       return ctx.suspendable(() =>
         ctx.rpc<string>({
           service: 'GraphSpanHeld',
@@ -131,11 +131,11 @@ const app = new StateGraph(MessagesAnnotation)
   .addEdge('tools', 'model')
   .compile({ checkpointer: new SqlCheckpointSaver() });
 
-const spans = restate.sessionObject({
+const spans = restate.actor({
   name: 'GraphSpans',
   schema: ['CREATE TABLE notes (sku TEXT NOT NULL)'],
   handlers: {
-    chat: async (ctx: restate.SessionContext, message: string) => ask(ctx, app, message),
+    chat: async (ctx: restate.ActorContext, message: string) => ask(ctx, app, message),
   },
 });
 
@@ -223,7 +223,7 @@ describe.skipIf(skip)("the spans of a LangGraph turn in Restate's record, agains
     await close?.();
   });
 
-  it("[T-40] a turn of two tool rounds: a span per node's run, model request and tool call, in order, side by side; the tool's call to another object and its statement's commit under no span", async () => {
+  it("[T-40] a turn of two tool rounds: a span per node's run, model request and tool call, in order, side by side; the tool's call to another actor and its statement's commit under no span", async () => {
     const id = await send('GraphSpans/seq/chat', 'sequence');
     expect(await attach(id)).toMatchObject({ status: 200, body: 'answered after 2 tool results' });
     const { shown, nested, late } = await spansOf(id);

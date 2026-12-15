@@ -1,7 +1,7 @@
 # Tutorial: a wallet, from a database to an assistant
 
 In this tutorial you build one application step by step: a wallet for every
-user. It starts as a session object with one handler, gets its own SQL database,
+user. It starts as an actor with one handler, gets its own SQL database,
 learns to move money safely between wallets, and ends with an AI assistant
 on pi that keeps its conversation in a database of its own and deposits into
 your wallet.
@@ -29,15 +29,15 @@ Then, from the project's directory, run a lesson, start Restate, and tell
 Restate where the lesson is:
 
 ```sh
-node src/01_object.ts                                                           # the lesson, on port 9080
+node src/01_actor.ts                                                            # the lesson, on port 9080
 docker run --rm -p 8080:8080 -p 9070:9070 --add-host=host.docker.internal:host-gateway \
   ghcr.io/restatedev/restate:1.8.2-sessions
 npx @restatedev/restate -y deployments register --force http://host.docker.internal:9080   # tell Restate where it is
 curl localhost:8080/wallet/alice/hello
 ```
 
-Restate runs from the runtime's session objects image
-([getting started](https://github.com/restatedev/sdk-sessions/blob/main/docs/start/first-session.md#run-it)).
+Restate runs from the runtime's image that serves actors
+([getting started](https://github.com/restatedev/sdk-sessions/blob/main/docs/start/first-actor.md#run-it)).
 It runs in Docker, so it reaches the lesson at `host.docker.internal`.
 
 To move on, stop the lesson, start the next one, and run the `register`
@@ -51,7 +51,7 @@ Lesson 09 uses OpenAI's models, with your API key in `OPENAI_API_KEY`.
 
 | Lesson                                 | You learn                                              |
 | -------------------------------------- | ------------------------------------------------------ |
-| [`01_object.ts`](src/01_object.ts)     | A session object: handlers that Restate calls by key   |
+| [`01_actor.ts`](src/01_actor.ts)       | An actor: handlers that Restate calls by key           |
 | [`02_database.ts`](src/02_database.ts) | `ctx.db`: every wallet has its own SQL database        |
 | [`03_views.ts`](src/03_views.ts)       | Views: reading the database while a handler is running |
 | [`04_schema.ts`](src/04_schema.ts)     | Changing the tables of databases that already exist    |
@@ -62,14 +62,14 @@ Lesson 09 uses OpenAI's models, with your API key in `OPENAI_API_KEY`.
 | -------------------------------------------- | ------------------------------------------------------------- |
 | [`05_transaction.ts`](src/05_transaction.ts) | Transactions: spending fails as a whole, leaving no trace     |
 | [`06_retries.ts`](src/06_retries.ts)         | Retries run a handler again: an id makes a deposit count once |
-| [`07_calls.ts`](src/07_calls.ts)             | Calling another object, with an idempotency key               |
+| [`07_calls.ts`](src/07_calls.ts)             | Calling another actor, with an idempotency key                |
 | [`08_sends.ts`](src/08_sends.ts)             | Transfers: a send that is delivered only if the debit commits |
 
 ## Part 3 · An assistant
 
-| Lesson                     | You learn                                                                                                        |
-| -------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| [`09_pi.ts`](src/09_pi.ts) | pi on a session object with `ask` and `messages`: a conversation that survives a crash, and stops when cancelled |
+| Lesson                     | You learn                                                                                                |
+| -------------------------- | -------------------------------------------------------------------------------------------------------- |
+| [`09_pi.ts`](src/09_pi.ts) | pi on an actor with `ask` and `messages`: a conversation that survives a crash, and stops when cancelled |
 
 ## Tips
 
@@ -83,8 +83,8 @@ Lesson 09 uses OpenAI's models, with your API key in `OPENAI_API_KEY`.
 
 ## Next
 
-- [`@restatedev/sessions`](https://github.com/restatedev/sdk-sessions/blob/main/packages/sessions/README.md) covers everything the
+- [`@restatedev/actors`](https://github.com/restatedev/sdk-sessions/blob/main/packages/actors/README.md) covers everything the
   lessons use, in full, and [`@restatedev/agents`](https://github.com/restatedev/sdk-sessions/blob/main/packages/agents/README.md) the
   integrations, pi's, LangGraph's and OpenCode's.
-- [The examples](https://github.com/restatedev/sdk-sessions/blob/main/packages/examples/README.md) put pi, LangGraph and OpenCode on a
-  session object, with a tool that moves money in another object.
+- [The examples](https://github.com/restatedev/sdk-sessions/blob/main/packages/examples/README.md) put pi, LangGraph and OpenCode on an
+  actor, with a tool that moves money in another actor.

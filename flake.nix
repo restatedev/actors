@@ -1,5 +1,5 @@
 {
-  description = "restate-sessions: session objects on Restate, and the pi agent framework on them";
+  description = "restate-actors: actors on Restate, and the pi agent framework on them";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
@@ -35,7 +35,7 @@
         {
           default = pkgs.mkShell {
             packages = with pkgs; [
-              # The addon (packages/sessions/native), as CI builds it: stable Rust.
+              # The addon (packages/actors/native), as CI builds it: stable Rust.
               (rust-bin.stable.latest.default.override {
                 extensions = [
                   "rust-src"

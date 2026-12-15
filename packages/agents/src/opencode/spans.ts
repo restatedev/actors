@@ -1,5 +1,5 @@
 import type { Plugin } from '@opencode/plugin';
-import * as restate from '@restatedev/sessions';
+import * as restate from '@restatedev/actors';
 
 const DETAIL_LIMIT = 1000;
 const ABORTED = 'aborted';
@@ -31,13 +31,13 @@ function isCancelled(signal?: AbortSignal): boolean {
 
 /** Observes OpenCode hooks and events to record `model <provider>/<id>` and `tool <name>` spans. */
 export class SpanTracker {
-  readonly #ctx: restate.SessionContext;
+  readonly #ctx: restate.ActorContext;
   readonly #signal: AbortSignal | undefined;
   readonly #open = new Map<string, (failure?: string) => void>();
   #onEmpty: (() => void) | undefined;
   #closed = false;
 
-  constructor(ctx: restate.SessionContext, signal?: AbortSignal) {
+  constructor(ctx: restate.ActorContext, signal?: AbortSignal) {
     this.#ctx = ctx;
     this.#signal = signal;
   }

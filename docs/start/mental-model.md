@@ -1,14 +1,14 @@
 # The mental model
 
-This page explains the model of a session object: the object, its keys, their databases, handlers, views, invocations
-and attempts, and what a retry finds. Read it once before the other chapters;
-[your first session object](first-session.md) has the code these words describe.
+This page explains the model of an actor: its keys, their databases, handlers, views, invocations and attempts,
+and what a retry finds. Read it once before the other chapters;
+[your first actor](first-actor.md) has the code these words describe.
 
-## Object, key, database
+## Actor, key, database
 
 ```mermaid
 flowchart TB
-    O["session object notes"] --> KA["key alice"]
+    O["actor notes"] --> KA["key alice"]
     O --> KB["key bob"]
     KA --> QA["queue: one handler at a time"]
     QA --> HA["handler add (reads and writes)"]
@@ -19,10 +19,10 @@ flowchart TB
     HB --> DB[("bob's database")]
 ```
 
-- A **session object** is defined with `restate.sessionObject`. It is a kind of its own, beside the SDK's services,
+- An **actor** is defined with `restate.actor`. It is a kind of its own, beside the SDK's services,
   virtual objects and workflows, in the same program.
 - Each **key** (`alice`, `bob`) has its own SQLite-compatible **database**, `ctx.db`. It is stored in Restate with the
-  object's state, so there is no database server to run. The database is the key's only state.
+  actor's state, so there is no database server to run. The database is the key's only state.
 - `schema` lists the statements that create each key's tables, applied once per key.
 
 ## Handler and view
@@ -32,11 +32,11 @@ flowchart TB
 - A **view** runs beside the handlers, whenever it is called, and only reads. It reads the database as committed when
   its invocation started.
 - A handler's context has `key`, `request`, `db`, `rpc`, `send`, `cancel`, `working`, `stoppable`, `suspendable`,
-  `span`, `invocation` (its invocation's own storage and signals: [signals](../sessions/signals.md)) and
+  `span`, `invocation` (its invocation's own storage and signals: [signals](../actors/signals.md)) and
   `invocationOf` (another invocation, to send it a signal). A view's has `key`, `request`, a read-only `db`, `rpc` and
   `cancel`.
-- Neither has the object's key/value state, `run`, `sleep` or awakeables. Journaled work goes in a regular Restate
-  service or object, which a handler calls.
+- Neither has key/value state, `run`, `sleep` or awakeables. Journaled work goes in a regular Restate service or
+  virtual object, which a handler calls.
 
 ## Invocation and attempt
 
@@ -64,16 +64,16 @@ sequenceDiagram
 - Restate starts another attempt after a crash, an error that is not a `TerminalError`, or a shutdown of an attempt
   it heard nothing from for its inactivity timeout.
 - A commit is durable once its promise resolves. A wait on another service can **suspend** the invocation, holding no
-  process; the attempt that resumes it also starts from the first line ([long work](../sessions/long-work.md)).
+  process; the attempt that resumes it also starts from the first line ([long work](../actors/long-work.md)).
 
 ## Explicit recovery, not replay
 
 A journaled Restate handler (a service, a virtual object or a workflow of `@restatedev/restate-sdk`) records each
-`ctx.run`, call and sleep in a journal, and after a crash replays the handler against it. A session object's handler
+`ctx.run`, call and sleep in a journal, and after a crash replays the handler against it. An actor's handler
 runs on Restate's explicit recovery protocol: nothing is replayed, and a retry starts from the first line against the
 database as committed.
 
-|                        | Journaled handler                                 | Session object                                                   |
+|                        | Journaled handler                                 | Actor                                                            |
 | ---------------------- | ------------------------------------------------- | ---------------------------------------------------------------- |
 | State                  | key/value (`ctx.get`, `ctx.set`)                  | a SQL database per key (`ctx.db`)                                |
 | After a crash          | replays the journal; the code must be determinate | runs again from the first line, against what was committed       |
@@ -83,7 +83,7 @@ database as committed.
 | Code it runs           | determinate code                                  | any async TypeScript, an agent framework's loop included         |
 
 A handler is correct when running it again from the top gives the right result, which usually means recording a stable
-id with its writes. The diagram's `add` does not, and stores the note twice ([retries](../sessions/retries.md)).
+id with its writes. The diagram's `add` does not, and stores the note twice ([retries](../actors/retries.md)).
 
 ## Three ways back to the same key
 

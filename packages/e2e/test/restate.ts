@@ -5,7 +5,7 @@ import * as http2 from 'node:http2';
 import type { AddressInfo } from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { inject } from 'vitest';
-import * as restate from '@restatedev/sessions';
+import * as restate from '@restatedev/actors';
 
 export const server = inject('restate');
 /** Why the tests are skipped, if they are: `describe.skipIf(skip)`. */

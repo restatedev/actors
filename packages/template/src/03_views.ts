@@ -12,13 +12,13 @@
  *   curl localhost:8080/wallet/alice/balance           # 20, plus what lesson 02 deposited
  *   curl localhost:8080/wallet/alice/history           # every deposit, oldest first
  */
-import * as restate from '@restatedev/sessions';
+import * as restate from '@restatedev/actors';
 
 /** The sum of the entries. A `DatabaseReader` is any database you can read: a handler's, a view's or a transaction's. */
 const balanceOf = async (db: restate.DatabaseReader) =>
   (await db.get<{ balance: number }>('SELECT coalesce(sum(amount), 0) AS balance FROM entries'))?.balance ?? 0;
 
-const wallet = restate.sessionObject({
+const wallet = restate.actor({
   name: 'wallet',
   schema: ['CREATE TABLE entries (amount INTEGER NOT NULL)'],
   handlers: {

@@ -1,13 +1,13 @@
 /**
- * docs/sessions/views.md: a view that reads a key's progress while a
+ * docs/actors/views.md: a view that reads a key's progress while a
  * handler of the same key writes it.
  *
  *   node docs/views.ts
  */
-import * as restate from '@restatedev/sessions';
+import * as restate from '@restatedev/actors';
 
 // #region load
-async function load(ctx: restate.SessionContext, lines: string[]) {
+async function load(ctx: restate.ActorContext, lines: string[]) {
   for (const [n, text] of lines.entries()) {
     // Each statement commits on its own, so a view that starts later sees the lines so far.
     await ctx.db.execute('INSERT OR IGNORE INTO lines (n, text) VALUES (?, ?)', [n, text]);
@@ -24,8 +24,8 @@ async function progress(ctx: restate.ViewContext) {
 }
 // #endregion
 
-// #region object
-const imports = restate.sessionObject({
+// #region actor
+const imports = restate.actor({
   name: 'imports',
   schema: ['CREATE TABLE lines (n INTEGER PRIMARY KEY, text TEXT NOT NULL)'],
   handlers: { load },

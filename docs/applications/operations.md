@@ -1,11 +1,11 @@
 # Operations
 
-This page is for running session objects in production: how to serve them, the environment variables a process reads,
+This page is for running actors in production: how to serve them, the environment variables a process reads,
 where a database's bytes live, and the limits to plan for.
 
 ## Serving
 
-`restate.serve` serves session objects and the SDK's services, virtual objects and workflows alike, each once:
+`restate.serve` serves actors and the SDK's services, virtual objects and workflows alike, each once:
 
 <!-- from: packages/examples/docs/operations.ts#serve -->
 
@@ -17,7 +17,7 @@ await restate.serve(counter, clock);
 - `RESTATE_SERVE_ONLY=a,b` deploys one program in parts. A name it lists that the program does not serve throws.
 - `restate.connect({ services, name })` connects out to Restate instead of listening. `name` is the deployment you
   register (`connect://name`), and the key is `RESTATE_CONNECT_KEY`. The server must accept deployments that connect
-  out, and, as for every session object, serve the explicit recovery protocol: ask whoever runs a hosted server whether it does. Use it
+  out, and, as for every actor, serve the explicit recovery protocol: ask whoever runs a hosted server whether it does. Use it
   rather than the SDK's own `connect`: it honours `RESTATE_SERVE_ONLY` and refuses a `restate.remote` handle.
 - For another port or server, bind what `restate.served` lists to the SDK's endpoint:
 
@@ -36,33 +36,33 @@ await endpoint.listen(9081);
 
 ## When things go wrong
 
-- A session object needs a bidirectional stream. An endpoint that would serve one over request/response (an HTTP/1.1
+- An actor needs a bidirectional stream. An endpoint that would serve one over request/response (an HTTP/1.1
   handler built without `{ bidirectional: true }`) fails discovery, so Restate cannot register it. A fetch or Lambda
   endpoint refuses its invocations with a `TerminalError`.
 - A Restate without the explicit recovery protocol (any release so far) cannot register
-  a deployment with a session object, and an invocation of another protocol gets an HTTP 415: the handler never runs.
+  a deployment with an actor, and an invocation of another protocol gets an HTTP 415: the handler never runs.
 - A size variable that is not a size, or an object store URL that names no store, fails every database open with
   its message. The process keeps serving and the invocations are retried: check its log.
-- Session objects are routed only on endpoints built from the copy of `@restatedev/restate-sdk` that
-  `@restatedev/sessions` imports. An endpoint from another copy (a CommonJS one, or a second copy of the package) fails
-  the handler with a terminal error that says so. Import `restate` from `@restatedev/sessions` alone.
+- Actors are routed only on endpoints built from the copy of `@restatedev/restate-sdk` that
+  `@restatedev/actors` imports. An endpoint from another copy (a CommonJS one, or a second copy of the package) fails
+  the handler with a terminal error that says so. Import `restate` from `@restatedev/actors` alone.
 - A handler that Restate runs again every inactivity timeout (a minute by default), each time logging the warning
   below, waits with nothing keeping it alive: put the wait in `ctx.working` or `ctx.stoppable`, and see the heartbeat
   [below](#environment-variables).
 - A view that fails with "is gone" now and then held its snapshot while the handlers made two more checkpoints: keep
-  views short ([views](../sessions/views.md)).
+  views short ([views](../actors/views.md)).
 - A statement that fails with "database or disk is full" found the database at its limit: delete rows, or a LangGraph
   thread (`deleteThread`).
 
 The package logs through the endpoint's logger (`setLogger`; by default the console, at `RESTATE_LOGGING`'s level), each
-line starting with `@restatedev/sessions:`:
+line starting with `@restatedev/actors:`:
 
 - a warning for an attempt that failed and is retried, with its invocation id and the error's name and message (a
   database open that fails on a bad variable is one). An attempt that Restate ended first (a suspension, a shutdown)
   logs nothing, whatever the handler throws afterwards;
 - a warning for a handler's attempt that Restate ended after hearing nothing from it for its inactivity timeout, with
   nothing keeping it alive and nothing of Restate's to wait for: Restate runs the handler again at once, and would
-  without end ([long work](../sessions/long-work.md#what-keeps-an-attempt-alive)). A suspension, a SIGTERM, a cancellation, a kill
+  without end ([long work](../actors/long-work.md#what-keeps-an-attempt-alive)). A suspension, a SIGTERM, a cancellation, a kill
   or a pause logs no such line;
 - a warning for an attempt the VM failed (a protocol failure), with its message;
 - a warning for a request refused with 401 (its signature does not verify; the line names the path) or 415;
@@ -70,32 +70,32 @@ line starting with `@restatedev/sessions:`:
   the reason;
 - a line when a SIGTERM ends the attempts under way.
 
-The package adds no input, output, header, object key or SQL parameter to a line; an error's message is logged as it
+The package adds no input, output, header, key or SQL parameter to a line; an error's message is logged as it
 is.
 
 ## Environment variables
 
-| Variable                     | Default                             | What it does                                                                                                 |
-| ---------------------------- | ----------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| `PORT`                       | `9080`                              | The port of `restate.serve`.                                                                                 |
-| `RESTATE_SERVE_ONLY`         | every service                       | The services to serve, by name, separated by commas.                                                         |
-| `RESTATE_SESSIONS_HEARTBEAT` | ⅓ of `inactivityTimeout`, else 20 s | The heartbeat interval in milliseconds ([long work](../sessions/long-work.md)), read when an attempt starts. |
-| `RESTATE_SQL_CACHE`          | on                                  | `off`, `0`, `false` or `no` turns the page cache off.                                                        |
-| `RESTATE_SQL_CACHE_MEMORY`   | `256MiB`                            | The page cache's memory; it also bounds the database states and idle engines kept.                           |
-| `RESTATE_SQL_CACHE_DISK`     | `1GiB`                              | The page cache's disk file size.                                                                             |
-| `RESTATE_SQL_CACHE_FILE`     | a temporary file, removed once open | The page cache's file.                                                                                       |
-| `RESTATE_SQL_OBJECT_STORE`   | none                                | A URL (`s3://`, `gs://`, `az://`, `file:///`) for large databases.                                           |
-| `RESTATE_SQL_L0_BYTES`       | `4MiB`                              | How much of a database's checkpoints stays in Restate before moving to the store.                            |
+| Variable                   | Default                             | What it does                                                                                               |
+| -------------------------- | ----------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `PORT`                     | `9080`                              | The port of `restate.serve`.                                                                               |
+| `RESTATE_SERVE_ONLY`       | every service                       | The services to serve, by name, separated by commas.                                                       |
+| `RESTATE_ACTORS_HEARTBEAT` | ⅓ of `inactivityTimeout`, else 20 s | The heartbeat interval in milliseconds ([long work](../actors/long-work.md)), read when an attempt starts. |
+| `RESTATE_SQL_CACHE`        | on                                  | `off`, `0`, `false` or `no` turns the page cache off.                                                      |
+| `RESTATE_SQL_CACHE_MEMORY` | `256MiB`                            | The page cache's memory; it also bounds the database states and idle engines kept.                         |
+| `RESTATE_SQL_CACHE_DISK`   | `1GiB`                              | The page cache's disk file size.                                                                           |
+| `RESTATE_SQL_CACHE_FILE`   | a temporary file, removed once open | The page cache's file.                                                                                     |
+| `RESTATE_SQL_OBJECT_STORE` | none                                | A URL (`s3://`, `gs://`, `az://`, `file:///`) for large databases.                                         |
+| `RESTATE_SQL_L0_BYTES`     | `4MiB`                              | How much of a database's checkpoints stays in Restate before moving to the store.                          |
 
 Sizes are bytes, or a number with `KiB`, `MiB` or `GiB`. The `RESTATE_SQL_` variables are read once per process, at
-the first database open. Keep twice `RESTATE_SESSIONS_HEARTBEAT` below Restate's inactivity timeout.
+the first database open. Keep twice `RESTATE_ACTORS_HEARTBEAT` below Restate's inactivity timeout.
 
 ## Where the data lives
 
-- A key's database is stored in the object's Restate state, under keys that start with `v22/`; a large one moves its
+- A key's database is stored in the actor's Restate state, under keys that start with `v22/`; a large one moves its
   checkpoints to the object store ([the storage engine](../architecture/storage-engine.md) has the layout). The
   handlers have no other state.
-- That state is the object's system state, which Restate keeps apart from user state: the `state` SQL table, the admin
+- That state is the actor's system state, which Restate keeps apart from user state: the `state` SQL table, the admin
   state API and `restate kv` don't show it, and `SELECT * FROM sys_object_state WHERE service_name = '…'` does.
 - Object store credentials come from the provider's own variables (`AWS_*`, `GOOGLE_*`, `AZURE_*`). Once a database
   has moved packs, every process that serves it needs the same `RESTATE_SQL_OBJECT_STORE`. Give each Restate cluster
@@ -105,12 +105,12 @@ the first database open. Keep twice `RESTATE_SESSIONS_HEARTBEAT` below Restate's
 ## Limits
 
 - A Restate with the explicit recovery protocol: the image `ghcr.io/restatedev/restate:1.8.2-sessions`
-  ([your first session object](../start/first-session.md#run-it)); Node 24 or later; `@restatedev/restate-sdk` 1.18.2,
+  ([your first actor](../start/first-actor.md#run-it)); Node 24 or later; `@restatedev/restate-sdk` 1.18.2,
   which the package pins.
 - One writer per key: handlers run one at a time per key, and views beside them.
-- No key/value state, `run`, `sleep`, awakeables or promises in a session object. Put them in a `restate.object`,
-  `restate.service` or `restate.workflow`, and call it. A session object refuses the SDK's `restate.handlers.*`, and
-  some of the SDK's options ([configuration](../reference/configuration.md#handler-object-and-endpoint-options)).
+- No key/value state, `run`, `sleep`, awakeables or promises in an actor. Put them in a `restate.object`,
+  `restate.service` or `restate.workflow`, and call it. An actor refuses the SDK's `restate.handlers.*`, and
+  some of the SDK's options ([configuration](../reference/configuration.md#handler-actor-and-endpoint-options)).
 - Each commit is one round trip to Restate. Group statements in a transaction.
 - A database's size and other limits: [configuration](../reference/configuration.md#limits).
 

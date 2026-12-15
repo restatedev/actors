@@ -10,7 +10,7 @@
 // With OPENAI_BASE_URL set, every integration's requests go there instead of
 // to the provider (a counting proxy that holds the key, say).
 //
-// A session object per integration, wired to the provider as its example in
+// An actor per integration, wired to the provider as its example in
 // packages/examples/basic is (the same model ids and options), with one tool,
 // `nap`, which calls a slow callee (NAP_SECONDS) with the example's
 // idempotency key, in `ctx.suspendable`, and a `history` handler (a view for
@@ -38,7 +38,7 @@ import { mkdtempSync, openSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import * as restate from '@restatedev/sessions';
+import * as restate from '@restatedev/actors';
 import { contentText } from '@earendil-works/pi-ai';
 import { createModels } from '@earendil-works/pi-ai/models';
 import { openaiProvider } from '@earendil-works/pi-ai/providers/openai';
@@ -53,7 +53,7 @@ import { ask as piAsk, messages as piMessages } from '@restatedev/agents/pi';
 import {
   ask as langgraphAsk,
   messages as langgraphMessages,
-  sessionContext,
+  actorContext,
   SqlCheckpointSaver,
 } from '@restatedev/agents/langgraph';
 import { ask as opencodeAsk, messages as opencodeMessages, type OpenCodeOptions } from '@restatedev/agents/opencode';
@@ -88,7 +88,7 @@ const WRITING_MS = 4000;
 
 /** The callee of `name`'s tool: `nap` waits `seconds`, stoppable, so that a cancellation ends it at once, as cancelled. */
 const napperOf = <P extends string>(name: P) =>
-  restate.sessionObject({
+  restate.actor({
     name,
     handlers: {
       nap: async (ctx, seconds: number) => {
@@ -134,7 +134,7 @@ piModels.setProvider(
       }
     : piOpenAI,
 );
-const piOptions = (ctx: restate.SessionContext) => ({
+const piOptions = (ctx: restate.ActorContext) => ({
   models: piModels,
   agent: { model: { provider: 'openai', modelId: 'gpt-6-sol' } },
   tools: [
@@ -151,7 +151,7 @@ const piOptions = (ctx: restate.SessionContext) => ({
     }),
   ],
 });
-const realPi = restate.sessionObject({
+const realPi = restate.actor({
   name: 'RealPi',
   handlers: {
     chat: (ctx, message: string) => piAsk(ctx, piOptions(ctx), message),
@@ -168,7 +168,7 @@ const langGraphNapper = napperOf('RealLangGraphNap');
 const model = new ChatOpenAI({ model: 'gpt-6-sol', useResponsesApi: true });
 const napTool = tool(
   async (_input, config) => {
-    const ctx = sessionContext(config);
+    const ctx = actorContext(config);
     if (!config.toolCall?.id) throw new Error('a tool call without an id');
     const idempotencyKey = `${ctx.key}:${config.toolCall.id}`;
     return ctx.suspendable(() => ctx.rpc(langGraphNapper, ctx.key, { idempotencyKey }).nap(NAP_SECONDS));
@@ -184,7 +184,7 @@ const langgraphApp = new StateGraph(MessagesAnnotation)
   .addConditionalEdges('model', toolsCondition)
   .addEdge('tools', 'model')
   .compile({ checkpointer: new SqlCheckpointSaver() });
-const realLangGraph = restate.sessionObject({
+const realLangGraph = restate.actor({
   name: 'RealLangGraph',
   handlers: {
     chat: (ctx, message: string) => langgraphAsk(ctx, langgraphApp, message),
@@ -233,7 +233,7 @@ const openCodeOptions: OpenCodeOptions = {
     } satisfies Plugin.Plugin,
   ],
 };
-const realOpenCode = restate.sessionObject({
+const realOpenCode = restate.actor({
   name: 'RealOpenCode',
   handlers: {
     chat: (ctx, message: string) => opencodeAsk(ctx, openCodeOptions, message),
@@ -310,7 +310,7 @@ const cancelled = async (id: string) => {
 
 // --- The run
 
-/** A service process: serve `name`'s objects on PORT. */
+/** A service process: serve `name`'s actors on PORT. */
 async function serveOne(name: string | undefined) {
   const fw = frameworks.find((f) => f.name === name);
   if (!fw) throw new Error(`serve what? ${frameworks.map((f) => f.name).join(', ')}`);
@@ -325,7 +325,7 @@ async function run() {
   }
   const started = Date.now();
   await refuseRunningServer();
-  const dir = mkdtempSync(join(tmpdir(), 'restate-sessions-real-model-'));
+  const dir = mkdtempSync(join(tmpdir(), 'restate-actors-real-model-'));
   console.error(`logs in ${dir}`);
   const logOf = (name: string) => join(dir, `${name}.log`);
   // Restate gets the environment without the key, which only the services need.

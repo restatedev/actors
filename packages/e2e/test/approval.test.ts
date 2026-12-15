@@ -6,7 +6,7 @@
 // keyed call made again by the resumed turn is refused, and the model gets
 // that failure as the tool's result. The model is scripted (no key).
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import * as restate from '@restatedev/sessions';
+import * as restate from '@restatedev/actors';
 import { createModels } from '@earendil-works/pi-ai/models';
 import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from '@earendil-works/pi-ai/providers/faux';
 import { contentText } from '@earendil-works/pi-ai/utils/text';
@@ -16,7 +16,7 @@ import { ask } from '@restatedev/agents/pi';
 import { approvals, requestApproval } from '../../examples/docs/tools-approval.ts';
 import { attach, call, outcomes, query, send, serve, skip, until } from './restate.ts';
 
-/** What the model got as the tool's result, by the key of the turn's object. */
+/** What the model got as the tool's result, by the key of the turn's actor. */
 const results = new Map<string, string>();
 
 /** A scripted model: asks for the approval of a transfer, then says what the tool answered. */
@@ -53,7 +53,7 @@ const approvalsRun = restate.workflow({
 });
 
 /** The example's tool, but awaiting `approvalsRun`'s `run` under the same key. */
-const requestByRun = (ctx: restate.SessionContext) =>
+const requestByRun = (ctx: restate.ActorContext) =>
   defineTool({
     name: 'request_approval',
     description: 'Ask a supervisor to approve a transfer.',
@@ -67,13 +67,13 @@ const requestByRun = (ctx: restate.SessionContext) =>
   });
 
 let turnKey = '';
-const agentOf = (name: string, tool: (ctx: restate.SessionContext) => ToolRegistration) => {
+const agentOf = (name: string, tool: (ctx: restate.ActorContext) => ToolRegistration) => {
   const models = scripted(() => turnKey);
   const agent = { model: { provider: 'scripted', modelId: 'approver' } };
-  return restate.sessionObject({
+  return restate.actor({
     name,
     handlers: {
-      chat: async (ctx: restate.SessionContext, message: string) => {
+      chat: async (ctx: restate.ActorContext, message: string) => {
         turnKey = ctx.key;
         return ask(ctx, { models, agent, tools: [tool(ctx)] }, message);
       },

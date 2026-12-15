@@ -1,9 +1,9 @@
 /**
- * LangGraph on a session object: a tool-calling graph whose `transfer` tool
+ * LangGraph on an actor: a tool-calling graph whose `transfer` tool
  * moves money through `books`. docs/integrations/langgraph.md.
  *
  *   OPENAI_API_KEY=… node docs/langgraph-teller.ts   # LangChain's OpenAI model reads its key from this process's environment
- *   # Restate, in another terminal, from its image: docs/start/first-session.md, "Run it"
+ *   # Restate, in another terminal, from its image: docs/start/first-actor.md, "Run it"
  *   npx @restatedev/restate -y deployments register http://host.docker.internal:9080
  *   curl localhost:8080/langgraph_teller/alice/chat --json '"Please move 5 from account 1 to account 2"'
  *   curl localhost:8080/langgraph_teller/alice/confirm --json '"Please move 3 from account 2 to account 1"'
@@ -12,14 +12,14 @@
  *   curl localhost:8080/langgraph_teller/alice/history
  *   curl localhost:8080/books/main/moves                      # each transfer, recorded once
  */
-import * as restate from '@restatedev/sessions';
+import * as restate from '@restatedev/actors';
 import { AIMessage, type BaseMessage, HumanMessage } from '@langchain/core/messages';
 import { tool } from '@langchain/core/tools';
 import { MessagesAnnotation, StateGraph } from '@langchain/langgraph';
 import { ToolNode, toolsCondition } from '@langchain/langgraph/prebuilt';
 import { ChatOpenAI } from '@langchain/openai';
 import { z } from 'zod';
-import { ask, messages, runConfig, sessionContext, SqlCheckpointSaver } from '@restatedev/agents/langgraph';
+import { ask, messages, runConfig, actorContext, SqlCheckpointSaver } from '@restatedev/agents/langgraph';
 import { books } from './tools-books.ts';
 
 const model = new ChatOpenAI({ model: 'gpt-6-sol', useResponsesApi: true });
@@ -27,9 +27,9 @@ const model = new ChatOpenAI({ model: 'gpt-6-sol', useResponsesApi: true });
 // #region tool
 const transfer = tool(
   async (move, config) => {
-    const ctx = sessionContext(config);
+    const ctx = actorContext(config);
     if (!config.toolCall?.id) throw new Error('a tool call without an id');
-    // The session's key and the call id: the same in every invocation that runs or resumes this call.
+    // The actor's key and the call id: the same in every invocation that runs or resumes this call.
     const idempotencyKey = `${ctx.key}:${config.toolCall.id}`;
     return ctx.suspendable(() => ctx.rpc(books, 'main', { idempotencyKey }).transfer(move));
   },
@@ -53,7 +53,7 @@ const app = new StateGraph(MessagesAnnotation)
   .compile({ checkpointer: new SqlCheckpointSaver() });
 // #endregion
 
-const teller = restate.sessionObject({
+const teller = restate.actor({
   name: 'langgraph_teller',
   handlers: {
     // #region chat

@@ -1,9 +1,9 @@
 /**
- * OpenCode on a session object: a tool-calling agent whose `transfer` tool
+ * OpenCode on an actor: a tool-calling agent whose `transfer` tool
  * moves money through `books`. docs/integrations/opencode.md.
  *
  *   OPENAI_API_KEY=… node docs/opencode-teller.ts
- *   # Restate, in another terminal, from its image: docs/start/first-session.md, "Run it"
+ *   # Restate, in another terminal, from its image: docs/start/first-actor.md, "Run it"
  *   npx @restatedev/restate -y deployments register http://host.docker.internal:9080
  *   curl localhost:8080/opencode_teller/alice/chat --json '"Please move 5 from account 1 to account 2"'
  *   curl localhost:8080/opencode_teller/alice/confirm --json '"Please move 3 from account 2 to account 1"'
@@ -13,13 +13,13 @@
  *   curl localhost:8080/books/main/moves                      # each transfer, recorded once
  */
 import type { Plugin } from '@opencode/plugin';
-import * as restate from '@restatedev/sessions';
+import * as restate from '@restatedev/actors';
 import { ask, messages, type OpenCodeOptions } from '@restatedev/agents/opencode';
 import { z } from 'zod';
 import { books } from './tools-books.ts';
 
 // #region tool
-const transfer = (ctx: restate.SessionContext): Plugin.Plugin => ({
+const transfer = (ctx: restate.ActorContext): Plugin.Plugin => ({
   id: 'teller.tools',
   async setup(plugin) {
     const reg = await plugin.tool.transform((editor) => {
@@ -55,7 +55,7 @@ const options: OpenCodeOptions = {
 };
 // #endregion
 
-const teller = restate.sessionObject({
+const teller = restate.actor({
   name: 'opencode_teller',
   handlers: {
     // #region chat

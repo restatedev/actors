@@ -1,9 +1,9 @@
-// Test only: a plain session object running OpenCode through @restatedev/agents/opencode (`ask`, `messages`).
+// Test only: a plain actor running OpenCode through @restatedev/agents/opencode (`ask`, `messages`).
 import { randomUUID } from 'node:crypto';
 import { APICallError, type LanguageModelV3Message } from '@ai-sdk/provider';
 import type { Plugin } from '@opencode/plugin';
-import * as restate from '@restatedev/sessions';
-import { serveIfMain } from '@restatedev/sessions/test/faults';
+import * as restate from '@restatedev/actors';
+import { serveIfMain } from '@restatedev/actors/test/faults';
 import { ask, messages, type OpenCodeMessage, type OpenCodeOptions } from '@restatedev/agents/opencode';
 import { z } from 'zod';
 import { CONTINUE, MODEL, script, scriptedFetch, scriptedPlugin, textOf } from './fakes/opencode.ts';
@@ -33,7 +33,7 @@ import {
 export const slowOpenCodeTool = napper('SlowOpenCodeTool');
 
 function tools(
-  ctx: restate.SessionContext,
+  ctx: restate.ActorContext,
   toolSeconds = 0,
   workSeconds: number | undefined,
   heeds: boolean,
@@ -88,7 +88,7 @@ function resumesCut(prompt: LanguageModelV3Message[]): string | undefined {
 }
 
 export async function answer(
-  ctx: restate.SessionContext,
+  ctx: restate.ActorContext,
   message: string,
   {
     seconds = slowSeconds(),
@@ -156,27 +156,27 @@ function textOfMessage(m: OpenCodeMessage): string {
   return m.type === 'assistant' ? m.content.flatMap((c) => (c.type === 'text' ? [c.text] : [])).join('') : '';
 }
 
-export async function chat(ctx: restate.SessionContext, input: string | Turn) {
+export async function chat(ctx: restate.ActorContext, input: string | Turn) {
   const turn = turnOf(input);
   attempted(ctx.request.id, turn);
   const { text, ...options } = turn;
   return answer(ctx, text, options);
 }
 
-export async function history(ctx: restate.SessionContext) {
+export async function history(ctx: restate.ActorContext) {
   return (await messages(ctx, baseOptions))
     .filter((m) => m.type !== 'idle')
     .map((m) => ({ role: m.type, text: textOfMessage(m) }));
 }
 
-export const slowOpenCode = restate.sessionObject({
+export const slowOpenCode = restate.actor({
   name: 'SlowOpenCode',
   handlers: {
     chat,
     asked: async () => asked,
     attempts: async () => attempts,
     held: async () => held,
-    release: async (_ctx: restate.SessionContext, key: string) => release(key),
+    release: async (_ctx: restate.ActorContext, key: string) => release(key),
     history,
   },
 });

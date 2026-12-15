@@ -8,7 +8,7 @@
  *   # Each approval that waits is an invocation of approvals/<key>/decision that has not completed.
  *   curl localhost:8080/approvals/<key>/decide --json '"approved"'
  */
-import * as restate from '@restatedev/sessions';
+import * as restate from '@restatedev/actors';
 import { defineTool } from '@earendil-works/pi-durable';
 import { int, obj } from '@earendil-works/pi-schema';
 
@@ -29,7 +29,7 @@ export const approvals = restate.workflow({
 // #endregion
 
 // #region tool
-export const requestApproval = (ctx: restate.SessionContext) =>
+export const requestApproval = (ctx: restate.ActorContext) =>
   defineTool({
     name: 'request_approval',
     description: 'Ask a supervisor to approve a transfer. Returns "approved" or "rejected: <why>".',

@@ -6,11 +6,11 @@
 // the scripted model ends at once when its request's signal aborts. A turn
 // may give its own settings, such as a model that fails, which ends the turn
 // unanswered; `history` reads the conversation back.
-import * as restate from '@restatedev/sessions';
+import * as restate from '@restatedev/actors';
 import { describe, expect, it } from 'vitest';
 import { answer, chat, history, slow } from './slow.ts';
 import { asked, attempts, slowAnswer } from './fakes/slow.ts';
-import { objectOf, until } from './attempt.ts';
+import { actorOf, until } from './attempt.ts';
 
 describe('the slow service of the keep-alive check', () => {
   it.each([
@@ -18,14 +18,14 @@ describe('the slow service of the keep-alive check', () => {
     [false, 0],
   ])('with the keep-alive helper %s, has %i scope open while the model works', async (keepAlive, open) => {
     const before = asked.length;
-    const object = objectOf(slow, async () => undefined);
-    const run = object.run('inv1', (ctx) => answer(ctx, 'Hello', { seconds: 0.3, keepAlive }));
+    const actor = actorOf(slow, async () => undefined);
+    const run = actor.run('inv1', (ctx) => answer(ctx, 'Hello', { seconds: 0.3, keepAlive }));
     // While the request is out.
     await until(() => asked.length > before, 'the model request');
-    expect(object.open()).toBe(open);
+    expect(actor.open()).toBe(open);
     expect(asked[before]!.how).toBeUndefined();
     expect(await run.result).toBe(`Answered after 0.3 s (request ${before + 1} of this process)`);
-    expect(object.open()).toBe(0);
+    expect(actor.open()).toBe(0);
     expect(asked.slice(before)).toEqual([
       { text: 'Hello', key: 'k', users: 1, began: expect.any(Number), ended: expect.any(Number), how: 'answered' },
     ]);
@@ -43,11 +43,11 @@ describe('the slow service of the keep-alive check', () => {
   });
 
   it('takes a turn of its own settings, counts its attempt, and reads the conversation back', async () => {
-    const object = objectOf(slow, async () => undefined);
-    const answered = await object.run('turn-own', (ctx) => chat(ctx, { text: 'Hi', seconds: 0.05 })).result;
+    const actor = actorOf(slow, async () => undefined);
+    const answered = await actor.run('turn-own', (ctx) => chat(ctx, { text: 'Hi', seconds: 0.05 })).result;
     expect(answered).toMatch(/^Answered after 0.05 s/);
     expect(attempts['turn-own']).toBe(1);
-    expect(await object.run('read', history).result).toEqual([
+    expect(await actor.run('read', history).result).toEqual([
       { role: 'user', text: 'Hi' },
       { role: 'assistant', text: answered },
     ]);
@@ -55,8 +55,8 @@ describe('the slow service of the keep-alive check', () => {
 
   it('with a model that fails, ends the turn unanswered with a TerminalError, asking once', async () => {
     const before = asked.length;
-    const object = objectOf(slow, async () => undefined);
-    const run = object.run('turn-fails', (ctx) => chat(ctx, { text: 'Hi', seconds: 0.05, fails: true }));
+    const actor = actorOf(slow, async () => undefined);
+    const run = actor.run('turn-fails', (ctx) => chat(ctx, { text: 'Hi', seconds: 0.05, fails: true }));
     await expect(run.result).rejects.toBeInstanceOf(restate.TerminalError);
     await expect(run.result).rejects.toThrow('unanswered: model_error');
     expect(asked.slice(before)).toHaveLength(1);

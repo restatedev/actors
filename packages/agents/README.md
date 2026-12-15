@@ -1,10 +1,10 @@
 # @restatedev/agents
 
-Agent frameworks on [`@restatedev/sessions`](../sessions/README.md): pi,
-LangGraph and OpenCode. An integration here is a framework's own storage moved into a
-session object's database (`ctx.db`), plus the little a turn needs to
+Agent frameworks on [`@restatedev/actors`](../actors/README.md): pi,
+LangGraph and OpenCode. An integration here is a framework's own storage moved into an
+actor's database (`ctx.db`), plus the little a turn needs to
 survive a crash in a handler and to stop when it is cancelled. You write a
-plain `restate.sessionObject`, open the framework over `ctx.db` with the
+plain `restate.actor`, open the framework over `ctx.db` with the
 integration, and use the framework as its own docs describe. The framework
 keeps its own history.
 
@@ -12,7 +12,7 @@ The guide to these integrations, page by page, starts at [`docs/README.md`](../.
 
 Each framework is an entry of its own. Every framework package is an
 optional peer dependency, so nothing is installed for you: install the
-packages of the entry you use beside `@restatedev/sessions`, so that your
+packages of the entry you use beside `@restatedev/actors`, so that your
 code and the integration share them.
 
 | Entry                          | Framework  | Packages to install                                                                                       |
@@ -22,7 +22,7 @@ code and the integration share them.
 | `@restatedev/agents/opencode`  | OpenCode   | `@opencode/core` `2.4.5`, `@opencode/plugin` `2.4.5`, `@opencode/server` `2.4.5`, `effect` `4.1.0`        |
 
 The model's key is read from the environment of the process that serves the
-session object, not from Restate: pi's `openaiProvider()` and LangChain's
+actor, not from Restate: pi's `openaiProvider()` and LangChain's
 `ChatOpenAI` read `OPENAI_API_KEY`, and each other provider its own variable
 ([the model's key](../../docs/integrations/pi.md#the-models-key)).
 
@@ -38,16 +38,16 @@ against what the database holds. What every integration settles is the same:
   wrapped in `ctx.working`.
 - **A retried attempt finds the turn it was in**, by the turn's request id
   (by default `ctx.request.id`), instead of asking for it again. A tool that
-  calls another object passes an idempotency key: made of the session's key and
+  calls another actor passes an idempotency key: made of the caller's key and
   the tool call's id (`${ctx.key}:${callId}` in pi, `${ctx.key}:${toolCall.id}`
   in LangGraph), or `ctx.request.id`, the tool name and explicit effect fields
   in OpenCode (which asks the model again after a restart and issues a new call id if the model calls the tool again).
 - **A cancelled turn stops.** A cancellation (a Stop button: a view that
   calls `ctx.cancel`, see
-  [cancelling an invocation](../sessions/README.md#cancelling-an-invocation))
+  [cancelling an invocation](../actors/README.md#cancelling-an-invocation))
   stops the model request or the tool in flight at once, and the turn ends as
   cancelled (`[409] Cancelled`) promptly. A cancellation during a tool's call
-  to another object cancels that call's invocation too. The next message takes
+  to another actor cancels that call's invocation too. The next message takes
   one model request, which holds the cancelled message.
 - **An attempt that ends mid-request stops too:** its request is aborted,
   and the retried attempt asks again. pi counts each such cut-off with the
@@ -68,7 +68,7 @@ Example: [`basic/pi.ts`](../examples/basic/pi.ts).
 `@restatedev/agents/pi` exports five things: `SqlDatabase`, `openStorage`, `ask`, `messages`, and `spans` (plus the `PiOptions` and `AskOptions` types).
 
 ```ts
-const pi = (ctx: restate.SessionContext) => ({ models, agent: { model }, tools: [transfer(ctx)] });
+const pi = (ctx: restate.ActorContext) => ({ models, agent: { model }, tools: [transfer(ctx)] });
 
 handlers: {
   chat: (ctx, message: string) => ask(ctx, pi(ctx), message),
@@ -88,7 +88,7 @@ For pi's own Harness beyond one turn (such as `root.configure`), open `Harness.o
 
 Example: [`basic/langgraph.ts`](../examples/basic/langgraph.ts).
 
-`@restatedev/agents/langgraph` exports five things: `SqlCheckpointSaver`, `ask`, `messages`, `runConfig`, and `sessionContext` (plus the `AskOptions` type).
+`@restatedev/agents/langgraph` exports five things: `SqlCheckpointSaver`, `ask`, `messages`, `runConfig`, and `actorContext` (plus the `AskOptions` type).
 
 ```ts
 const app = graph.compile({ checkpointer: new SqlCheckpointSaver() });
@@ -100,8 +100,8 @@ views:    { history: (ctx) => messages(ctx.db) },
 - `new SqlCheckpointSaver(db?, serde?)`: LangGraph checkpointer backed by the run's `ctx.db` (tables `langgraph_checkpoints` and `langgraph_writes`), ported from `@langchain/langgraph-checkpoint-sqlite`. Pass no database when compiling a graph once at module scope — `ask` and `runConfig` supply the invocation's database through LangGraph's run config. Pass an explicit `ctx.db` for calls that carry no run (`messages` or `deleteThread(threadId)`). Tables are created on first write in a handler; a view creates nothing and reads an unwritten thread as empty. Every checkpoint is kept; call `new SqlCheckpointSaver(ctx.db).deleteThread(threadId)` to drop a thread.
 - `ask(ctx, app, message, { requestId?, thread? }?)`: runs one retry-safe turn inside one `ctx.stoppable` scope with `runConfig(ctx, { thread, signal })`. `requestId` defaults to `ctx.request.id` and `thread` to `'main'`. On a retry, `ask` finds its message by id, resumes a cut-off last message (`invoke(null, …)`), or returns the stored answer without running. A new message goes in after an error answer to each tool call a cut-off turn left open. LangGraph's `GraphRecursionError`, `InvalidUpdateError`, `EmptyInputError`, LangChain's `ContextOverflowError`, and any model request refusal carrying an HTTP 4xx status other than 408, 409, 425 and 429 (on itself or along its `cause` chain) are rethrown as a `TerminalError` naming the error or status only.
 - `messages(ctx.db, thread?)`: reads the thread's latest checkpoint directly from the database in a handler or a view, returning its messages (`[]` for a thread never written) without writing or compiling a graph.
-- `runConfig(ctx, { thread?, signal? }?)`: returns the run config for a compiled graph: `thread_id`, the invocation's `SessionContext` (under a private symbol key in `configurable`, never copied into checkpoints or metadata), `durability: 'sync'`, `signal`, and a callback handler that records model requests (`model` with the provider and model name), tool calls (`tool <name>`), and nodes (`node <name>`) as `ctx.span`s.
-- `sessionContext(config)`: returns the current invocation's `SessionContext` from the run config handed to a tool or node (throwing an `Error` if the run was not started with `ask` or `runConfig`).
+- `runConfig(ctx, { thread?, signal? }?)`: returns the run config for a compiled graph: `thread_id`, the invocation's `ActorContext` (under a private symbol key in `configurable`, never copied into checkpoints or metadata), `durability: 'sync'`, `signal`, and a callback handler that records model requests (`model` with the provider and model name), tool calls (`tool <name>`), and nodes (`node <name>`) as `ctx.span`s.
+- `actorContext(config)`: returns the current invocation's `ActorContext` from the run config handed to a tool or node (throwing an `Error` if the run was not started with `ask` or `runConfig`).
 
 For your own `invoke` or `stream`, wrap it in `ctx.stoppable`:
 
@@ -151,7 +151,7 @@ cancellation (`test/stop.test.ts`), long tools (`test/tools.test.ts`), and
 `ctx.suspendable` (`test/suspendable.test.ts`); pi-durable's and LangGraph's
 storage suites, plus OpenCode's turn, span and machine-isolation suites; and a
 check that each entry reaches only its own framework. `test/slow.ts` (pi),
-`test/slow-langgraph.ts` and `test/slow-opencode.ts` are session objects whose
+`test/slow-langgraph.ts` and `test/slow-opencode.ts` are actors whose
 model takes `SLOW_SECONDS` (default 75) to answer, with a tool whose call takes
 `SLOW_TOOL_SECONDS` (in `ctx.suspendable` with `SLOW_TOOL_SUSPENDS=1`) or
 that works `SLOW_WORK_SECONDS`, for a real server (give `PORT`;

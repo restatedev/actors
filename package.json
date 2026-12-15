@@ -4,11 +4,11 @@
   "license": "MIT",
   "type": "module",
   "scripts": {
-    "build": "pnpm --filter @restatedev/sessions build",
-    "test": "pnpm -r --workspace-concurrency=1 test && pnpm --filter @restatedev/sessions test:rust",
+    "build": "pnpm --filter @restatedev/actors build",
+    "test": "pnpm -r --workspace-concurrency=1 test && pnpm --filter @restatedev/actors test:rust",
     "typecheck": "tsc -p . && tsc -p packages/examples",
-    "lint": "pnpm typecheck && OXLINT_TSGOLINT_PATH=node_modules/.bin/tsgolint oxlint --type-aware packages && oxfmt --check && pnpm --filter @restatedev/sessions lint:rust",
-    "format": "oxfmt && pnpm --filter @restatedev/sessions format:rust"
+    "lint": "pnpm typecheck && OXLINT_TSGOLINT_PATH=node_modules/.bin/tsgolint oxlint --type-aware packages && oxfmt --check && pnpm --filter @restatedev/actors lint:rust",
+    "format": "oxfmt && pnpm --filter @restatedev/actors format:rust"
   },
   "devDependencies": {
     "@arethetypeswrong/cli": "0.18.5",

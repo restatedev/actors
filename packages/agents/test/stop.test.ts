@@ -5,13 +5,13 @@
 // the turn with the `CancelledError`, and the next message takes one request;
 // the attempt's end during a model request ends the request as aborted,
 // starts no other in that attempt, and the retried attempt resumes the turn.
-// A cancellation during a tool's call to another object fails that call's
+// A cancellation during a tool's call to another actor fails that call's
 // await, ends the turn with the `CancelledError`, and no model request is
 // answered after it; the integration asks to cancel nothing itself (the
-// driver cancels the calls in flight: the sessions package's e2e semantics
+// driver cancels the calls in flight: the actors package's e2e semantics
 // test, "a call the handler does not await takes the cancellation").
 import { performance } from 'node:perf_hooks';
-import * as restate from '@restatedev/sessions';
+import * as restate from '@restatedev/actors';
 import { describe, expect, it } from 'vitest';
 import { answer as pi, slow } from './slow.ts';
 import { answer as langgraph, slowLangGraph } from './slow-langgraph.ts';
@@ -20,10 +20,10 @@ import { createModels } from '@earendil-works/pi-ai/models';
 import { messages } from '@restatedev/agents/pi';
 import { asked } from './fakes/slow.ts';
 import { textOf } from './fakes/pi.ts';
-import { objectOf, until } from './attempt.ts';
+import { actorOf, until } from './attempt.ts';
 
 type Answer = (
-  ctx: restate.SessionContext,
+  ctx: restate.ActorContext,
   message: string,
   options: { seconds: number; toolSeconds?: number },
 ) => Promise<string>;
@@ -37,10 +37,10 @@ const services: [string, { readonly name: string }, Answer][] = [
 /** The requests since `from`: what each asked last, of how many user messages, and how it ended. */
 const since = (from: number) => asked.slice(from).map(({ text, users, how }) => ({ text, users, how }));
 
-describe.each(services)('%s, stopped during a model request', (_name, object, answer) => {
+describe.each(services)('%s, stopped during a model request', (_name, actor, answer) => {
   it('by a cancellation: the request ends as aborted, the turn with the CancelledError, and the next message is one request', async () => {
     const from = asked.length;
-    const o = objectOf(object, async () => undefined);
+    const o = actorOf(actor, async () => undefined);
     const first = o.run('inv1', (ctx) => answer(ctx, 'First', { seconds: 30 }));
     await until(() => asked.length > from, 'the model request');
     first.cancel();
@@ -59,7 +59,7 @@ describe.each(services)('%s, stopped during a model request', (_name, object, an
 
   it('by the attempt’s end: the request ends as aborted, no other starts in that attempt, and the retry resumes the turn', async () => {
     const from = asked.length;
-    const o = objectOf(object, async () => undefined);
+    const o = actorOf(actor, async () => undefined);
     const first = o.run('inv1', (ctx) => answer(ctx, 'First', { seconds: 30 }));
     await until(() => asked.length > from, 'the model request');
     first.kill();
@@ -77,12 +77,12 @@ describe.each(services)('%s, stopped during a model request', (_name, object, an
   }, 20_000);
 });
 
-describe.each(services)('%s, cancelled during a tool call', (_name, object, answer) => {
+describe.each(services)('%s, cancelled during a tool call', (_name, actor, answer) => {
   it('the tool’s call takes the cancellation, the turn ends with the CancelledError at once, no request is answered after, and the next message is one request', async () => {
     const from = asked.length;
     const naps: string[] = [];
     // The tool's call never answers: it is in flight when the cancellation comes.
-    const o = objectOf(object, async (call) => {
+    const o = actorOf(actor, async (call) => {
       if (call.method !== 'nap') throw new Error(`an unexpected call of ${call.service}/${call.method}`);
       naps.push(call.service);
       return new Promise(() => {});
@@ -96,7 +96,7 @@ describe.each(services)('%s, cancelled during a tool call', (_name, object, answ
     // What the integration asks to cancel itself (`ctx.cancel`): nothing. Its call is the driver's to cancel.
     expect(first.cancelled).toEqual([]);
     // The tool's call is the turn's only one, and no request after the cancellation is answered.
-    expect(naps).toEqual([`${object.name}Tool`]);
+    expect(naps).toEqual([`${actor.name}Tool`]);
     const late = asked.slice(from).filter((r) => r.began >= cancelled);
     for (const request of late) {
       expect(request.how).toBe('aborted');
@@ -115,7 +115,7 @@ describe.each(services)('%s, cancelled during a tool call', (_name, object, answ
 describe('pi, after a cancellation during a model request', () => {
   it('[C-1][A-19] holds the cancelled message with no reply, read through messages()', async () => {
     const from = asked.length;
-    const o = objectOf(slow, async () => undefined);
+    const o = actorOf(slow, async () => undefined);
     const first = o.run('inv1', (ctx) => pi(ctx, 'First', { seconds: 30 }));
     await until(() => asked.length > from, 'the model request');
     first.cancel();
@@ -132,7 +132,7 @@ describe('pi, after a cancellation during a model request', () => {
 describe('pi, after a run another invocation left', () => {
   it('[T-12][A-17] finishes the left run before answering the next message', async () => {
     const from = asked.length;
-    const o = objectOf(slow, async () => undefined);
+    const o = actorOf(slow, async () => undefined);
     const first = o.run('inv1', (ctx) => pi(ctx, 'First', { seconds: 30 }));
     await until(() => asked.length > from, 'the model request');
     first.kill();

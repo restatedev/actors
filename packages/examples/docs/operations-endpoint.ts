@@ -1,12 +1,12 @@
 /**
- * docs/applications/operations.md: a session object on an endpoint of your own,
+ * docs/applications/operations.md: an actor on an endpoint of your own,
  * here the SDK's, on another port.
  *
  *   node docs/operations-endpoint.ts
  */
-import * as restate from '@restatedev/sessions';
+import * as restate from '@restatedev/actors';
 
-const counter = restate.sessionObject({
+const counter = restate.actor({
   name: 'counter',
   schema: ['CREATE TABLE adds (id TEXT PRIMARY KEY, n INTEGER NOT NULL)'],
   handlers: {

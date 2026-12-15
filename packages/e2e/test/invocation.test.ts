@@ -5,8 +5,8 @@
 // (`ctx.invocationOf`), awaited until applied; and the docs' example
 // (packages/examples/docs/signals.ts).
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import * as restate from '@restatedev/sessions';
-import { goAway } from '@restatedev/sessions/internal';
+import * as restate from '@restatedev/actors';
+import { goAway } from '@restatedev/actors/internal';
 import { poll, voter } from '../../examples/docs/signals.ts';
 import {
   admin,
@@ -31,12 +31,12 @@ const reading = new Set<string>();
 /** What attempt 1 of `tidies` found in its storage after its writes, by invocation. */
 const tidied = new Map<string, unknown>();
 
-const inbox = restate.sessionObject({
+const inbox = restate.actor({
   name: 'Inbox',
   schema: ['CREATE TABLE acts (idx INTEGER, step TEXT, attempt INTEGER)'],
   handlers: {
     /** Adds its attempt to what it found stored; attempt 1 fails, attempt 2 suspends on a signal. */
-    keeps: async (ctx: restate.SessionContext) => {
+    keeps: async (ctx: restate.ActorContext) => {
       const { storage } = ctx.invocation;
       const seen = (await storage.get<string[]>('seen')) ?? [];
       storage.set('seen', [...seen, `attempt ${ctx.request.attempt}`]);
@@ -45,7 +45,7 @@ const inbox = restate.sessionObject({
       return seen;
     },
     /** Sets `a` and `b`, then clears `a`; attempt 1 notes what it then finds, and fails. */
-    tidies: async (ctx: restate.SessionContext) => {
+    tidies: async (ctx: restate.ActorContext) => {
       const { storage } = ctx.invocation;
       if (ctx.request.attempt === 1) {
         storage.set('a', 1);
@@ -57,18 +57,17 @@ const inbox = restate.sessionObject({
       return { keys: await storage.keys(), a: await storage.get('a'), b: await storage.get('b') };
     },
     /** The first `count` signals named `item`. */
-    reads: async (ctx: restate.SessionContext, count: number) =>
+    reads: async (ctx: restate.ActorContext, count: number) =>
       Promise.all(Array.from({ length: count }, (_, i) => ctx.invocation.signal('item').readAt(i))),
     /** Sends `item` to `target`. */
-    sends: async (ctx: restate.SessionContext, target: string) =>
-      ctx.invocationOf(target).signal('item').resolve('late'),
+    sends: async (ctx: restate.ActorContext, target: string) => ctx.invocationOf(target).signal('item').resolve('late'),
     /** Sends `item` to `target`, then waits at a gate the test holds. */
-    sendsThenWaits: async (ctx: restate.SessionContext, target: string) => {
+    sendsThenWaits: async (ctx: restate.ActorContext, target: string) => {
       await ctx.invocationOf(target).signal('item').resolve('applied');
       await ctx.working(() => gate(`sends/${ctx.request.id}`));
     },
     /** Sends `item` to `target`, from a transaction that then rolls back; what the transaction wrote. */
-    sendsInTransaction: async (ctx: restate.SessionContext, target: string) => {
+    sendsInTransaction: async (ctx: restate.ActorContext, target: string) => {
       await ctx.db
         .transaction(async (tx) => {
           await tx.execute("INSERT INTO acts VALUES (0, 'rolled back', 1)");
@@ -79,21 +78,21 @@ const inbox = restate.sessionObject({
       return ctx.db.query('SELECT step FROM acts');
     },
     /** Sends `item` to `target` on every attempt; attempt 1 then fails. */
-    sendsOnEachAttempt: async (ctx: restate.SessionContext, target: string) => {
+    sendsOnEachAttempt: async (ctx: restate.ActorContext, target: string) => {
       await ctx.invocationOf(target).signal('item').resolve(`from attempt ${ctx.request.attempt}`);
       if (ctx.request.attempt === 1) throw new Error('once more');
     },
     /** Marks its start, waits until the invocation is cancelled, then sends `item` to `target` and answers. */
-    sendsCancelled: async (ctx: restate.SessionContext, target: string) => {
+    sendsCancelled: async (ctx: restate.ActorContext, target: string) => {
       reading.add(ctx.request.id);
       await ctx.stoppable((stop) => new Promise((resolve) => stop.addEventListener('abort', resolve)));
       await ctx.invocationOf(target).signal('item').resolve('after the cancellation');
       return 'sent';
     },
     /** What its own invocation's storage holds under `seen`. */
-    peek: async (ctx: restate.SessionContext) => ctx.invocation.storage.get('seen'),
+    peek: async (ctx: restate.ActorContext) => ctx.invocation.storage.get('seen'),
     /** Waits at a gate the test holds, then reads `item` 0 and 1, marking the second read once made. */
-    takes: async (ctx: restate.SessionContext) => {
+    takes: async (ctx: restate.ActorContext) => {
       await ctx.working(() => gate(`takes/${ctx.request.id}`));
       const items = ctx.invocation.signal<string>('item');
       const first = await items.readAt(0);
@@ -102,7 +101,7 @@ const inbox = restate.sessionObject({
       return [first, await second];
     },
     /** Reads `item` 0 and 1; attempt 1 stores what it read and fails. */
-    rereads: async (ctx: restate.SessionContext) => {
+    rereads: async (ctx: restate.ActorContext) => {
       const items = ctx.invocation.signal<string>('item');
       const read = [await items.readAt(0), await items.readAt(1)];
       if (ctx.request.attempt === 1) {
@@ -112,7 +111,7 @@ const inbox = restate.sessionObject({
       return { first: await ctx.invocation.storage.get('read'), again: read };
     },
     /** Acts on each `step` once by its position in storage; attempt 1 waits at a gate after acting on 1. */
-    handles: async (ctx: restate.SessionContext, count: number) => {
+    handles: async (ctx: restate.ActorContext, count: number) => {
       const steps = ctx.invocation.signal<string>('step');
       for (let i = (await ctx.invocation.storage.get<number>('position')) ?? 0; i < count; i++) {
         const step = await steps.readAt(i);

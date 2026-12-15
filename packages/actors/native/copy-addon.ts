@@ -1,0 +1,18 @@
+// Copies the built addon into the package of this machine's platform
+// (../npm/<platform>/actors.node, see ../src/platform.ts), where
+// @restatedev/actors loads it: librestate_actors.dylib on macOS,
+// librestate_actors.so elsewhere.
+// Usage: node copy-addon.ts release|debug|dist
+import { copyFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { platform } from '../src/platform.ts';
+
+const [profile = 'release'] = process.argv.slice(2);
+const ext = process.platform === 'darwin' ? 'dylib' : 'so';
+const here = new URL('.', import.meta.url);
+const target = process.env.CARGO_TARGET_DIR
+  ? pathToFileURL(`${resolve(process.env.CARGO_TARGET_DIR)}/`)
+  : new URL('target/', here);
+const built = new URL(`${profile}/librestate_actors.${ext}`, target);
+copyFileSync(built, new URL(`../npm/${platform()}/actors.node`, here));

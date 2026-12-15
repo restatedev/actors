@@ -13,12 +13,12 @@
  *   curl localhost:8080/wallet/alice/deposit --json '{"amount": 50, "note": "birthday"}'
  *   curl localhost:8080/wallet/alice/history                                          # the earlier deposits have no note
  */
-import * as restate from '@restatedev/sessions';
+import * as restate from '@restatedev/actors';
 
 const balanceOf = async (db: restate.DatabaseReader) =>
   (await db.get<{ balance: number }>('SELECT coalesce(sum(amount), 0) AS balance FROM entries'))?.balance ?? 0;
 
-const wallet = restate.sessionObject({
+const wallet = restate.actor({
   name: 'wallet',
   schema: [
     'CREATE TABLE entries (amount INTEGER NOT NULL)', // from lesson 02

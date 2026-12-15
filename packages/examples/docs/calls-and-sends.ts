@@ -1,17 +1,17 @@
 /**
- * docs/sessions/calls-and-sends.md: an order per key that reserves stock
+ * docs/actors/calls-and-sends.md: an order per key that reserves stock
  * (a call), schedules its own expiry with its commit (`tx.send`), and, when it
  * expires, releases the stock (`ctx.send`) and is removed.
  *
  *   node docs/calls-and-sends.ts
  *   curl localhost:8080/orders/o1/place --json '{"sku": "pen", "qty": 3}'
  */
-import * as restate from '@restatedev/sessions';
+import * as restate from '@restatedev/actors';
 
 /** How many of each sku there are to reserve. */
 const CAPACITY = 100;
 
-const stock = restate.sessionObject({
+const stock = restate.actor({
   name: 'stock',
   schema: ['CREATE TABLE reserved (order_id TEXT PRIMARY KEY, qty INTEGER NOT NULL)'],
   handlers: {
@@ -45,8 +45,8 @@ interface Order {
 }
 
 // #region place
-async function place(ctx: restate.SessionContext, { sku, qty }: Order) {
-  // A typed client. An object takes its key; the options apply to every call the client makes.
+async function place(ctx: restate.ActorContext, { sku, qty }: Order) {
+  // A typed client. An actor takes its key; the options apply to every call the client makes.
   const options = { idempotencyKey: `${ctx.request.id}:reserve` };
   const reserved = await ctx.rpc(stock, sku, options).reserve({ order: ctx.key, qty });
   if (!reserved) throw new restate.TerminalError(`no ${sku} left`);
@@ -62,7 +62,7 @@ async function place(ctx: restate.SessionContext, { sku, qty }: Order) {
 // #endregion
 
 // #region expire
-async function expire(ctx: restate.SessionContext) {
+async function expire(ctx: restate.ActorContext) {
   const order = await ctx.db.get<{ sku: string }>('SELECT sku FROM orders');
   if (order === undefined) return;
   // A one-way message, made at once. With its key, Restate drops the repeat a retry makes.
@@ -79,7 +79,7 @@ async function expire(ctx: restate.SessionContext) {
 }
 // #endregion
 
-const orders = restate.sessionObject({
+const orders = restate.actor({
   name: 'orders',
   schema: ['CREATE TABLE orders (id TEXT PRIMARY KEY, sku TEXT NOT NULL, qty INTEGER NOT NULL)'],
   handlers: { place, expire },

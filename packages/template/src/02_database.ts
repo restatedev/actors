@@ -1,8 +1,8 @@
 /**
  * 02 · A database per key
  *
- * Each key of a session object has its own SQLite database, `ctx.db`. It is
- * stored in Restate together with the object's state, so there is no
+ * Each key of an actor has its own SQLite database, `ctx.db`. It is
+ * stored in Restate together with the actor's state, so there is no
  * database server to run. `schema` lists the statements that create the
  * tables; they run once per key, the first time that key is used.
  *
@@ -14,9 +14,9 @@
  *   curl localhost:8080/wallet/alice/deposit --json 5    # 15
  *   curl localhost:8080/wallet/bob/deposit --json 7      # 7
  */
-import * as restate from '@restatedev/sessions';
+import * as restate from '@restatedev/actors';
 
-const wallet = restate.sessionObject({
+const wallet = restate.actor({
   name: 'wallet',
   schema: ['CREATE TABLE entries (amount INTEGER NOT NULL)'],
   handlers: {

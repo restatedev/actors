@@ -1,7 +1,7 @@
 # LangGraph
 
-This page shows how to run a LangGraph app on a session object with
-`SqlCheckpointSaver`, `ask`, `messages`, `runConfig` and `sessionContext`:
+This page shows how to run a LangGraph app on an actor with
+`SqlCheckpointSaver`, `ask`, `messages`, `runConfig` and `actorContext`:
 define the tools and compile the graph once at module scope, run turns under a
 request id, read history in a view, and write your own `invoke`. It also says
 what a crash, a retry and a cancellation do to a LangGraph turn. The code on
@@ -19,11 +19,11 @@ curl localhost:8080/books/main/moves    # each transfer, recorded once
 
 ## Install
 
-In your project, install `@restatedev/agents` with `@restatedev/sessions` and
+In your project, install `@restatedev/agents` with `@restatedev/actors` and
 LangGraph's packages:
 
 ```sh
-npm install @restatedev/agents @restatedev/sessions @langchain/langgraph@^1.7.3 @langchain/langgraph-checkpoint@^1.2.2 @langchain/core@^1.4.0
+npm install @restatedev/agents @restatedev/actors @langchain/langgraph@^1.7.3 @langchain/langgraph-checkpoint@^1.2.2 @langchain/core@^1.4.0
 ```
 
 Add the model provider you use (the example uses `@langchain/openai`) and
@@ -32,12 +32,12 @@ are not needed: each integration's framework is an optional peer of
 `@restatedev/agents`.
 
 Restate runs from its image, and the service is registered as in getting started
-([run it](../start/first-session.md#run-it)).
+([run it](../start/first-actor.md#run-it)).
 
 ## The model's key
 
 LangChain's model classes read their key from the environment of the
-process that serves the session object, not from Restate: `ChatOpenAI`
+process that serves the actor, not from Restate: `ChatOpenAI`
 reads `OPENAI_API_KEY`. Set it where you start the service:
 
 ```sh
@@ -52,17 +52,17 @@ span in Restate's UI ([when things go wrong](#when-things-go-wrong)).
 ## Define the tools and the graph
 
 Define your tools and compile your graph once at module scope. A tool reads
-the invocation's `SessionContext` from its run config with
-`sessionContext(config)`:
+the invocation's `ActorContext` from its run config with
+`actorContext(config)`:
 
 <!-- from: packages/examples/docs/langgraph-teller.ts#tool -->
 
 ```ts
 const transfer = tool(
   async (move, config) => {
-    const ctx = sessionContext(config);
+    const ctx = actorContext(config);
     if (!config.toolCall?.id) throw new Error('a tool call without an id');
-    // The session's key and the call id: the same in every invocation that runs or resumes this call.
+    // The actor's key and the call id: the same in every invocation that runs or resumes this call.
     const idempotencyKey = `${ctx.key}:${config.toolCall.id}`;
     return ctx.suspendable(() => ctx.rpc(books, 'main', { idempotencyKey }).transfer(move));
   },
@@ -93,7 +93,7 @@ const app = new StateGraph(MessagesAnnotation)
 One compiled `app` serves every invocation of every key concurrently. At run
 time, `ask` (and `runConfig`) carries `ctx` through LangGraph's run config, so
 `SqlCheckpointSaver` reads and writes that invocation's `ctx.db` and
-`sessionContext(config)` returns that invocation's `ctx` in any tool, node, or
+`actorContext(config)` returns that invocation's `ctx` in any tool, node, or
 subgraph (throwing if `config.signal` has aborted). Nothing of `ctx` is stored
 in a checkpoint or its metadata.
 
@@ -219,18 +219,18 @@ history: async (ctx) =>
 the database, without compiling a graph, and returns its `messages` channel
 (`[]` for a thread never written). It works in a handler or a view and writes
 nothing. A view does not wait for a running turn: it reads the thread as stored
-when it started ([views](../sessions/views.md#what-a-view-sees)).
+when it started ([views](../actors/views.md#what-a-view-sees)).
 
 ## Tools
 
-- A tool defined at module scope gets its invocation's `SessionContext` from
-  `sessionContext(config)` (the second argument LangGraph hands every tool and
+- A tool defined at module scope gets its invocation's `ActorContext` from
+  `actorContext(config)` (the second argument LangGraph hands every tool and
   node).
 - `ask` runs the whole graph inside one `ctx.stoppable` scope, keeping the
   attempt alive through model requests and tools.
 - The stop signal reaches a tool as `config.signal` (the second argument's
   `signal`).
-- The tool's idempotency key is the session's key and the tool call's id,
+- The tool's idempotency key is the actor's key and the tool call's id,
   never the invocation id. The call id is the one the stored AI message holds,
   so a run resumed by a retry or by another invocation (an `ask` under the same
   request id) runs the call under the same id, and providers give each call of
@@ -279,7 +279,7 @@ when it started ([views](../sessions/views.md#what-a-view-sees)).
   reply. During a tool the thread holds the model's reply with its tool call,
   unanswered (below). A tool that ignores `config.signal` runs on in the
   process after the invocation ended. A tool or node that already got `ctx`
-  from `sessionContext(config)` before the cancellation, was busy with work of
+  from `actorContext(config)` before the cancellation, was busy with work of
   its own, and makes a `ctx.rpc` after it still makes the call and leaves the
   callee running while the turn has ended cancelled (the runtime's rule for a
   call made after a delivered cancellation, S-19): check
@@ -301,8 +301,8 @@ when it started ([views](../sessions/views.md#what-a-view-sees)).
 | `SqlCheckpointSaver(db?, serde?)`                  | LangGraph checkpointer reading `ctx.db` from the run config (or an explicit `db` for direct calls/delete). |
 | `ask(ctx, app, message, { requestId?, thread? }?)` | One retry-safe turn on `app`, inside `ctx.stoppable`, with spans and terminal errors.                      |
 | `messages(db, thread?)`                            | The thread's stored messages in a handler or a view; `[]` for a thread never written.                      |
-| `runConfig(ctx, { thread?, signal? }?)`            | Run config for a compiled graph: thread, session context, `durability: 'sync'`, signal, and step spans.    |
-| `sessionContext(config)`                           | The current invocation's `SessionContext`, read from a tool's or node's run config.                        |
+| `runConfig(ctx, { thread?, signal? }?)`            | Run config for a compiled graph: thread, actor context, `durability: 'sync'`, signal, and step spans.      |
+| `actorContext(config)`                             | The current invocation's `ActorContext`, read from a tool's or node's run config.                          |
 
 ## Your own invoke
 
@@ -329,7 +329,7 @@ chatInSixSteps: (ctx, message: string) =>
 ```
 
 `runConfig(ctx, { signal })` sets the thread, passes `ctx` so
-`SqlCheckpointSaver` and `sessionContext(config)` reach this invocation, sets
+`SqlCheckpointSaver` and `actorContext(config)` reach this invocation, sets
 `durability: 'sync'` so each step is stored before the next, forwards `signal`,
 and attaches the step spans callback. Give the message the request id, and on a
 retry resume with `null`, or a second run of the message starts. This example

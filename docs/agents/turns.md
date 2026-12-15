@@ -1,6 +1,6 @@
 # Turns
 
-This page says what a turn of an agent on a session object is, and how it
+This page says what a turn of an agent on an actor is, and how it
 ends: answered, cut off by the attempt's end, cancelled, or failed by the
 model. It says what the caller gets and what the history holds in each case,
 and where pi, LangGraph and OpenCode differ.
@@ -46,10 +46,10 @@ runs or is suspended. A view does not; LangGraph's `history` can be one. A turn
 that records itself in a table of its own, and two views: one that lists the
 turns while one runs, and one that cancels a turn:
 
-<!-- from: packages/examples/docs/turns-stop.ts#object -->
+<!-- from: packages/examples/docs/turns-stop.ts#actor -->
 
 ```ts
-const assistant = restate.sessionObject({
+const assistant = restate.actor({
   name: 'assistant',
   schema: ['CREATE TABLE turns (id TEXT PRIMARY KEY, message TEXT NOT NULL, answer TEXT)'],
   handlers: {
@@ -95,7 +95,7 @@ request holds it before the new one.
   fails with it. A handler that makes none (or catches that failure) returns, and the caller gets the answer.
 - A tool that ignores the framework's abort signal runs on ([tools](tools.md#stopping)).
 - A cancellation of an invocation suspended on a tool's call ends the turn, but that call is not cancelled
-  ([cancellation](../sessions/cancellation.md#a-cancellation-of-a-suspended-invocation)).
+  ([cancellation](../actors/cancellation.md#a-cancellation-of-a-suspended-invocation)).
 
 **The model fails.** The turn ends with a `TerminalError`, which Restate does not retry, once the framework has given
 up (table below); LangGraph leaves a failure that is not a refusal to Restate's retries, each of which resumes the run.
@@ -131,7 +131,7 @@ sequenceDiagram
 
 - The caller learns the id by sending `chat` with Restate's `/send`, which answers with it, or from the `turns` view.
   `stop` takes it as the `chat` handler sees it, `ctx.request.id`
-  ([cancellation](../sessions/cancellation.md#example)).
+  ([cancellation](../actors/cancellation.md#example)).
 - `ctx.cancel` cancels any invocation it is given: `stop` first checks that the id is a turn of its key with no answer
   yet. Check who may stop which key in your backend too ([clients](../applications/clients.md)).
 - Keep `ask` first in the handler when a turn may be cancelled while suspended. `chat` above runs its `INSERT` first:

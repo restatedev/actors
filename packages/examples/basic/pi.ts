@@ -1,17 +1,17 @@
 /**
- * pi-durable on a session object: a teller agent whose pi storage is the key's
- * database, with a `transfer` tool that moves money through another session
- * object, `books`. A retry resumes the turn and runs a cut-off tool call again
+ * pi-durable on an actor: a teller agent whose pi storage is the key's
+ * database, with a `transfer` tool that moves money through another actor,
+ * `books`. A retry resumes the turn and runs a cut-off tool call again
  * under the same call id. A cancellation stops the turn. How: packages/agents/src/pi/index.ts.
  *
  *   OPENAI_API_KEY=… node basic/pi.ts       # pi's OpenAI provider reads its key from this process's environment
- *   # Restate, in another terminal, from its image: docs/start/first-session.md, "Run it"
+ *   # Restate, in another terminal, from its image: docs/start/first-actor.md, "Run it"
  *   npx @restatedev/restate -y deployments register http://host.docker.internal:9080
  *   curl localhost:8080/pi_teller/alice/chat --json '"Please move 5 from account 1 to account 2"'
  *   curl localhost:8080/pi_teller/alice/history    # waits while a turn of alice runs: a handler, as chat is
  *   curl localhost:8080/books/main/moves           # the transfer, recorded once however often the turn was retried
  */
-import * as restate from '@restatedev/sessions';
+import * as restate from '@restatedev/actors';
 import { contentText } from '@earendil-works/pi-ai';
 import { createModels } from '@earendil-works/pi-ai/models';
 import { openaiProvider } from '@earendil-works/pi-ai/providers/openai';
@@ -19,7 +19,7 @@ import { defineTool } from '@earendil-works/pi-durable';
 import { int, obj } from '@earendil-works/pi-schema';
 import { ask, messages } from '@restatedev/agents/pi';
 
-const books = restate.sessionObject({
+const books = restate.actor({
   name: 'books',
   schema: ['CREATE TABLE moves (id TEXT PRIMARY KEY, from_account INTEGER, to_account INTEGER, amount INTEGER)'],
   handlers: {
@@ -41,14 +41,14 @@ const books = restate.sessionObject({
 });
 
 /** The teller's tool: moves money through `books`. */
-const transfer = (ctx: restate.SessionContext) =>
+const transfer = (ctx: restate.ActorContext) =>
   defineTool({
     name: 'transfer',
     description: 'Move an amount of money from one account to another.',
     parameters: obj({ from: int(), to: int(), amount: int({ minimum: 1 }) }),
     replay: 'safe',
     execute: async (move, { callId }) => {
-      // The session's key and the call id: the same in every invocation that runs or resumes this call.
+      // The actor's key and the call id: the same in every invocation that runs or resumes this call.
       const idempotencyKey = `${ctx.key}:${callId}`;
       // Only a wait on Restate: `ctx.suspendable` lets the invocation suspend here instead of staying alive.
       const moved = await ctx.suspendable(() => ctx.rpc(books, 'main', { idempotencyKey }).transfer(move));
@@ -59,9 +59,9 @@ const transfer = (ctx: restate.SessionContext) =>
 const models = createModels();
 models.setProvider(openaiProvider());
 const model = { provider: 'openai', modelId: 'gpt-6-sol' };
-const pi = (ctx: restate.SessionContext) => ({ models, agent: { model }, tools: [transfer(ctx)] });
+const pi = (ctx: restate.ActorContext) => ({ models, agent: { model }, tools: [transfer(ctx)] });
 
-const teller = restate.sessionObject({
+const teller = restate.actor({
   name: 'pi_teller',
   handlers: {
     // The message is submitted under the request id: a retry finds it and waits for its run.

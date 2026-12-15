@@ -1,10 +1,10 @@
 /**
- * docs/sessions/database.md: an inventory per key, with queries, a
+ * docs/actors/database.md: an inventory per key, with queries, a
  * transaction and a schema that grew.
  *
  *   node docs/database.ts
  */
-import * as restate from '@restatedev/sessions';
+import * as restate from '@restatedev/actors';
 
 // #region schema
 const schema: restate.Step[] = [
@@ -20,7 +20,7 @@ const schema: restate.Step[] = [
 // #endregion
 
 // #region execute
-async function rename(ctx: restate.SessionContext, { sku, name }: { sku: string; name: string }) {
+async function rename(ctx: restate.ActorContext, { sku, name }: { sku: string; name: string }) {
   // One statement outside a transaction is a commit of its own.
   await ctx.db.execute('UPDATE items SET name = ? WHERE sku = ?', [name, sku]);
 }
@@ -33,7 +33,7 @@ interface Move {
 }
 
 // #region transaction
-async function move(ctx: restate.SessionContext, { id, sku, qty }: Move) {
+async function move(ctx: restate.ActorContext, { id, sku, qty }: Move) {
   return ctx.db.transaction(async (tx) => {
     if (await tx.get('SELECT 1 FROM moves WHERE id = ?', [id])) return 'already done';
     await tx.execute('INSERT INTO moves (id, sku, qty) VALUES (?, ?, ?)', [id, sku, qty]);
@@ -59,8 +59,8 @@ async function report(ctx: restate.ViewContext) {
 }
 // #endregion
 
-// #region object
-const inventory = restate.sessionObject({
+// #region actor
+const inventory = restate.actor({
   name: 'inventory',
   schema,
   handlers: { move, rename },

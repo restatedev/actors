@@ -1,4 +1,4 @@
-// What `@restatedev/sessions` logs of an attempt against a real Restate
+// What `@restatedev/actors` logs of an attempt against a real Restate
 // server, through the endpoint's logger: a handler's retryable failure, with
 // the invocation it belongs to, and never the input; one warning for each
 // attempt Restate ended with nothing keeping it alive, which it then runs
@@ -9,8 +9,8 @@
 // paused one, or one a scope keeps alive.
 import { setTimeout as sleep } from 'node:timers/promises';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import * as restate from '@restatedev/sessions';
-import { goAway } from '@restatedev/sessions/internal';
+import * as restate from '@restatedev/actors';
+import { goAway } from '@restatedev/actors/internal';
 import { createModels } from '@earendil-works/pi-ai/models';
 import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from '@earendil-works/pi-ai/providers/faux';
 import { contentText } from '@earendil-works/pi-ai/utils/text';
@@ -24,7 +24,7 @@ import { tool } from '@langchain/core/tools';
 import { MessagesAnnotation, StateGraph } from '@langchain/langgraph';
 import { ToolNode, toolsCondition } from '@langchain/langgraph/prebuilt';
 import { z } from 'zod';
-import { ask as langgraphAsk, sessionContext, SqlCheckpointSaver } from '@restatedev/agents/langgraph';
+import { ask as langgraphAsk, actorContext, SqlCheckpointSaver } from '@restatedev/agents/langgraph';
 import {
   admin,
   attach,
@@ -48,23 +48,23 @@ import {
 
 /** The line for an attempt Restate ended with nothing keeping it alive. */
 const UNKEPT =
-  "@restatedev/sessions: Restate ended the attempt after hearing nothing from it for its inactivity timeout, and runs the handler again from its first line: nothing kept the attempt alive. Work of the handler's own (a timer, a fetch) keeps it alive in ctx.working or ctx.stoppable; a wait on Restate inside them goes in ctx.suspendable";
+  "@restatedev/actors: Restate ended the attempt after hearing nothing from it for its inactivity timeout, and runs the handler again from its first line: nothing kept the attempt alive. Work of the handler's own (a timer, a fetch) keeps it alive in ctx.working or ctx.stoppable; a wait on Restate inside them goes in ctx.suspendable";
 
 /** The package's lines: level, invocation id and message. */
 const lines: { level: string; invocationId?: string; message: string }[] = [];
 const logger: restate.LoggerTransport = (meta, message) => {
   const text = String(message);
-  if (text.startsWith('@restatedev/sessions:')) {
+  if (text.startsWith('@restatedev/actors:')) {
     lines.push({ level: meta.level, invocationId: meta.context?.invocationId, message: text });
   }
 };
 
 /** A call the test answers: the callee waits on an awakeable registered in `held`. */
-const wait = (ctx: restate.SessionContext, idempotencyKey: string) =>
+const wait = (ctx: restate.ActorContext, idempotencyKey: string) =>
   ctx.rpc<string>({ service: 'LoggedHeld', key: ctx.key, handler: 'wait', input: null, idempotencyKey });
 
 /** A call that answers after a durable sleep of the callee, longer than the inactivity timeout. */
-const nap = (ctx: restate.SessionContext, idempotencyKey: string) =>
+const nap = (ctx: restate.ActorContext, idempotencyKey: string) =>
   ctx.rpc<string>({ service: 'LoggedSleeper', key: ctx.key, handler: 'nap', input: null, idempotencyKey });
 
 /** Resolve the awakeable the callee `LoggedHeld/<key>` registered, once it has. */
@@ -95,7 +95,7 @@ function scripted() {
 
 /** pi with the tool `wait`, which awaits the call the test answers in `ctx.suspendable`. */
 const piModels = scripted();
-const piOptions = (ctx: restate.SessionContext) => ({
+const piOptions = (ctx: restate.ActorContext) => ({
   models: piModels,
   agent: { model: { provider: 'logged', modelId: 'logged' } },
   tools: [
@@ -136,7 +136,7 @@ class Scripted extends BaseChatModel {
 const langgraphTools = [
   tool(
     async (_args, config) => {
-      const ctx = sessionContext(config);
+      const ctx = actorContext(config);
       return ctx.suspendable(() => wait(ctx, `${ctx.key}:${config.toolCall!.id}`));
     },
     {
@@ -155,21 +155,21 @@ const langgraphApp = new StateGraph(MessagesAnnotation)
   .addEdge('tools', 'model')
   .compile({ checkpointer: new SqlCheckpointSaver() });
 
-const logged = restate.sessionObject({
+const logged = restate.actor({
   name: 'Logged',
   handlers: {
     /** Fails its first attempt, then answers. */
-    flaky: async (ctx: restate.SessionContext, _secret: string) => {
+    flaky: async (ctx: restate.ActorContext, _secret: string) => {
       if (ctx.request.attempt === 1) throw new Error('boom');
       return ctx.request.attempt;
     },
     /** Awaits the call the test answers in `ctx.suspendable`, inside `ctx.working`: suspends, then answers. */
-    suspends: async (ctx: restate.SessionContext) => {
+    suspends: async (ctx: restate.ActorContext) => {
       const answer = await ctx.working(() => ctx.suspendable(() => wait(ctx, `${ctx.request.id}/wait`)));
       return `${answer} on attempt ${ctx.request.attempt}`;
     },
     /** As `suspends`, but the first attempt throws an error of its own when the call rejects at the suspension. */
-    suspendsThenThrows: async (ctx: restate.SessionContext) => {
+    suspendsThenThrows: async (ctx: restate.ActorContext) => {
       try {
         const answer = await ctx.working(() => ctx.suspendable(() => wait(ctx, `${ctx.request.id}/wait`)));
         return `${answer} on attempt ${ctx.request.attempt}`;
@@ -178,60 +178,60 @@ const logged = restate.sessionObject({
       }
     },
     /** Waits on a timer, with no scope open, longer than the inactivity timeout, on its first two attempts. */
-    waitsUnkept: async (ctx: restate.SessionContext) => {
+    waitsUnkept: async (ctx: restate.ActorContext) => {
       if (ctx.request.attempt <= 2) await sleep(inactivityMs() * 1.5);
       return `attempt ${ctx.request.attempt}`;
     },
     /** Awaits the call the test answers with no scope open: suspends, then answers. */
-    suspendsOnCall: async (ctx: restate.SessionContext) => {
+    suspendsOnCall: async (ctx: restate.ActorContext) => {
       const answer = await wait(ctx, `${ctx.request.id}/wait`);
       return `${answer} on attempt ${ctx.request.attempt}`;
     },
     /** Awaits a call whose callee sleeps durably, with no scope open: suspends, then answers. */
-    sleepsOnCall: async (ctx: restate.SessionContext) => {
+    sleepsOnCall: async (ctx: restate.ActorContext) => {
       const answer = await nap(ctx, `${ctx.request.id}/nap`);
       return `${answer} on attempt ${ctx.request.attempt}`;
     },
     /** The same call in ctx.suspendable, inside ctx.working: suspends, then answers. */
-    sleepsInSuspendable: async (ctx: restate.SessionContext) => {
+    sleepsInSuspendable: async (ctx: restate.ActorContext) => {
       const answer = await ctx.working(() => ctx.suspendable(() => nap(ctx, `${ctx.request.id}/nap`)));
       return `${answer} on attempt ${ctx.request.attempt}`;
     },
     /** Reads a signal the test sends, with no scope open: suspends, then answers. */
-    readsSignal: async (ctx: restate.SessionContext) => {
+    readsSignal: async (ctx: restate.ActorContext) => {
       const value = await ctx.invocation.signal<string>('go').readAt(0);
       return `${value} on attempt ${ctx.request.attempt}`;
     },
     /** Waits on a gate the test holds on its first attempt, with no scope open; the process goes away meanwhile. */
-    waitsForGoAway: async (ctx: restate.SessionContext) => {
+    waitsForGoAway: async (ctx: restate.ActorContext) => {
       if (ctx.request.attempt === 1) await gate(`goAway/${ctx.request.id}`);
       return `attempt ${ctx.request.attempt}`;
     },
     /** Waits on a timer with no scope open on its first attempt; the test cancels it meanwhile. */
-    waitsCancelled: async (ctx: restate.SessionContext) => {
+    waitsCancelled: async (ctx: restate.ActorContext) => {
       if (ctx.request.attempt === 1) await sleep(inactivityMs() * 1.5);
       await ctx.db.query('SELECT 1');
       return `attempt ${ctx.request.attempt}`;
     },
     /** Waits on a timer with no scope open, on every attempt; the test kills it. */
-    waitsKilled: async (ctx: restate.SessionContext) => {
+    waitsKilled: async (ctx: restate.ActorContext) => {
       await sleep(inactivityMs() * 1.5);
       return `attempt ${ctx.request.attempt}`;
     },
     /** A pi turn whose tool awaits the call the test answers in `ctx.suspendable`: suspends, then answers. */
-    chat: async (ctx: restate.SessionContext, message: string) => piAsk(ctx, piOptions(ctx), message),
+    chat: async (ctx: restate.ActorContext, message: string) => piAsk(ctx, piOptions(ctx), message),
     /** A LangGraph turn whose tool awaits the call the test answers in `ctx.suspendable`: suspends, then answers. */
-    graph: async (ctx: restate.SessionContext, message: string) => langgraphAsk(ctx, langgraphApp, message),
+    graph: async (ctx: restate.ActorContext, message: string) => langgraphAsk(ctx, langgraphApp, message),
   },
 });
 
 /** The server's inactivity timeout, which global-setup.ts sets (`inactivityMs()`), so that the heartbeats keep up. */
-const kept = restate.sessionObject({
+const kept = restate.actor({
   name: 'LoggedKept',
   options: { inactivityTimeout: 3_000 },
   handlers: {
     /** Waits on a timer in ctx.working longer than the inactivity timeout: kept alive, it answers in one attempt. */
-    waitsKept: async (ctx: restate.SessionContext) => {
+    waitsKept: async (ctx: restate.ActorContext) => {
       await ctx.working(() => sleep(inactivityMs() * 1.5));
       return `attempt ${ctx.request.attempt}`;
     },
@@ -275,7 +275,7 @@ describe.skipIf(skip)('what the package logs of an attempt, against a Restate se
       {
         level: 'warn',
         invocationId: id,
-        message: '@restatedev/sessions: the handler failed, and Restate retries it: Error: boom',
+        message: '@restatedev/actors: the handler failed, and Restate retries it: Error: boom',
       },
     ]);
     expect(JSON.stringify(lines)).not.toContain('input-sentinel');

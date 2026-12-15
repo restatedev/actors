@@ -1,13 +1,13 @@
 # The explicit recovery protocol
 
-Session objects run on a service protocol of their own, explicit recovery, which Restate speaks beside its journal
+Actors run on a service protocol of their own, explicit recovery, which Restate speaks beside its journal
 replay protocol. The VM that speaks it, `ExplicitRecoveryVM`, is in `restate-sdk-shared-core`; the package drives it
 through its native addon. This page shows what goes over the wire and how a SQL read reaches Restate. The package's
-[design note](../../packages/sessions/docs/explicit-recovery.md) has the driver's side in full.
+[design note](../../packages/actors/docs/explicit-recovery.md) has the driver's side in full.
 
 ## Discovery and the stream
 
-- Discovery answers with endpoint manifest v6. Each handler of a session object is declared on the protocol family
+- Discovery answers with endpoint manifest v6. Each handler of an actor is declared on the protocol family
   `EXPLICIT_RECOVERY`, version 1, with `state: { preload: ["v22/head"] }`: Restate sends the key's database head in
   the first message.
 - An invocation is one bidirectional HTTP/2 stream of content type
@@ -20,7 +20,7 @@ through its native addon. This page shows what goes over the wire and how a SQL 
 | ------------- | ------- | ---------------------------------------------------------------------------------------------------------------- |
 | Control       | Restate | `StartMessage`: the invocation, its key, its attempt, the preloaded state, whether it is cancelled               |
 | Control       | SDK     | `EndMessage` (a value or a failure), `ErrorMessage` (a retryable failure), `ShutdownMessage`, `HeartbeatMessage` |
-| Actions       | SDK     | state of the object or of the invocation, calls and sends, cancellations, signals, atomic groups, spans          |
+| Actions       | SDK     | state of the actor or of the invocation, calls and sends, cancellations, signals, atomic groups, spans           |
 | Notifications | Restate | the result of an action, and signals (cancellation is signal 1)                                                  |
 
 ## The VM
@@ -38,7 +38,7 @@ flowchart LR
 - **No replay.** The handler runs as soon as `StartMessage` arrives. Each action that waits for a result gets a handle
   (from 17 on; the first 16 are reserved, 1 for the cancellation), and results are taken in any order: calls,
   database reads and signal reads can be awaited together.
-- **Local state.** The VM keeps the object's and the invocation's state as far as it knows them. A value up to 4 KiB
+- **Local state.** The VM keeps the actor's and the invocation's state as far as it knows them. A value up to 4 KiB
   that the attempt wrote stays in memory, so reading it again (the head, say) asks Restate nothing.
 - **Atomic groups.** A commit opens a group, adds its writes and its sends, and closes it, without awaiting in between:
   Restate applies the group whole or not at all. Spans and heartbeats go out at once, outside the group.
@@ -50,7 +50,7 @@ flowchart LR
   catch.
 - **Shutdown.** When Restate closes its side, the VM writes `ShutdownMessage` with the count of notifications the
   handler took, drops an open group, and fails every later action; the addon marks those errors `ATTEMPT_SHUT_DOWN`,
-  which the handler sees as the attempt's end ([long work](../sessions/long-work.md#what-suspends)).
+  which the handler sees as the attempt's end ([long work](../actors/long-work.md#what-suspends)).
 
 ## From SQL to Restate
 
@@ -68,6 +68,6 @@ flowchart LR
 - `VmStore` is the storage engine's key/value store over that VM, in Rust: a page read that misses the cache, or a
   commit, issues its action and registers its waiter under one lock, then asks the JS side for one tick to write the
   stream. Pages do not cross into JavaScript.
-- [The native addon's README](../../packages/sessions/native/README.md) lists its bindings.
+- [The native addon's README](../../packages/actors/native/README.md) lists its bindings.
 
 Next: [the storage engine](storage-engine.md), which lays a database out over this key/value interface.

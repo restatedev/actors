@@ -1,4 +1,4 @@
-// Session objects (@restatedev/sessions), against a real Restate server: their
+// Actors (@restatedev/actors), against a real Restate server: their
 // handlers run with explicit recovery (a retried attempt starts over, against
 // the database as committed), and their operations are awaited concurrently,
 // with native or hand-written combinators: the explicit recovery VM settles
@@ -8,13 +8,13 @@
 // which sleeps.
 //
 //   pnpm --filter e2e concurrency   (RESTATE_SERVER=/path/to/restate-server: see restate-server.ts)
-import * as restate from '@restatedev/sessions';
+import * as restate from '@restatedev/actors';
 import { mkdtempSync, openSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import { spawnServer } from './restate-server.ts';
-import { assertSessionObjectsDone } from './suspensions.ts';
+import { assertActorsDone } from './suspensions.ts';
 
 const INGRESS = 'http://127.0.0.1:8080';
 const ADMIN = 'http://127.0.0.1:9070';
@@ -64,19 +64,19 @@ const helper = restate.service({
 });
 
 const attempts = new Map<string, number>();
-const attempt = (ctx: restate.SessionContext | restate.ViewContext) => {
+const attempt = (ctx: restate.ActorContext | restate.ViewContext) => {
   const id = ctx.request.id;
   attempts.set(id, (attempts.get(id) ?? 0) + 1);
   return () => attempts.get(id);
 };
 // A call to the helper, idempotent across attempts: a retried or resumed
 // attempt reaches the call the first one made.
-const slow = (ctx: restate.SessionContext, args: Slow) =>
+const slow = (ctx: restate.ActorContext, args: Slow) =>
   ctx.rpc(helper, { idempotencyKey: `${ctx.request.id}:${args.tag}` }).slow(args);
 /** A wait of `ms`, as a call. */
-const pause = (ctx: restate.SessionContext, tag: string, ms: number) => slow(ctx, { tag, ms });
+const pause = (ctx: restate.ActorContext, tag: string, ms: number) => slow(ctx, { tag, ms });
 
-const conc = restate.sessionObject({
+const conc = restate.actor({
   name: 'Concurrency',
   schema: [
     'CREATE TABLE pages (i INTEGER PRIMARY KEY, v TEXT NOT NULL)',
@@ -217,7 +217,7 @@ const conc = restate.sessionObject({
   },
 });
 
-const database = restate.sessionObject({
+const database = restate.actor({
   name: 'Db',
   schema: ['CREATE TABLE t (v INTEGER)', 'CREATE TABLE u (v INTEGER)', 'CREATE TABLE marks (i INTEGER)'],
   handlers: {
@@ -311,7 +311,7 @@ const database = restate.sessionObject({
 
 // --- Harness
 
-const dir = mkdtempSync(join(tmpdir(), 'restate-sessions-concurrency-'));
+const dir = mkdtempSync(join(tmpdir(), 'restate-actors-concurrency-'));
 console.error(`logs in ${dir}`);
 // A server left running (by a run that was killed) would serve this run its
 // state: refuse to start against it.
@@ -346,9 +346,9 @@ for (const deadline = Date.now() + 60_000; ; await sleep(200)) {
     break;
   if (Date.now() > deadline) throw new Error('restate-server did not start');
 }
-// The session objects run on the explicit recovery VM. Any endpoint does:
+// The actors run on the explicit recovery VM. Any endpoint does:
 // `restate.endpoint()` and `connect` route to it through the same seam this
-// serve does (`sessions/src/endpoint.ts`).
+// serve does (`actors/src/endpoint.ts`).
 process.env.PORT = String(PORT);
 void (await restate.serve(helper, conc, database));
 for (const deadline = Date.now() + 60_000; ; await sleep(200)) {
@@ -585,9 +585,9 @@ await check('[S-33, S-34] an SQL error that the handler fails with is terminal',
 });
 
 await check(
-  '[S-11, A-6] no invocation of a session object is left suspended or unfinished: every one Restate suspended was woken again',
+  '[S-11, A-6] no invocation of an actor is left suspended or unfinished: every one Restate suspended was woken again',
   async () => {
-    await assertSessionObjectsDone(ADMIN, [conc.name, database.name]);
+    await assertActorsDone(ADMIN, [conc.name, database.name]);
   },
 );
 

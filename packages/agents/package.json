@@ -1,7 +1,7 @@
 {
   "name": "@restatedev/agents",
   "version": "0.14.1",
-  "description": "Framework integrations for Restate session objects: pi, LangGraph and OpenCode, each with its storage in the object's SQL database",
+  "description": "Framework integrations for Restate actors: pi, LangGraph and OpenCode, each with its storage in the actor's SQL database",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -53,7 +53,7 @@
     "@opencode/core": "2.4.5",
     "@opencode/plugin": "2.4.5",
     "@opencode/server": "2.4.5",
-    "@restatedev/sessions": "workspace:*",
+    "@restatedev/actors": "workspace:*",
     "effect": "4.1.0",
     "zod": "4.6.7"
   },
@@ -67,7 +67,7 @@
     "@opencode/core": "2.4.5",
     "@opencode/plugin": "2.4.5",
     "@opencode/server": "2.4.5",
-    "@restatedev/sessions": "workspace:^",
+    "@restatedev/actors": "workspace:^",
     "effect": "4.1.0"
   },
   "peerDependenciesMeta": {

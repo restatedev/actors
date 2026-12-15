@@ -37,7 +37,7 @@ const output: string[] = [];
 function start() {
   child = spawn(process.execPath, ['basic/orders.ts'], {
     cwd: EXAMPLES,
-    env: { ...process.env, PORT: String(port), FLAKY: 'bob', RESTATE_SESSIONS_HEARTBEAT: '500' },
+    env: { ...process.env, PORT: String(port), FLAKY: 'bob', RESTATE_ACTORS_HEARTBEAT: '500' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   child.stdout!.on('data', (d) => output.push(String(d)));

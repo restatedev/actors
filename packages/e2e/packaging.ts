@@ -1,19 +1,19 @@
-// The packages as a user installs them: @restatedev/sessions, its addon's package
+// The packages as a user installs them: @restatedev/actors, its addon's package
 // for this machine, and @restatedev/agents packed (pnpm pack, which builds their
 // JavaScript), checked (publint, and Are the Types Wrong?), then installed
 // with npm into a new project with pi's harness. Every tarball carries the
 // licence. A database opens through the addon, a handler runs attempt by
 // attempt as docs/applications/testing.md shows, `@restatedev/agents/pi` with a pi tool
-// (`defineTool`, its parameters from pi-schema) loads and type-checks in a
-// session object, `@restatedev/agents/langgraph` fails naming the package it
+// (`defineTool`, its parameters from pi-schema) loads and type-checks in an
+// actor, `@restatedev/agents/langgraph` fails naming the package it
 // lacks, and the install is weighed. LangGraph's packages, installed next as
 // docs/integrations/langgraph.md names them, let LangGraph with a tool load and
-// type-check in a session object too. Then the tutorial
+// type-check in an actor too. Then the tutorial
 // (packages/template) as a reader copies it, installed with npm from the
 // same tarballs: its lessons type-check, and lesson 1 serves and answers
 // Restate's discovery request.
 //
-//   pnpm --filter @restatedev/sessions build:dist   # the addon as a package ships it
+//   pnpm --filter @restatedev/actors build:dist   # the addon as a package ships it
 //   pnpm --filter e2e packaging
 //
 // PACKAGES=<dir> takes the tarballs there instead, every platform's addon
@@ -26,7 +26,7 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { platform } from '../sessions/src/platform.ts';
+import { platform } from '../actors/src/platform.ts';
 
 const root = new URL('../../', import.meta.url).pathname;
 const bin = (name: string) => join(root, 'node_modules/.bin', name);
@@ -42,11 +42,11 @@ console.log(`in ${at}`);
 // Packed, as published: the JavaScript in dist/, and the exports to it.
 const packages = process.env.PACKAGES ?? at;
 if (!process.env.PACKAGES) {
-  const addon = `./packages/sessions/npm/${platform()}`;
-  const filters = ['@restatedev/sessions', '@restatedev/agents', addon].flatMap((name) => ['--filter', name]);
+  const addon = `./packages/actors/npm/${platform()}`;
+  const filters = ['@restatedev/actors', '@restatedev/agents', addon].flatMap((name) => ['--filter', name]);
   run('pnpm', [...filters, 'pack', '--pack-destination', at], { cwd: root, stdio: ['ignore', 'ignore', 'inherit'] });
 }
-// A tarball is named after its package, scope and all: restatedev-sessions-<version>.tgz.
+// A tarball is named after its package, scope and all: restatedev-actors-<version>.tgz.
 const tarballs = readdirSync(packages).filter((name) => name.endsWith('.tgz'));
 const packed = (name: string) => name.replace(/^@/, '').replace('/', '-');
 const tarball = (name: string) =>
@@ -57,7 +57,7 @@ const tarball = (name: string) =>
 // Each platform's addon, which npm installs on its platform alone.
 const addons = Object.fromEntries(
   tarballs
-    .filter((t) => t.startsWith('restatedev-sessions-') && !/^restatedev-sessions-\d/.test(t))
+    .filter((t) => t.startsWith('restatedev-actors-') && !/^restatedev-actors-\d/.test(t))
     .map((t) => [`@restatedev/${t.slice('restatedev-'.length, t.lastIndexOf('-'))}`, `file:${join(packages, t)}`]),
 );
 // The licence, in every tarball: the packages', and each platform's addon.
@@ -66,7 +66,7 @@ for (const t of tarballs) {
   if (!listed.includes('package/LICENSE')) throw new Error(`${t} has no LICENSE`);
 }
 console.log(`each of ${tarballs.length} tarballs has its LICENSE`);
-for (const name of ['@restatedev/sessions', '@restatedev/agents']) {
+for (const name of ['@restatedev/actors', '@restatedev/agents']) {
   run(bin('publint'), ['run', tarball(name), '--strict']);
   // ESM only: CommonJS imports them with import().
   run(bin('attw'), [tarball(name), '--profile', 'esm-only', '--no-emoji', '--format', 'table-flipped']);
@@ -92,7 +92,7 @@ writeFileSync(
     private: true,
     type: 'module',
     dependencies: {
-      '@restatedev/sessions': `file:${tarball('@restatedev/sessions')}`,
+      '@restatedev/actors': `file:${tarball('@restatedev/actors')}`,
       '@restatedev/agents': `file:${tarball('@restatedev/agents')}`,
       ...Object.fromEntries(pi.map((name) => [name, agents.devDependencies[name]])),
     },
@@ -102,17 +102,17 @@ writeFileSync(
 );
 run('npm', ['install', '--no-audit', '--no-fund', '--loglevel=error'], { cwd: app });
 
-// A database opens through the addon, and the pi integration loads in a
-// session object, from the package's JavaScript: `ask`, `messages`, `openStorage`
+// A database opens through the addon, and the pi integration loads in an
+// actor, from the package's JavaScript: `ask`, `messages`, `openStorage`
 // and `spans` with a tool, as docs/integrations/pi.md configures it.
 writeFileSync(
   join(app, 'agent.ts'),
-  `import * as restate from '@restatedev/sessions';
+  `import * as restate from '@restatedev/actors';
 import { createModels } from '@earendil-works/pi-ai/models';
 import { defineTool } from '@earendil-works/pi-durable';
 import { int, obj } from '@earendil-works/pi-schema';
 import { ask, messages, openStorage, spans, SqlDatabase } from '@restatedev/agents/pi';
-import { open } from '@restatedev/sessions/internal';
+import { open } from '@restatedev/actors/internal';
 
 const values = new Map<string, Uint8Array>();
 const db = await open('packaging', {
@@ -127,7 +127,7 @@ console.log(\`the addon runs SQL: \${JSON.stringify(await db.values('SELECT n FR
 await db.save();
 
 // A tool that reaches its invocation's ctx.
-const double = (ctx: restate.SessionContext) =>
+const double = (ctx: restate.ActorContext) =>
   defineTool({
     name: 'double',
     description: 'Doubles a number.',
@@ -135,14 +135,14 @@ const double = (ctx: restate.SessionContext) =>
     replay: 'safe',
     execute: async ({ n }, { callId }) => ({ output: [{ type: 'text', text: \`\${2 * n} (\${ctx.key}:\${callId})\` }] }),
   });
-const pi = (ctx: restate.SessionContext) => ({
+const pi = (ctx: restate.ActorContext) => ({
   models: createModels(),
   agent: { model: { provider: 'openai', modelId: 'gpt-6-sol' } },
   tools: [double(ctx)],
 });
 
 // pi's storage in the key's database, and a turn and the history through ask/messages.
-export const agent = restate.sessionObject({
+export const agent = restate.actor({
   name: 'agent',
   handlers: {
     storage: async (ctx, message: string) => \`\${typeof (await openStorage(ctx.db))}: \${message}\`,
@@ -153,24 +153,24 @@ export const agent = restate.sessionObject({
 const loaded = [ask, messages, openStorage, spans, SqlDatabase].every((f) => typeof f === 'function');
 console.log(loaded && Object.keys(agent).length > 0 ? '@restatedev/agents/pi runs' : 'no pi integration');
 
-// Types, not run: the storage takes a session's database, and \`tools\` gives pi tools.
+// Types, not run: the storage takes an actor's database, and \`tools\` gives pi tools.
 // @ts-expect-error
 export const wrong = () => openStorage(42);
 // @ts-expect-error
-export const notTools = (ctx: restate.SessionContext) => ask(ctx, { models: createModels(), tools: [42] }, 'hi');
+export const notTools = (ctx: restate.ActorContext) => ask(ctx, { models: createModels(), tools: [42] }, 'hi');
 `,
 );
 run(process.execPath, ['agent.ts'], { cwd: app });
 
 // docs/applications/testing.md, from the published package: a handler's
-// attempts over its state in a Map, through `@restatedev/sessions/internal`.
+// attempts over its state in a Map, through `@restatedev/actors/internal`.
 writeFileSync(
   join(app, 'attempts.ts'),
-  `import * as restate from '@restatedev/sessions';
-import { invoke, Stop, type AttemptHost, type Store } from '@restatedev/sessions/internal';
+  `import * as restate from '@restatedev/actors';
+import { invoke, Stop, type AttemptHost, type Store } from '@restatedev/actors/internal';
 import assert from 'node:assert/strict';
 
-const points = restate.sessionObject({
+const points = restate.actor({
   name: 'points',
   schema: ['CREATE TABLE awards (id TEXT PRIMARY KEY, points INTEGER NOT NULL)'],
   handlers: {
@@ -193,7 +193,7 @@ function attempt(state: Map<string, Uint8Array>, id: string, key = 'alice'): Att
   const request = { id, target: { service: points.name, key }, attempt: 1, attemptCompletedSignal: signal };
   return {
     key,
-    request: request as unknown as restate.SessionRequest,
+    request: request as unknown as restate.ActorRequest,
     stop: new Stop(),
     store,
     call: () => {
@@ -253,12 +253,12 @@ const size = (path: string): number =>
 const installed = output('npm', ['ls', '--all', '--parseable'], app).trim().split('\n').length - 1;
 const mb = (bytes: number) => `${(bytes / 1e6).toFixed(1)} MB`;
 console.log(`installed: ${installed} packages, ${mb(size(join(app, 'node_modules')))}`);
-for (const name of ['@restatedev/sessions', `@restatedev/sessions-${platform()}`, '@restatedev/agents']) {
+for (const name of ['@restatedev/actors', `@restatedev/actors-${platform()}`, '@restatedev/agents']) {
   console.log(`  ${name}: ${mb(size(join(app, 'node_modules', name)))} (packed ${mb(statSync(tarball(name)).size)})`);
 }
 
 // LangGraph's packages, as docs/integrations/langgraph.md installs them, at the versions this repository tests (and zod,
-// for a tool's schema): LangGraph with a tool loads in a session object and type-checks.
+// for a tool's schema): LangGraph with a tool loads in an actor and type-checks.
 const langgraph = ['@langchain/langgraph', '@langchain/langgraph-checkpoint', '@langchain/core', 'zod'];
 run(
   'npm',
@@ -273,17 +273,17 @@ run(
 );
 writeFileSync(
   join(app, 'langgraph.ts'),
-  `import * as restate from '@restatedev/sessions';
+  `import * as restate from '@restatedev/actors';
 import { tool } from '@langchain/core/tools';
 import { MessagesAnnotation, StateGraph } from '@langchain/langgraph';
 import { ToolNode, toolsCondition } from '@langchain/langgraph/prebuilt';
 import { z } from 'zod';
-import { ask, messages, runConfig, sessionContext, SqlCheckpointSaver } from '@restatedev/agents/langgraph';
+import { ask, messages, runConfig, actorContext, SqlCheckpointSaver } from '@restatedev/agents/langgraph';
 
 // A tool and a graph compiled once at module scope; each invocation passes its ctx through ask() or runConfig().
 const double = tool(
   async ({ n }, config) => {
-    const ctx = sessionContext(config);
+    const ctx = actorContext(config);
     return \`\${2 * n} (\${ctx.key}:\${config.toolCall?.id})\`;
   },
   {
@@ -300,7 +300,7 @@ const app = new StateGraph(MessagesAnnotation)
   .addEdge('tools', 'model')
   .compile({ checkpointer: new SqlCheckpointSaver() });
 
-export const teller = restate.sessionObject({
+export const teller = restate.actor({
   name: 'teller',
   handlers: {
     chat: (ctx, message: string) => ask(ctx, app, message, { requestId: ctx.request.id }),
@@ -310,7 +310,7 @@ export const teller = restate.sessionObject({
     history: async (ctx) => (await messages(ctx.db)).map((m) => m.getType()),
   },
 });
-const loaded = [ask, messages, runConfig, sessionContext, SqlCheckpointSaver].every((f) => typeof f === 'function');
+const loaded = [ask, messages, runConfig, actorContext, SqlCheckpointSaver].every((f) => typeof f === 'function');
 console.log(loaded && Object.keys(teller).length > 0 ? '@restatedev/agents/langgraph runs' : 'no LangGraph integration');
 
 // Types, not run: a view's context cannot be passed to \`ask\`.
@@ -337,7 +337,7 @@ writeFileSync(
 run(bin('tsc'), ['-p', app]);
 console.log('@restatedev/agents/langgraph type-checks');
 
-// OpenCode's packages, at the exact peer versions this repository tests: OpenCode loads in a session object and type-checks.
+// OpenCode's packages, at the exact peer versions this repository tests: OpenCode loads in an actor and type-checks.
 const opencode = ['@opencode/core', '@opencode/plugin', '@opencode/server', 'effect'];
 run(
   'npm',
@@ -352,12 +352,12 @@ run(
 );
 writeFileSync(
   join(app, 'opencode.ts'),
-  `import * as restate from '@restatedev/sessions';
+  `import * as restate from '@restatedev/actors';
 import type { Plugin } from '@opencode/plugin';
 import { z } from 'zod';
 import { ask, messages, type OpenCodeOptions } from '@restatedev/agents/opencode';
 
-const double = (ctx: restate.SessionContext): Plugin.Plugin => ({
+const double = (ctx: restate.ActorContext): Plugin.Plugin => ({
   id: 'packaging.double',
   async setup(plugin) {
     const reg = await plugin.tool.transform((editor) => {
@@ -381,7 +381,7 @@ const options: OpenCodeOptions = {
   plugins: (ctx) => [double(ctx)],
 };
 
-export const teller = restate.sessionObject({
+export const teller = restate.actor({
   name: 'opencode_teller',
   handlers: {
     chat: (ctx, message: string) => ask(ctx, options, message, { requestId: ctx.request.id }),
@@ -428,7 +428,7 @@ const manifest = JSON.parse(readFileSync(join(tutorial, 'package.json'), 'utf8')
   dependencies: Record<string, string>;
   optionalDependencies?: Record<string, string>;
 };
-for (const name of ['@restatedev/sessions', '@restatedev/agents']) {
+for (const name of ['@restatedev/actors', '@restatedev/agents']) {
   if (!manifest.dependencies[name]) throw new Error(`the tutorial does not depend on ${name}`);
   manifest.dependencies[name] = `file:${tarball(name)}`;
 }
@@ -456,7 +456,7 @@ run(bin('tsc'), ['-p', tutorial]);
 const lessons = readdirSync(join(tutorial, 'src')).filter((name) => name.endsWith('.ts'));
 console.log(`the tutorial's ${lessons.length} lessons type-check`);
 
-// Lesson 1 serves, as `node src/01_object.ts` starts it (on a free port here), and answers Restate's discovery
+// Lesson 1 serves, as `node src/01_actor.ts` starts it (on a free port here), and answers Restate's discovery
 // request (cleartext HTTP/2, as Restate sends it) with the wallet.
 const port = await new Promise<number>((resolve) => {
   const probe = createServer().listen(0, () => {
@@ -464,7 +464,7 @@ const port = await new Promise<number>((resolve) => {
     probe.close(() => resolve(typeof address === 'object' && address ? address.port : 0));
   });
 });
-const lesson = spawn(process.execPath, ['src/01_object.ts'], {
+const lesson = spawn(process.execPath, ['src/01_actor.ts'], {
   cwd: tutorial,
   env: { ...process.env, PORT: String(port) },
   stdio: ['ignore', 'inherit', 'inherit'],

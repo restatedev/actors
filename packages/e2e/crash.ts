@@ -1,4 +1,4 @@
-// The sessions against a real Restate server, through crashes: the services
+// The actors against a real Restate server, through crashes: the services
 // abort at random state requests, and the server is killed twice, while
 // clients place, pay and expire orders, move money in the ledger and between
 // accounts (a key each, some transfers cancelled), and read views of all of
@@ -18,8 +18,8 @@
 // it was sent; every transfer between accounts is on both of its keys or on
 // neither, and the money adds up; and every view read along the way saw a
 // committed state (books that balance, order statuses that only move forward,
-// a slow view's two reads alike); and at the end no invocation of the session
-// objects is left suspended or unfinished.
+// a slow view's two reads alike); and at the end no invocation of the actors
+// is left suspended or unfinished.
 //
 // Every random choice comes from one seed, printed at the start: ABORT_SEED=n
 // runs with the same abort points (counted in each process's state requests)
@@ -47,12 +47,12 @@ import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import type { ChildProcess } from 'node:child_process';
 import type { Socket } from 'node:net';
-import type { Move, Statement } from '@restatedev/sessions/test/bank';
-import type { Audit, Transfer } from '@restatedev/sessions/test/ledger';
-import type { Order, Reservation } from '@restatedev/sessions/test/shop';
-import { seeded, seedFromEnv } from '@restatedev/sessions/test/random';
+import type { Move, Statement } from '@restatedev/actors/test/bank';
+import type { Audit, Transfer } from '@restatedev/actors/test/ledger';
+import type { Order, Reservation } from '@restatedev/actors/test/shop';
+import { seeded, seedFromEnv } from '@restatedev/actors/test/random';
 import { spawnServer } from './restate-server.ts';
-import { assertSessionObjectsDone, suspensions } from './suspensions.ts';
+import { assertActorsDone, suspensions } from './suspensions.ts';
 
 const INGRESS = 'http://127.0.0.1:8080';
 const ADMIN = 'http://127.0.0.1:9070';
@@ -90,7 +90,7 @@ const ORDERS = Number(process.env.CRASH_ORDERS ?? 60); // per round
 const LEDGER_TRANSFERS = 160;
 const ACCOUNTS = 8;
 const OPENING = 1000;
-// The bank: an Account object per key, and transfers between them.
+// The bank: the Account actor, an account per key, and transfers between them.
 const BANK_ACCOUNTS = Number(process.env.CRASH_ACCOUNTS ?? 12);
 const MOVES = Number(process.env.CRASH_MOVES ?? 120); // per round
 const RETENTION_MS = 2000; // the Account's idempotencyRetention (bank.ts)
@@ -108,7 +108,7 @@ process.on('exit', (code) => {
   if (code !== 0) console.error(`failed with seed ${SEED}: ABORT_SEED=${SEED} pnpm --filter e2e crash`);
 });
 
-const dir = mkdtempSync(join(tmpdir(), 'restate-sessions-examples-'));
+const dir = mkdtempSync(join(tmpdir(), 'restate-actors-examples-'));
 // One descriptor per log, however often its process restarts.
 const logs = new Map<string, number>();
 const log = (name: string) => logs.get(name) ?? logs.set(name, openSync(join(dir, name), 'a')).get(name)!;
@@ -790,8 +790,8 @@ console.error(`ledger: ${JSON.stringify(audit)}`);
 PROCESSES.forEach((p, i) => console.error(`${p.name} process started ${starts[i]} times`));
 PROCESSES.forEach((p, i) => assert.ok(p.perMille === 0 || (starts[i] ?? 0) > 1, `no abort happened in ${p.name}`));
 
-// No invocation of the session objects is left suspended or unfinished: every one Restate suspended was woken again.
-await assertSessionObjectsDone(ADMIN, ['Ledger', 'Warehouse', 'Orders', 'Account']);
+// No invocation of the actors is left suspended or unfinished: every one Restate suspended was woken again.
+await assertActorsDone(ADMIN, ['Ledger', 'Warehouse', 'Orders', 'Account']);
 // How often Restate suspended an invocation while the transfers and orders waited.
 console.error(`suspensions: ${(await suspensions(ADMIN)).length}`);
 await Promise.all(services.map((s) => s.stop()));

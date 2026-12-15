@@ -26,7 +26,7 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: packages/sessions/native
+          workspaces: packages/actors/native
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v5
         with:
@@ -41,13 +41,13 @@ jobs:
       # (RESTATE_SERVER), the vitest e2e tests its image (RESTATE_IMAGE).
       - uses: ./.github/actions/restate-server
       - run: pnpm --filter e2e test:e2e
-      # Against that Restate server: the explicit recovery protocol, a session
-      # object across deployments, and the sessions through crashes
+      # Against that Restate server: the explicit recovery protocol, an actor
+      # across deployments, and the actors through crashes
       # (`test/faults.ts` aborts at the VM's boundary).
       - run: pnpm --filter e2e concurrency
       - run: pnpm --filter e2e versions
       - run: pnpm --filter e2e crash
-      # Session objects on the explicit recovery VM, and whether an attempt's
+      # Actors on the explicit recovery VM, and whether an attempt's
       # VM is freed once the attempt ends.
       - run: pnpm --filter e2e explicit-recovery
       - run: pnpm --filter e2e leak
@@ -61,12 +61,12 @@ jobs:
         with:
           name: e2e-logs
           path: |
-            /tmp/restate-sessions-examples-*
-            /tmp/restate-sessions-turns-*
+            /tmp/restate-actors-examples-*
+            /tmp/restate-actors-turns-*
             /tmp/recovery-*/server.log
           if-no-files-found: ignore
 
-  # The addon's Rust tests (`pnpm --filter @restatedev/sessions test:rust`).
+  # The addon's Rust tests (`pnpm --filter @restatedev/actors test:rust`).
   rust:
     runs-on: ubuntu-latest
     steps:
@@ -74,5 +74,5 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: packages/sessions/native
-      - run: cargo test --locked --release --manifest-path packages/sessions/native/Cargo.toml
+          workspaces: packages/actors/native
+      - run: cargo test --locked --release --manifest-path packages/actors/native/Cargo.toml

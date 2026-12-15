@@ -7,8 +7,8 @@ import { APICallError } from '@ai-sdk/provider';
 import type { Session } from '@opencode/core/session';
 import type { SessionMessage } from '@opencode/core/session/message';
 import type { Plugin } from '@opencode/plugin';
-import * as restate from '@restatedev/sessions';
-import { database } from '@restatedev/sessions/internal';
+import * as restate from '@restatedev/actors';
+import { database } from '@restatedev/actors/internal';
 import { ask, messages, type OpenCodeMessage, type OpenCodeOptions } from '@restatedev/agents/opencode';
 import { bootOpenCode } from '../src/opencode/host.ts';
 import { sqlClientLayer, unwrapTerminal } from '../src/opencode/sql.ts';
@@ -17,7 +17,7 @@ import { SqlClient } from 'effect/sql';
 import { SqlError } from 'effect/sql/SqlError';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { bankDyingIn, objectOf, until } from './attempt.ts';
+import { bankDyingIn, actorOf, until } from './attempt.ts';
 import {
   CONTINUE,
   MODEL,
@@ -29,8 +29,8 @@ import {
   textOf,
 } from './fakes/opencode.ts';
 
-const bank = restate.sessionObject({ name: 'opencode_bank', handlers: {} });
-const books = restate.sessionObject({
+const bank = restate.actor({ name: 'opencode_bank', handlers: {} });
+const books = restate.actor({
   name: 'books',
   handlers: { transfer: async (_ctx, t: { from: number; to: number; amount: number }) => `moved ${t.amount}` },
 });
@@ -87,7 +87,7 @@ function apiError(statusCode: number, message: string, isRetryable = false) {
   });
 }
 
-function tellerTools(ctx: restate.SessionContext, onCallId?: (id: string) => void): Plugin.Plugin {
+function tellerTools(ctx: restate.ActorContext, onCallId?: (id: string) => void): Plugin.Plugin {
   return {
     id: 'test.teller',
     async setup(plugin) {
@@ -154,16 +154,16 @@ beforeEach(() => {
 
 describe('ask and messages: turns, history, and idempotency', () => {
   it('[T-2][T-6][T-9][T-41][T-44][A-53] runs a teller turn, stores history in the opencode database, and reads [] on a fresh key', async () => {
-    const { object, calls } = bankDyingIn(bank, []);
+    const { actor, calls } = bankDyingIn(bank, []);
     const opts = optionsOf();
-    expect(await object.run('empty', (ctx) => messages(ctx, opts)).result).toEqual([]);
+    expect(await actor.run('empty', (ctx) => messages(ctx, opts)).result).toEqual([]);
 
-    const answer = await object.run('inv1', (ctx) => ask(ctx, opts, 'Please move 5 from 1 to 2')).result;
+    const answer = await actor.run('inv1', (ctx) => ask(ctx, opts, 'Please move 5 from 1 to 2')).result;
     expect(answer).toBe('Done: moved 5');
     expect(calls).toHaveLength(1);
     expect(calls[0]![1].idempotencyKey).toBe('inv1:transfer:1:2:5');
 
-    const stored = await object.run('read', (ctx) => messages(ctx, opts)).result;
+    const stored = await actor.run('read', (ctx) => messages(ctx, opts)).result;
     expect(summary(stored)).toEqual([
       'user: Please move 5 from 1 to 2',
       'assistant: On it.',
@@ -171,7 +171,7 @@ describe('ask and messages: turns, history, and idempotency', () => {
       'idle: succeeded',
     ]);
     // Handler's own ctx.db stays untouched: OpenCode lives in the separate `opencode` database.
-    const handlerTables = await object.read((ctx) =>
+    const handlerTables = await actor.read((ctx) =>
       ctx.db.query<{ name: string }>(
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
       ),
@@ -180,13 +180,13 @@ describe('ask and messages: turns, history, and idempotency', () => {
   }, 30_000);
 
   it('[T-3][T-41] re-asking under the same requestId returns the stored answer with no model request or second tool call', async () => {
-    const { object, calls } = bankDyingIn(bank, []);
+    const { actor, calls } = bankDyingIn(bank, []);
     const opts = optionsOf();
-    const first = await object.run('inv1', (ctx) =>
+    const first = await actor.run('inv1', (ctx) =>
       ask(ctx, opts, 'Please move 4 from 1 to 3', { requestId: 'order-7' }),
     ).result;
     const count = script.requests.length;
-    const second = await object.run('inv2', (ctx) =>
+    const second = await actor.run('inv2', (ctx) =>
       ask(ctx, opts, 'Please move 4 from 1 to 3', { requestId: 'order-7' }),
     ).result;
     expect(first).toBe('Done: moved 4');
@@ -196,28 +196,28 @@ describe('ask and messages: turns, history, and idempotency', () => {
   }, 30_000);
 
   it('[T-3][T-41][T-42] supports two asks in one handler with different requestIds (including reverse-sorting ids) and survives a crash in the second', async () => {
-    const { object, inTool } = bankDyingIn(bank, [2]);
+    const { actor, inTool } = bankDyingIn(bank, [2]);
     const opts = optionsOf();
-    await object.run('inv1', (ctx) => ask(ctx, opts, 'Hello', { requestId: 'zzz' })).result;
-    const twoAsks = async (ctx: restate.SessionContext) => ({
+    await actor.run('inv1', (ctx) => ask(ctx, opts, 'Hello', { requestId: 'zzz' })).result;
+    const twoAsks = async (ctx: restate.ActorContext) => ({
       a: await ask(ctx, opts, 'Hello', { requestId: 'zzz' }),
       b: await ask(ctx, opts, 'Please move 3 from 2 to 1', { requestId: 'AAA' }),
     });
-    const firstRun = object.run('inv2', twoAsks);
+    const firstRun = actor.run('inv2', twoAsks);
     await inTool(2);
     firstRun.kill();
     await firstRun.result.catch(() => {});
 
-    expect(await object.run('inv2', twoAsks).result).toEqual({
+    expect(await actor.run('inv2', twoAsks).result).toEqual({
       a: 'Ask me to "move 5 from 1 to 2", or to "audit" the books.',
       b: 'Done: moved 3',
     });
   }, 30_000);
 
   it('[T-44] messages() does not resume a turn left claimed by a killed attempt', async () => {
-    const { object, inTool } = bankDyingIn(bank, [1]);
+    const { actor, inTool } = bankDyingIn(bank, [1]);
     const opts = optionsOf();
-    const run = object.run('inv1', (ctx) => ask(ctx, opts, 'Please move 5 from 1 to 2'));
+    const run = actor.run('inv1', (ctx) => ask(ctx, opts, 'Please move 5 from 1 to 2'));
     await inTool(1);
     run.kill();
     await run.result.catch(() => {});
@@ -226,7 +226,7 @@ describe('ask and messages: turns, history, and idempotency', () => {
     script.reply = () => {
       throw new Error('messages() must not ask the model');
     };
-    const stored = await object.run('read', (ctx) => messages(ctx, opts)).result;
+    const stored = await actor.run('read', (ctx) => messages(ctx, opts)).result;
     expect(script.requests.length).toBe(requestsBefore);
     expect(stored.some((m) => m.type === 'user' && m.text === 'Please move 5 from 1 to 2')).toBe(true);
     expect(stored.some((m) => m.type === 'idle')).toBe(false);
@@ -248,9 +248,9 @@ describe('positional answer lookup', () => {
       return { text: 'unexpected' };
     };
 
-    const object = objectOf(bank, async () => undefined);
+    const actor = actorOf(bank, async () => undefined);
     const opts = optionsOf();
-    await object.run('seed', async (ctx) => {
+    await actor.run('seed', async (ctx) => {
       const host = await bootOpenCode(database(ctx.db, 'opencode'), {
         config: { default_agent: 'build' },
         fetch: scriptedFetch,
@@ -292,7 +292,7 @@ describe('positional answer lookup', () => {
       }
     }).result;
 
-    const all = await object.run('check', (ctx) => messages(ctx, opts)).result;
+    const all = await actor.run('check', (ctx) => messages(ctx, opts)).result;
     expect(summary(all).slice(0, 5)).toEqual([
       'user: First',
       'assistant: Answer A',
@@ -304,21 +304,21 @@ describe('positional answer lookup', () => {
     script.reply = () => {
       throw new Error('must read stored answer without asking model');
     };
-    expect(await object.run('r1', (ctx) => ask(ctx, opts, 'First', { requestId: 'a' })).result).toBe('Answer A');
-    await expect(object.run('r2', (ctx) => ask(ctx, opts, 'Second', { requestId: 'b' })).result).rejects.toThrow(
+    expect(await actor.run('r1', (ctx) => ask(ctx, opts, 'First', { requestId: 'a' })).result).toBe('Answer A');
+    await expect(actor.run('r2', (ctx) => ask(ctx, opts, 'Second', { requestId: 'b' })).result).rejects.toThrow(
       new restate.TerminalError('unanswered: failed'),
     );
   }, 30_000);
 
   it('[T-42][T-48] a turn left claimed by inv1 is resumed by inv2; each requestId reads its own answer', async () => {
-    const { object, inTool, calls } = bankDyingIn(bank, [1]);
+    const { actor, inTool, calls } = bankDyingIn(bank, [1]);
     const opts = optionsOf();
-    const inv1 = object.run('inv1', (ctx) => ask(ctx, opts, 'Please audit'));
+    const inv1 = actor.run('inv1', (ctx) => ask(ctx, opts, 'Please audit'));
     await inTool(1);
     inv1.kill();
     await inv1.result.catch(() => {});
 
-    expect(await object.run('inv2', (ctx) => ask(ctx, opts, 'Hello')).result).toBe(
+    expect(await actor.run('inv2', (ctx) => ask(ctx, opts, 'Hello')).result).toBe(
       'Ask me to "move 5 from 1 to 2", or to "audit" the books.',
     );
     expect(calls[1]![1].idempotencyKey).toBe('inv2:audit');
@@ -326,7 +326,7 @@ describe('positional answer lookup', () => {
     script.reply = () => {
       throw new Error('must read stored answer');
     };
-    expect(await object.run('inv1-read', (ctx) => ask(ctx, opts, 'Please audit', { requestId: 'inv1' })).result).toBe(
+    expect(await actor.run('inv1-read', (ctx) => ask(ctx, opts, 'Please audit', { requestId: 'inv1' })).result).toBe(
       'Done: audited: moved 0',
     );
   }, 30_000);
@@ -337,21 +337,21 @@ describe('positional answer lookup', () => {
       if (fail) throw apiError(400, 'refused');
       return { text: `Re: ${textOf(prompt.at(-1)!)}` };
     };
-    const object = objectOf(bank, async () => undefined);
+    const actor = actorOf(bank, async () => undefined);
     const opts = optionsOf();
-    await expect(object.run('inv1', (ctx) => ask(ctx, opts, 'Bad')).result).rejects.toThrow(
+    await expect(actor.run('inv1', (ctx) => ask(ctx, opts, 'Bad')).result).rejects.toThrow(
       new restate.TerminalError('unanswered: failed'),
     );
     fail = false;
-    expect(await object.run('inv2', (ctx) => ask(ctx, opts, 'Good')).result).toBe('Re: Good');
+    expect(await actor.run('inv2', (ctx) => ask(ctx, opts, 'Good')).result).toBe('Re: Good');
 
     script.reply = () => {
       throw new Error('must not ask model');
     };
-    await expect(object.run('r1', (ctx) => ask(ctx, opts, 'Bad', { requestId: 'inv1' })).result).rejects.toThrow(
+    await expect(actor.run('r1', (ctx) => ask(ctx, opts, 'Bad', { requestId: 'inv1' })).result).rejects.toThrow(
       new restate.TerminalError('unanswered: failed'),
     );
-    expect(await object.run('r2', (ctx) => ask(ctx, opts, 'Good', { requestId: 'inv2' })).result).toBe('Re: Good');
+    expect(await actor.run('r2', (ctx) => ask(ctx, opts, 'Good', { requestId: 'inv2' })).result).toBe('Re: Good');
   }, 30_000);
 });
 
@@ -359,22 +359,22 @@ describe('retries, crashes, and tool idempotency', () => {
   it('[T-41][U-10][A-56] crash during tool call: OpenCode resumes with synthetic notice, model gets a new call id, and explicit key deduplicates', async () => {
     const callIds: string[] = [];
     const opts = optionsOf([], (id) => callIds.push(id));
-    const { object, inTool, calls } = bankDyingIn(bank, [1]);
-    const first = object.run('inv1', (ctx) => ask(ctx, opts, 'Please move 5 from 1 to 2'));
+    const { actor, inTool, calls } = bankDyingIn(bank, [1]);
+    const first = actor.run('inv1', (ctx) => ask(ctx, opts, 'Please move 5 from 1 to 2'));
     await inTool(1);
     first.kill();
     await first.result.catch(() => {});
 
-    expect(await object.run('inv1', (ctx) => ask(ctx, opts, 'Please move 5 from 1 to 2')).result).toBe('Done: moved 5');
+    expect(await actor.run('inv1', (ctx) => ask(ctx, opts, 'Please move 5 from 1 to 2')).result).toBe('Done: moved 5');
     expect(callIds).toHaveLength(2);
     expect(callIds[1]).not.toBe(callIds[0]);
     expect(calls[1]![1].idempotencyKey).toBe(calls[0]![1].idempotencyKey);
-    const stored = await object.run('read', (ctx) => messages(ctx, opts)).result;
+    const stored = await actor.run('read', (ctx) => messages(ctx, opts)).result;
     expect(stored.some((m) => m.type === 'synthetic' && CONTINUE.test(m.text))).toBe(true);
   }, 30_000);
 
   it('[T-41] resumes past OpenCode default 10-attempt limit (no resume limit of our own)', async () => {
-    const object = objectOf(bank, async () => undefined);
+    const actor = actorOf(bank, async () => undefined);
     const opts = optionsOf();
     for (let attempt = 1; attempt <= 11; attempt++) {
       const inModel = Promise.withResolvers<void>();
@@ -384,14 +384,14 @@ describe('retries, crashes, and tool idempotency', () => {
           inModel.resolve();
           signal?.addEventListener('abort', () => reject(new Error('killed')), { once: true });
         });
-      const run = object.run('inv-many', (ctx) => ask(ctx, opts, 'Keep going'));
+      const run = actor.run('inv-many', (ctx) => ask(ctx, opts, 'Keep going'));
       await inModel.promise;
       run.kill();
       await run.result.catch(() => {});
     }
     script.response = 'streams';
     script.reply = () => ({ text: 'Finally done' });
-    expect(await object.run('inv-many', (ctx) => ask(ctx, opts, 'Keep going')).result).toBe('Finally done');
+    expect(await actor.run('inv-many', (ctx) => ask(ctx, opts, 'Keep going')).result).toBe('Finally done');
   }, 60_000);
 });
 
@@ -400,9 +400,9 @@ const failureOf = <A, E>(exit: Exit.Exit<A, E>) => (Exit.isFailure(exit) ? Cause
 
 describe('database errors, transactions, and cleanup', () => {
   it('[T-43][T-45] preserves deterministic database TerminalError and refuses nested transactions', async () => {
-    const object = objectOf(bank, async () => undefined);
+    const actor = actorOf(bank, async () => undefined);
     await expect(
-      object.run('bad-tx', async (ctx) => {
+      actor.run('bad-tx', async (ctx) => {
         const failingDb: restate.Database = {
           ...database(ctx.db, 'opencode'),
           query: failTerminal,
@@ -416,7 +416,7 @@ describe('database errors, transactions, and cleanup', () => {
       }).result,
     ).rejects.toThrow(new restate.TerminalError('constraint failed'));
 
-    await object.run('nested-tx', async (ctx) => {
+    await actor.run('nested-tx', async (ctx) => {
       const db = database(ctx.db, 'opencode');
       await db.execute('CREATE TABLE tx_test (v TEXT NOT NULL)');
       const runSql = <A, E>(eff: Effect.Effect<A, E, SqlClient.SqlClient>) =>
@@ -493,10 +493,10 @@ describe('database errors, transactions, and cleanup', () => {
   }, 30_000);
 
   it('[T-45][A-53] refuses an opencode database that holds unrelated tables without hanging', async () => {
-    const object = objectOf(bank, async () => undefined);
-    await object.run('pollute', (ctx) => database(ctx.db, 'opencode').execute('CREATE TABLE foreign_tbl (id INT)'))
+    const actor = actorOf(bank, async () => undefined);
+    await actor.run('pollute', (ctx) => database(ctx.db, 'opencode').execute('CREATE TABLE foreign_tbl (id INT)'))
       .result;
-    await expect(object.run('boot', (ctx) => ask(ctx, optionsOf(), 'Hello')).result).rejects.toThrow(
+    await expect(actor.run('boot', (ctx) => ask(ctx, optionsOf(), 'Hello')).result).rejects.toThrow(
       /not empty and has no session table/i,
     );
   }, 30_000);
@@ -521,8 +521,8 @@ describe('database errors, transactions, and cleanup', () => {
             { once: true },
           );
         });
-      const object = objectOf(bank, async () => undefined);
-      const run = object.run('inv1', (ctx) => ask(ctx, optionsOf(), 'Hello'));
+      const actor = actorOf(bank, async () => undefined);
+      const run = actor.run('inv1', (ctx) => ask(ctx, optionsOf(), 'Hello'));
       await inModel.promise;
       expect(script.signals[0]).toBeUndefined();
       run.kill();
@@ -538,11 +538,11 @@ describe('database errors, transactions, and cleanup', () => {
 
 describe('cancellation', () => {
   it('[C-12] an already-owed cancellation ends ask with CancelledError without asking the model', async () => {
-    const object = objectOf(bank, async () => undefined);
+    const actor = actorOf(bank, async () => undefined);
     script.reply = () => {
       throw new Error('model must not be asked');
     };
-    const run = object.run('inv1', (ctx) => ask(ctx, optionsOf(), 'Hello'), { cancelled: true });
+    const run = actor.run('inv1', (ctx) => ask(ctx, optionsOf(), 'Hello'), { cancelled: true });
     await expect(run.result).rejects.toBeInstanceOf(restate.CancelledError);
     expect(script.requests).toHaveLength(0);
   }, 30_000);
@@ -550,10 +550,10 @@ describe('cancellation', () => {
   it('[C-7][C-12][A-54] an attempt that starts cancelled ends the claimed turn as interrupted without a model request so the next message does not resume it', async () => {
     const callIds: string[] = [];
     const opts = optionsOf([], (id) => callIds.push(id));
-    const { object, inTool, calls } = bankDyingIn(bank, [1]);
+    const { actor, inTool, calls } = bankDyingIn(bank, [1]);
 
     // Attempt 1 of inv1 enters transfer (callee key inv1:transfer:1:2:5) and dies before returning.
-    const first = object.run('inv1', (ctx) => ask(ctx, opts, 'Please move 5 from 1 to 2'));
+    const first = actor.run('inv1', (ctx) => ask(ctx, opts, 'Please move 5 from 1 to 2'));
     await inTool(1);
     first.kill();
     await first.result.catch(() => {});
@@ -563,19 +563,19 @@ describe('cancellation', () => {
     // Attempt 2 starts cancelled (suspended or between attempts): ends the claimed turn as interrupted without asking the model.
     const requestsBeforeCancel = script.requests.length;
     await expect(
-      object.run('inv1', (ctx) => ask(ctx, opts, 'Please move 5 from 1 to 2'), { cancelled: true }).result,
+      actor.run('inv1', (ctx) => ask(ctx, opts, 'Please move 5 from 1 to 2'), { cancelled: true }).result,
     ).rejects.toBeInstanceOf(restate.CancelledError);
     expect(script.requests.length).toBe(requestsBeforeCancel);
 
     // Next invocation inv2's message is answered alone: the cancelled turn is not resumed, its tool is not run again, callee reached once.
-    const ans2 = await object.run('inv2', (ctx) => ask(ctx, opts, 'Hello')).result;
+    const ans2 = await actor.run('inv2', (ctx) => ask(ctx, opts, 'Hello')).result;
     expect(ans2).toBe('Ask me to "move 5 from 1 to 2", or to "audit" the books.');
     expect(script.requests.length).toBe(requestsBeforeCancel + 1);
     expect(callIds).toHaveLength(1);
     expect(calls).toHaveLength(1);
 
     // History shows the cancelled turn ended as interrupted (with its cut-off tool call marked error) before inv2.
-    const stored = await object.run('read', (ctx) => messages(ctx, optionsOf())).result;
+    const stored = await actor.run('read', (ctx) => messages(ctx, optionsOf())).result;
     const inv1Idx = stored.findIndex((m) => m.id === 'msg_inv1');
     const inv2Idx = stored.findIndex((m) => m.id === 'msg_inv2');
     expect(inv1Idx).toBeGreaterThanOrEqual(0);
@@ -587,17 +587,17 @@ describe('cancellation', () => {
 
     // Re-asking under the cancelled turn's requestId rejects terminally as unanswered: interrupted.
     await expect(
-      object.run('again', (ctx) => ask(ctx, opts, 'Please move 5 from 1 to 2', { requestId: 'inv1' })).result,
+      actor.run('again', (ctx) => ask(ctx, opts, 'Please move 5 from 1 to 2', { requestId: 'inv1' })).result,
     ).rejects.toMatchObject({ message: 'unanswered: interrupted' });
   }, 30_000);
 
   it('[T-48][U-10][A-56] a turn left by an invocation killed and never retried is resumed by the next invocation under its new call id and invocation id', async () => {
     const callIds: string[] = [];
     const opts = optionsOf([], (id) => callIds.push(id));
-    const { object, inTool, calls } = bankDyingIn(bank, [1]);
+    const { actor, inTool, calls } = bankDyingIn(bank, [1]);
 
     // Invocation inv1 enters transfer and is killed (never retried, never cancelled).
-    const first = object.run('inv1', (ctx) => ask(ctx, opts, 'Please move 5 from 1 to 2'));
+    const first = actor.run('inv1', (ctx) => ask(ctx, opts, 'Please move 5 from 1 to 2'));
     await inTool(1);
     first.kill();
     await first.result.catch(() => {});
@@ -606,7 +606,7 @@ describe('cancellation', () => {
 
     // Next invocation inv2 boots OpenCode: SessionRestart resumes inv1's left turn, re-running transfer under a
     // new call id AND inv2's ctx.request.id.
-    const ans2 = await object.run('inv2', (ctx) => ask(ctx, opts, 'Hello')).result;
+    const ans2 = await actor.run('inv2', (ctx) => ask(ctx, opts, 'Hello')).result;
     expect(ans2).toBe('Ask me to "move 5 from 1 to 2", or to "audit" the books.');
     expect(callIds).toHaveLength(2);
     expect(callIds[1]).not.toBe(callIds[0]);
@@ -618,7 +618,7 @@ describe('cancellation', () => {
       throw new Error('must read stored answer');
     };
     expect(
-      await object.run('read', (ctx) => ask(ctx, opts, 'Please move 5 from 1 to 2', { requestId: 'inv1' })).result,
+      await actor.run('read', (ctx) => ask(ctx, opts, 'Please move 5 from 1 to 2', { requestId: 'inv1' })).result,
     ).toBe('Done: moved 5');
   }, 30_000);
 
@@ -650,13 +650,13 @@ describe('cancellation', () => {
       },
     };
 
-    const object = objectOf(bank, async () => undefined);
-    const run = object.run('inv1', (ctx) => ask(ctx, optionsOf([watchFlush]), 'Tell me a story'));
+    const actor = actorOf(bank, async () => undefined);
+    const run = actor.run('inv1', (ctx) => ask(ctx, optionsOf([watchFlush]), 'Tell me a story'));
     await flushed.promise;
     run.cancel();
     await expect(run.result).rejects.toBeInstanceOf(restate.CancelledError);
 
-    const stored = await object.run('read', (ctx) => messages(ctx, optionsOf())).result;
+    const stored = await actor.run('read', (ctx) => messages(ctx, optionsOf())).result;
     const text = stored.flatMap((m) =>
       m.type === 'assistant' ? m.content.flatMap((c) => (c.type === 'text' ? [c.text] : [])) : [],
     );
@@ -677,7 +677,7 @@ describe('cancellation', () => {
         return () => reg.dispose();
       },
     };
-    const toolPlugin = (ctx: restate.SessionContext): Plugin.Plugin => ({
+    const toolPlugin = (ctx: restate.ActorContext): Plugin.Plugin => ({
       id: 'test.slow-call-tool',
       async setup(plugin) {
         const reg = await plugin.tool.transform((editor) => {
@@ -705,7 +705,7 @@ describe('cancellation', () => {
     });
 
     // Callee never answers: a call made after cancellation would never be cancelled and would stall.
-    const object = objectOf(bank, () => new Promise(() => {}));
+    const actor = actorOf(bank, () => new Promise(() => {}));
     const opts: OpenCodeOptions = {
       config: { default_agent: 'build' },
       fetch: scriptedFetch,
@@ -713,7 +713,7 @@ describe('cancellation', () => {
       agent: 'build',
       plugins: (ctx) => [scriptedPlugin, toolPlugin(ctx), hookPlugin],
     };
-    const run = object.run('inv1', (ctx) => ask(ctx, opts, 'Please move 5 from 1 to 2'));
+    const run = actor.run('inv1', (ctx) => ask(ctx, opts, 'Please move 5 from 1 to 2'));
     await inBefore.promise;
     const cancelledAt = performance.now();
     run.cancel();
@@ -725,11 +725,11 @@ describe('cancellation', () => {
   }, 30_000);
 
   it('[C-6][C-12] window 2: cancel while tool awaits its call with Session.interrupt delayed: ends cancelled without asking model again', async () => {
-    const { object, inTool } = bankDyingIn(bank, [1]);
+    const { actor, inTool } = bankDyingIn(bank, [1]);
     const opts = optionsOf();
-    const run = object.run('inv1', (ctx) => {
+    const run = actor.run('inv1', (ctx) => {
       // Forward signal.aborted/reason immediately, but delay abort listeners so ctx.rpc rejects before Session.interrupt runs.
-      const delayedCtx: restate.SessionContext = Object.assign(Object.create(Object.getPrototypeOf(ctx)), ctx, {
+      const delayedCtx: restate.ActorContext = Object.assign(Object.create(Object.getPrototypeOf(ctx)), ctx, {
         stoppable: <T>(fn: (signal: AbortSignal) => Promise<T>) =>
           ctx.stoppable((real) => {
             const proxy = new Proxy(real, {
@@ -766,7 +766,7 @@ describe('cancellation', () => {
   }, 30_000);
 
   it('[C-12] cancelling while an earlier killed turn is resuming removes the queued prompt from session_inbox, the next ask makes one model request for its own message, and re-asking with the cancelled requestId runs a fresh turn', async () => {
-    const object = objectOf(bank, async () => undefined);
+    const actor = actorOf(bank, async () => undefined);
     const opts = optionsOf();
 
     // 1. inv1 starts a model request and is killed mid-turn, leaving ses_main claimed.
@@ -776,7 +776,7 @@ describe('cancellation', () => {
         inFirst.resolve();
         signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
       });
-    const first = object.run('inv1', (ctx) => ask(ctx, opts, 'First'));
+    const first = actor.run('inv1', (ctx) => ask(ctx, opts, 'First'));
     await inFirst.promise;
     first.kill();
     await first.result.catch(() => {});
@@ -789,7 +789,7 @@ describe('cancellation', () => {
         signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
       });
     let ocDb: restate.Database | undefined;
-    const second = object.run('inv2', (ctx) => {
+    const second = actor.run('inv2', (ctx) => {
       ocDb = database(ctx.db, 'opencode');
       return ask(ctx, opts, 'Second');
     });
@@ -803,7 +803,7 @@ describe('cancellation', () => {
     await expect(second.result).rejects.toBeInstanceOf(restate.CancelledError);
 
     // 3. session_inbox no longer holds the cancelled prompt.
-    const inboxAfter = await object.run('check-inbox', (ctx) =>
+    const inboxAfter = await actor.run('check-inbox', (ctx) =>
       database(ctx.db, 'opencode').query<{ id: string }>('SELECT id FROM session_inbox'),
     ).result;
     expect(inboxAfter).toEqual([]);
@@ -811,7 +811,7 @@ describe('cancellation', () => {
     // 4. Next ask makes exactly one model request, for its own message (never running 'Second').
     script.reply = ({ prompt }) => ({ text: `Reply: ${textOf(prompt.at(-1)!)}` });
     const beforeThird = script.requests.length;
-    const third = await object.run('inv3', (ctx) => ask(ctx, opts, 'Third')).result;
+    const third = await actor.run('inv3', (ctx) => ask(ctx, opts, 'Third')).result;
     expect(third).toBe('Reply: Third');
     const duringThird = script.requests.slice(beforeThird);
     expect(duringThird).toHaveLength(1);
@@ -820,7 +820,7 @@ describe('cancellation', () => {
 
     // 5. Re-asking with the cancelled requestId: msg_inv2 was taken back before promotion, so it runs a fresh turn.
     const beforeReask = script.requests.length;
-    const reasked = await object.run('inv4', (ctx) => ask(ctx, opts, 'Second again', { requestId: 'inv2' })).result;
+    const reasked = await actor.run('inv4', (ctx) => ask(ctx, opts, 'Second again', { requestId: 'inv2' })).result;
     expect(reasked).toBe('Reply: Second again');
     expect(script.requests.length - beforeReask).toBe(1);
   }, 30_000);

@@ -5,13 +5,13 @@ Each one is a file you run with Node (24 or later), from here, after
 [Run an example](#run-an-example)). New to it all? Begin with
 [the tutorial](../template/README.md), one concept per file.
 
-| File                                 | What                                                                                              |
-| ------------------------------------ | ------------------------------------------------------------------------------------------------- |
-| [`notes.ts`](basic/notes.ts)         | SQL in a session object, with `ctx.db`                                                            |
-| [`orders.ts`](basic/orders.ts)       | Orders with spans, calls and a send: the program of the README's pictures of Restate's UI         |
-| [`pi.ts`](basic/pi.ts)               | pi-durable on a session object, with a tool that moves money in another object (`OPENAI_API_KEY`) |
-| [`langgraph.ts`](basic/langgraph.ts) | The same on LangGraph, its checkpoints in the key's database (`OPENAI_API_KEY`)                   |
-| [`opencode.ts`](basic/opencode.ts)   | The same on OpenCode, its state in the key's `opencode` database (`OPENAI_API_KEY`)               |
+| File                                 | What                                                                                      |
+| ------------------------------------ | ----------------------------------------------------------------------------------------- |
+| [`notes.ts`](basic/notes.ts)         | SQL in an actor, with `ctx.db`                                                            |
+| [`orders.ts`](basic/orders.ts)       | Orders with spans, calls and a send: the program of the README's pictures of Restate's UI |
+| [`pi.ts`](basic/pi.ts)               | pi-durable on an actor, with a tool that moves money in another actor (`OPENAI_API_KEY`)  |
+| [`langgraph.ts`](basic/langgraph.ts) | The same on LangGraph, its checkpoints in the key's database (`OPENAI_API_KEY`)           |
+| [`opencode.ts`](basic/opencode.ts)   | The same on OpenCode, its state in the key's `opencode` database (`OPENAI_API_KEY`)       |
 
 The framework examples use each framework's own API, with
 [`@restatedev/agents`](../agents/README.md) for its storage and for what a
@@ -23,9 +23,9 @@ assistant's messages with their text, and each tool the assistant called
 view, which gives the same rows (the tools' results are left out), and
 does not wait for a running turn; OpenCode's a handler, which gives the same
 rows from OpenCode's messages. The tool moves money through another
-session object, `books`, whose view `moves` lists the moves it recorded, one
+actor, `books`, whose view `moves` lists the moves it recorded, one
 per transfer however often the turn was retried. A model request or a tool,
-the tool's call to the other object included, keeps the attempt alive while
+the tool's call to the other actor included, keeps the attempt alive while
 it runs; pi's and LangGraph's tools await that call in `ctx.suspendable`, so
 the invocation may suspend on it instead (OpenCode's awaits it directly,
 holding the process, to avoid an extra model request per suspension). A
@@ -36,8 +36,8 @@ model request.
 
 ## Run an example
 
-Restate runs from its session objects image
-([getting started](../../docs/start/first-session.md#run-it)):
+Restate runs from the image that serves actors
+([getting started](../../docs/start/first-actor.md#run-it)):
 
 ```sh
 node basic/notes.ts                                                           # the example, on port 9080

@@ -1,4 +1,4 @@
-import * as restate from '@restatedev/sessions';
+import * as restate from '@restatedev/actors';
 import { type Cause, Context, Effect, Exit, Layer, Option } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 import { SqlClient, Statement } from 'effect/sql';

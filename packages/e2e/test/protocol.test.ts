@@ -1,11 +1,11 @@
-// Session objects on the explicit recovery protocol, against a real Restate
+// Actors on the explicit recovery protocol, against a real Restate
 // server, over as many attempts as an invocation takes: a commit with its
 // send, a call that outlives its attempt, restarts, a SIGTERM, signals, a
 // malformed id, a refused send, cancellation and spans.
 // What the runtime saw is read from the attempt record (`sys_journal_events`).
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import * as restate from '@restatedev/sessions';
-import { goAway } from '@restatedev/sessions/internal';
+import * as restate from '@restatedev/actors';
+import { goAway } from '@restatedev/actors/internal';
 import {
   admin,
   attach,
@@ -32,12 +32,12 @@ import {
 /** Invocation ids Restate would refuse: user code that passes one gets a TerminalError (D65). */
 const MALFORMED_IDS = ['inv_garbage', 'inv_1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', '', 'order-7'];
 
-const ledger = restate.sessionObject({
+const ledger = restate.actor({
   name: 'Ledger',
   schema: ['CREATE TABLE entries (id INTEGER PRIMARY KEY, body TEXT NOT NULL)'],
   handlers: {
     /** A row and, in the same commit, a send. */
-    add: async (ctx: restate.SessionContext, body: string) => {
+    add: async (ctx: restate.ActorContext, body: string) => {
       await ctx.db.transaction(async (tx) => {
         await tx.execute('INSERT INTO entries (body) VALUES (?)', [body]);
         tx.send({ service: 'Mailer', key: ctx.key, handler: 'notify', input: body });
@@ -45,7 +45,7 @@ const ledger = restate.sessionObject({
       return ctx.request.attempt;
     },
     /** A transaction that only sends, then a retryable failure on attempt 1: attempt 2 runs the transaction again. */
-    onlySendsRetried: async (ctx: restate.SessionContext) => {
+    onlySendsRetried: async (ctx: restate.ActorContext) => {
       await ctx.db.transaction(async (tx) => {
         tx.send({ service: 'Mailer', key: ctx.key, handler: 'notify', input: `bare ${ctx.request.attempt}` });
       });
@@ -53,14 +53,14 @@ const ledger = restate.sessionObject({
       return ctx.request.attempt;
     },
     /** A transaction that only sends: its commit writes nothing. */
-    onlySends: async (ctx: restate.SessionContext) => {
+    onlySends: async (ctx: restate.ActorContext) => {
       await ctx.db.transaction(async (tx) => {
         tx.send({ service: 'Mailer', key: ctx.key, handler: 'notify', input: 'bare' });
       });
       return 'sent';
     },
     /** A call with an idempotency key, so a later attempt reaches the same invocation. */
-    charge: async (ctx: restate.SessionContext) => {
+    charge: async (ctx: restate.ActorContext) => {
       const answer = await ctx.rpc<string>({
         service: 'Payments',
         key: ctx.key,
@@ -71,25 +71,25 @@ const ledger = restate.sessionObject({
       return `${answer} on attempt ${ctx.request.attempt}`;
     },
     /** Commits a row once, whichever attempt it is on; the first waits outside Restate, on the test. */
-    once: async (ctx: restate.SessionContext) => {
+    once: async (ctx: restate.ActorContext) => {
       const done = await ctx.db.get('SELECT 1 FROM entries WHERE body = ?', ['once']);
       if (done === undefined) await ctx.db.execute("INSERT INTO entries (body) VALUES ('once')");
       if (ctx.request.attempt === 1) await gate(`once/${ctx.key}`);
       return ctx.request.attempt;
     },
     /** Waits for the signal `approval`, then commits what it carried. */
-    approve: async (ctx: restate.SessionContext) => {
+    approve: async (ctx: restate.ActorContext) => {
       const approval = await ctx.invocation.signal<string>('approval').readAt(0);
       await ctx.db.execute('INSERT INTO entries (body) VALUES (?)', [`approval:${approval}`]);
       return `${approval} on attempt ${ctx.request.attempt}`;
     },
     /** Signals `approval` to another invocation, and waits until Restate applied it. */
-    notify: async (ctx: restate.SessionContext, target: string) => {
+    notify: async (ctx: restate.ActorContext, target: string) => {
       await ctx.invocationOf(target).signal('approval').resolve('shipped');
       return 'notified';
     },
     /** Signals `approval` to another invocation, carrying a failure. */
-    reject: async (ctx: restate.SessionContext, target: string) => {
+    reject: async (ctx: restate.ActorContext, target: string) => {
       await ctx
         .invocationOf(target)
         .signal('approval')
@@ -97,7 +97,7 @@ const ledger = restate.sessionObject({
       return 'rejected';
     },
     /** Cancels and signals each malformed id, catching what each throws; then cancels `other`. */
-    malformedIds: async (ctx: restate.SessionContext, other: string) => {
+    malformedIds: async (ctx: restate.ActorContext, other: string) => {
       const caught: string[] = [];
       const note = (error: unknown) => {
         if (!(error instanceof restate.TerminalError)) throw error;
@@ -127,7 +127,7 @@ const ledger = restate.sessionObject({
       return caught;
     },
     /** A transaction whose send Restate would refuse (an empty idempotency key), with a row or not; then a row. */
-    refusedSend: async (ctx: restate.SessionContext, withRow: boolean) => {
+    refusedSend: async (ctx: restate.ActorContext, withRow: boolean) => {
       const caught: string[] = [];
       try {
         await ctx.db.transaction(async (tx) => {
@@ -142,10 +142,10 @@ const ledger = restate.sessionObject({
       return caught;
     },
     /** A call the test holds: a cancellation lands while it is under way. */
-    held: async (ctx: restate.SessionContext) =>
+    held: async (ctx: restate.ActorContext) =>
       ctx.rpc({ service: 'Payments', key: ctx.key, handler: 'slow', input: 'x' }),
     /** A span with a call inside, a span with a transaction inside, and a transaction in no span. */
-    spans: async (ctx: restate.SessionContext) => {
+    spans: async (ctx: restate.ActorContext) => {
       const answer = await ctx.span('asking', () =>
         ctx.rpc<string>({ service: 'Oracle', key: 'k1', handler: 'answer', input: 'q' }),
       );
@@ -168,7 +168,7 @@ const ledger = restate.sessionObject({
   },
 });
 
-/** Journaled callees, served by the SDK beside the session object. */
+/** Journaled callees, served by the SDK beside the actor. */
 const mailer = restate.object({
   name: 'Mailer',
   handlers: { notify: async (_ctx: restate.ObjectContext, what: string) => what },
@@ -200,7 +200,7 @@ const entries = async (key: string) => (await call(`Ledger/${key}/entries`)).bod
 /** The recorded actions of an attempt record, by kind. */
 const recorded = (record: Event[], kind: string) => record.filter((e) => e.ty === 'ActionRecorded' && e.kind === kind);
 
-describe.skipIf(skip)('session objects on the explicit recovery protocol, against a Restate server', () => {
+describe.skipIf(skip)('actors on the explicit recovery protocol, against a Restate server', () => {
   let close: () => Promise<void>;
   beforeAll(async () => {
     ({ close } = await serve([ledger, mailer, payments, oracle]));
@@ -298,7 +298,7 @@ describe.skipIf(skip)('session objects on the explicit recovery protocol, agains
     expect(await entries('g')).toEqual(['approval:yes']);
     expect((await causes(id))[1]).toEqual({ kind: 'wake_up', woken_by: { kind: 'signal', signal_name: 'approval' } });
 
-    // The same signal, sent by a session object to another invocation.
+    // The same signal, sent by an actor to another invocation.
     const waiting = await send('Ledger/g2/approve');
     expect((await call('Ledger/n/notify', waiting)).body).toBe('notified');
     expect((await attach(waiting)).body).toMatch(/^shipped on attempt \d$/);

@@ -1,6 +1,6 @@
-# The packages as published: @restatedev/sessions' addon built for each platform it
-# ships (packages/sessions/src/platform.ts), each into its package
-# (@restatedev/sessions-<platform>), then every package packed and installed with
+# The packages as published: @restatedev/actors' addon built for each platform it
+# ships (packages/actors/src/platform.ts), each into its package
+# (@restatedev/actors-<platform>), then every package packed and installed with
 # npm on each platform, and the tutorial (packages/template) installed from them as
 # a reader copies it (packages/e2e/packaging.ts).
 #
@@ -13,7 +13,7 @@ on:
   push:
     branches: [main]
     paths: &paths
-      - packages/sessions/**
+      - packages/actors/**
       - packages/agents/**
       # The tutorial, installed from the tarballs as a reader copies it.
       - packages/template/**
@@ -53,13 +53,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: packages/sessions/native
-      - run: cargo build --locked --profile dist --manifest-path packages/sessions/native/Cargo.toml
-      - run: cp packages/sessions/native/target/dist/librestate_sessions.$([ "$RUNNER_OS" = macOS ] && echo dylib || echo so) sessions.node
+          workspaces: packages/actors/native
+      - run: cargo build --locked --profile dist --manifest-path packages/actors/native/Cargo.toml
+      - run: cp packages/actors/native/target/dist/librestate_actors.$([ "$RUNNER_OS" = macOS ] && echo dylib || echo so) actors.node
       - uses: actions/upload-artifact@v4
         with:
           name: addon-${{ matrix.platform }}
-          path: sessions.node
+          path: actors.node
           if-no-files-found: error
 
   # Every package packed, each platform's addon in its own.
@@ -80,9 +80,9 @@ jobs:
           path: addons
       - name: Each addon into its package
         run: |
-          for addon in addons/addon-*; do mv "$addon/sessions.node" "packages/sessions/npm/${addon#addons/addon-}/"; done
-          for package in packages/sessions/npm/*/; do test -f "$package/sessions.node" || { echo "no addon in $package"; exit 1; }; done
-      - run: pnpm --filter ./packages/sessions --filter ./packages/agents --filter './packages/sessions/npm/*' pack --pack-destination "$PWD/packages-out"
+          for addon in addons/addon-*; do mv "$addon/actors.node" "packages/actors/npm/${addon#addons/addon-}/"; done
+          for package in packages/actors/npm/*/; do test -f "$package/actors.node" || { echo "no addon in $package"; exit 1; }; done
+      - run: pnpm --filter ./packages/actors --filter ./packages/agents --filter './packages/actors/npm/*' pack --pack-destination "$PWD/packages-out"
       - run: ls -l packages-out
       - uses: actions/upload-artifact@v4
         with:

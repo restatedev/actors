@@ -19,12 +19,12 @@
  *   curl localhost:8080/wallet/alice/spend --json '{"amount": 1000, "note": "a boat"}'   # fails: not enough money
  *   curl localhost:8080/wallet/alice/history                                            # lunch, but no boat
  */
-import * as restate from '@restatedev/sessions';
+import * as restate from '@restatedev/actors';
 
 const balanceOf = async (db: restate.DatabaseReader) =>
   (await db.get<{ balance: number }>('SELECT coalesce(sum(amount), 0) AS balance FROM entries'))?.balance ?? 0;
 
-const wallet = restate.sessionObject({
+const wallet = restate.actor({
   name: 'wallet',
   schema: ['CREATE TABLE entries (amount INTEGER NOT NULL)', 'ALTER TABLE entries ADD COLUMN note TEXT'],
   handlers: {

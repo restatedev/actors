@@ -1,9 +1,9 @@
 /**
- * pi on a session object: a teller whose `transfer` tool moves money through
+ * pi on an actor: a teller whose `transfer` tool moves money through
  * `books`. docs/integrations/pi.md.
  *
  *   OPENAI_API_KEY=… node docs/pi-teller.ts        # pi's OpenAI provider reads its key from this process's environment
- *   # Restate, in another terminal, from its image: docs/start/first-session.md, "Run it"
+ *   # Restate, in another terminal, from its image: docs/start/first-actor.md, "Run it"
  *   npx @restatedev/restate -y deployments register http://host.docker.internal:9080
  *   curl localhost:8080/pi_teller/alice/chat --json '"Please move 5 from account 1 to account 2"'
  *   curl localhost:8080/pi_teller/alice/confirm --json '"Please move 3 from account 2 to account 1"'
@@ -13,7 +13,7 @@
  *   curl localhost:8080/books/main/moves                      # each transfer, recorded once
  *   curl localhost:8080/pi_teller/alice/reconfigure --json '"gpt-6.1-sol"'
  */
-import * as restate from '@restatedev/sessions';
+import * as restate from '@restatedev/actors';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { contentText } from '@earendil-works/pi-ai';
 import { createModels } from '@earendil-works/pi-ai/models';
@@ -24,7 +24,7 @@ import { ask, messages, openStorage } from '@restatedev/agents/pi';
 import { books } from './tools-books.ts';
 
 // #region tool
-const transfer = (ctx: restate.SessionContext) =>
+const transfer = (ctx: restate.ActorContext) =>
   defineTool({
     name: 'transfer',
     description: 'Move an amount of money from one account to another.',
@@ -32,7 +32,7 @@ const transfer = (ctx: restate.SessionContext) =>
     // A call a crash cut off runs again under the same call id.
     replay: 'safe',
     execute: async (move, { callId }) => {
-      // The session's key and the call id: the same in every invocation that runs or resumes this call.
+      // The actor's key and the call id: the same in every invocation that runs or resumes this call.
       const idempotencyKey = `${ctx.key}:${callId}`;
       const moved = await ctx.suspendable(() => ctx.rpc(books, 'main', { idempotencyKey }).transfer(move));
       return { output: [{ type: 'text', text: moved }] };
@@ -45,10 +45,10 @@ const models = createModels();
 models.setProvider(openaiProvider());
 
 const agent = { model: { provider: 'openai', modelId: 'gpt-6-sol' } };
-const pi = (ctx: restate.SessionContext) => ({ models, agent, tools: [transfer(ctx)] });
+const pi = (ctx: restate.ActorContext) => ({ models, agent, tools: [transfer(ctx)] });
 // #endregion
 
-const teller = restate.sessionObject({
+const teller = restate.actor({
   name: 'pi_teller',
   handlers: {
     // #region chat

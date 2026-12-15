@@ -19,12 +19,12 @@
  *   curl localhost:8080/wallet/alice/transfer --json '{"to": "bob", "amount": 5000}'    # fails, and bob gets nothing
  *   curl localhost:8080/wallet/alice/transfer --json '{"to": "alice", "amount": 5}'     # fails: a transfer needs another wallet
  */
-import * as restate from '@restatedev/sessions';
+import * as restate from '@restatedev/actors';
 
 const balanceOf = async (db: restate.DatabaseReader) =>
   (await db.get<{ balance: number }>('SELECT coalesce(sum(amount), 0) AS balance FROM entries'))?.balance ?? 0;
 
-const wallet = restate.sessionObject({
+const wallet = restate.actor({
   name: 'wallet',
   schema: [
     'CREATE TABLE entries (amount INTEGER NOT NULL)',

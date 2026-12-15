@@ -6,7 +6,7 @@
 // here: the signal while the body awaits a call, while it works outside
 // Restate, and carried into the attempt from its start.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import * as restate from '@restatedev/sessions';
+import * as restate from '@restatedev/actors';
 import {
   admin,
   attach,
@@ -34,7 +34,7 @@ async function said(step: () => Promise<unknown>): Promise<string> {
 }
 
 /** One transaction that reads, inserts `body` and sends `body` to `TxMail/notify`. */
-const insertAndSend = (db: restate.SessionContext['db'], body: string) =>
+const insertAndSend = (db: restate.ActorContext['db'], body: string) =>
   db.transaction(async (tx) => {
     await tx.get('SELECT count(*) AS n FROM rows');
     await tx.execute('INSERT INTO rows (body) VALUES (?)', [body]);
@@ -42,19 +42,19 @@ const insertAndSend = (db: restate.SessionContext['db'], body: string) =>
   });
 
 /** The call each handler makes last. */
-const echo = (ctx: restate.SessionContext) => ctx.rpc({ service: 'TxCallee', key: 'a', handler: 'echo', input: 'A' });
+const echo = (ctx: restate.ActorContext) => ctx.rpc({ service: 'TxCallee', key: 'a', handler: 'echo', input: 'A' });
 
 /** The first attempt waits for a signal that never comes, so it suspends: a cancel then wakes the next, cancelled from its start. */
-const suspendFirst = async (ctx: restate.SessionContext) => {
+const suspendFirst = async (ctx: restate.ActorContext) => {
   if (ctx.request.attempt === 1) await ctx.invocation.signal('never').readAt(0);
 };
 
-const store = restate.sessionObject({
+const store = restate.actor({
   name: 'TxStore',
   schema: ['CREATE TABLE rows (id INTEGER PRIMARY KEY, body TEXT)'],
   handlers: {
     /** A transaction whose body awaits a call; it catches that call's failure if `catches`. */
-    bodyCalls: async (ctx: restate.SessionContext, catches: boolean) => {
+    bodyCalls: async (ctx: restate.ActorContext, catches: boolean) => {
       let inBody = 'not reached';
       const work = () => ctx.rpc({ service: 'TxSlow', key: ctx.key, handler: 'work', input: 'W' });
       const tx = await said(() =>
@@ -71,7 +71,7 @@ const store = restate.sessionObject({
       return [inBody, tx, statement].join(',');
     },
     /** After a suspended first attempt: two transactions, one after the other, then a statement. */
-    two: async (ctx: restate.SessionContext) => {
+    two: async (ctx: restate.ActorContext) => {
       await suspendFirst(ctx);
       const first = await said(() => insertAndSend(ctx.db, `${ctx.key}-first`));
       const second = await said(() => insertAndSend(ctx.db, `${ctx.key}-second`));
@@ -79,7 +79,7 @@ const store = restate.sessionObject({
       return [first, second, statement].join(',');
     },
     /** A transaction whose body writes, works outside Restate (if asked), and throws. */
-    throws: async (ctx: restate.SessionContext, work: boolean) => {
+    throws: async (ctx: restate.ActorContext, work: boolean) => {
       if (!work) await suspendFirst(ctx);
       const tx = await said(() =>
         ctx.db.transaction(async (t) => {

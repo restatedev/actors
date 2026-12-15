@@ -1,13 +1,13 @@
 /**
- * docs/applications/operations.md: a program that serves a session object and a
+ * docs/applications/operations.md: a program that serves an actor and a
  * service, with `restate.serve`.
  *
  *   node docs/operations.ts
- *   RESTATE_SERVE_ONLY=counter node docs/operations.ts   # the session object alone
+ *   RESTATE_SERVE_ONLY=counter node docs/operations.ts   # the actor alone
  */
-import * as restate from '@restatedev/sessions';
+import * as restate from '@restatedev/actors';
 
-const counter = restate.sessionObject({
+const counter = restate.actor({
   name: 'counter',
   schema: ['CREATE TABLE adds (id TEXT PRIMARY KEY, n INTEGER NOT NULL)'],
   handlers: {

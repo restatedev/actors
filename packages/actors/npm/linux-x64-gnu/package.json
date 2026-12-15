@@ -1,0 +1,24 @@
+{
+  "name": "@restatedev/actors-linux-x64-gnu",
+  "version": "0.14.1",
+  "description": "@restatedev/actors addon for Linux on x64, glibc 2.35 or later: installed with @restatedev/actors, on that platform alone",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/restatedev/sdk-sessions.git",
+    "directory": "packages/actors/npm/linux-x64-gnu"
+  },
+  "files": [
+    "actors.node"
+  ],
+  "os": [
+    "linux"
+  ],
+  "cpu": [
+    "x64"
+  ],
+  "libc": [
+    "glibc"
+  ],
+  "main": "actors.node"
+}

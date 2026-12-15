@@ -35,9 +35,9 @@ CI runs these on pushes to `main` and on pull requests, after the unit tests and
 
 ```sh
 pnpm --filter e2e concurrency         # ~10 s: concurrent awaits without journal replay
-pnpm --filter e2e versions            # ~15 s: an object across deployments, a rollback
-pnpm --filter e2e crash               # ~4 min: the sessions through crashes
-pnpm --filter e2e explicit-recovery   # session objects on the explicit recovery protocol
+pnpm --filter e2e versions            # ~15 s: an actor across deployments, a rollback
+pnpm --filter e2e crash               # ~4 min: the actors through crashes
+pnpm --filter e2e explicit-recovery   # actors on the explicit recovery protocol
 pnpm --filter e2e leak                # an attempt's VM freed once the attempt ends (no server)
 pnpm --filter e2e turns               # ~2 min: pi's and LangGraph's turns as docs/semantics.md says
 ```
@@ -66,15 +66,15 @@ others in its `benches/README.md`).
 Inside the workspace, Node runs each package's TypeScript sources directly. The published packages are compiled to ESM
 JavaScript with type declarations in `dist/` (`pnpm --filter <package> build:ts`).
 
-The addon ships as one npm package per platform (`@restatedev/sessions-<platform>`, in `packages/sessions/npm`), and
-`@restatedev/sessions` lists them as optional dependencies, so a package manager installs only the one for its machine.
+The addon ships as one npm package per platform (`@restatedev/actors-<platform>`, in `packages/actors/npm`), and
+`@restatedev/actors` lists them as optional dependencies, so a package manager installs only the one for its machine.
 CI builds them for Linux (x64 and arm64, glibc 2.35 or later) and macOS on Apple silicon, and installs the packed
 packages on each ([`packages.yml`](.github/workflows/packages.yml)). `@restatedev/agents` lists each framework's packages as
 optional peer dependencies, at the versions it was tested with.
 
 ```sh
-pnpm --filter @restatedev/sessions build:dist   # the addon as published: smaller and fully optimized (takes minutes)
-pnpm --filter e2e packaging                     # pack, lint and install both packages into a fresh project, and the tutorial
+pnpm --filter @restatedev/actors build:dist   # the addon as published: smaller and fully optimized (takes minutes)
+pnpm --filter e2e packaging                   # pack, lint and install both packages into a fresh project, and the tutorial
 ```
 
 ## Releasing

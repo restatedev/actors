@@ -1,6 +1,6 @@
 // The package's entries stay apart: it exports exactly its integrations, and
 // walking each one's imports (type-only ones and re-exports included) stays
-// inside this package's src/, @restatedev/sessions (and its internal entry),
+// inside this package's src/, @restatedev/actors (and its internal entry),
 // Node's own modules, and that framework's packages: no entry loads another
 // framework.
 import { readFileSync } from 'node:fs';
@@ -23,7 +23,7 @@ const FRAMEWORKS: Record<string, RegExp> = {
 };
 
 /** What any entry may import beside its framework's packages. */
-const SHARED = /^(node:|@restatedev\/sessions(\/internal)?$)/;
+const SHARED = /^(node:|@restatedev\/actors(\/internal)?$)/;
 
 /** The module specifiers of `source`: imports, re-exports and dynamic imports, type-only ones too; not in comments. */
 function specifiers(source: string): string[] {
@@ -59,13 +59,16 @@ describe("the package's entries", () => {
     expect(Object.keys(MANIFEST.publishConfig.exports).toSorted()).toEqual(names.toSorted());
   });
 
-  it.each(Object.entries(FRAMEWORKS))('%s reaches only src/, sessions and its own framework', (name, framework) => {
-    const { files, packages } = closure(resolve(PACKAGE, MANIFEST.exports[`./${name}`]!));
-    expect(files.filter((f) => !resolve(PACKAGE, f).startsWith(`${SRC}/`))).toEqual([]);
-    expect(packages.filter((p) => !SHARED.test(p) && !framework.test(p))).toEqual([]);
-    // It does load its framework: the walk resolves what it follows.
-    expect(packages.some((p) => framework.test(p))).toBe(true);
-  });
+  it.each(Object.entries(FRAMEWORKS))(
+    '%s reaches only src/, @restatedev/actors and its own framework',
+    (name, framework) => {
+      const { files, packages } = closure(resolve(PACKAGE, MANIFEST.exports[`./${name}`]!));
+      expect(files.filter((f) => !resolve(PACKAGE, f).startsWith(`${SRC}/`))).toEqual([]);
+      expect(packages.filter((p) => !SHARED.test(p) && !framework.test(p))).toEqual([]);
+      // It does load its framework: the walk resolves what it follows.
+      expect(packages.some((p) => framework.test(p))).toBe(true);
+    },
+  );
 
   it('a walk follows re-exports and type-only imports, and leaves out comments', () => {
     expect(

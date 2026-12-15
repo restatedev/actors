@@ -1,4 +1,4 @@
-import type { Database, DatabaseWriter } from '@restatedev/sessions';
+import type { Database, DatabaseWriter } from '@restatedev/actors';
 import {
   SqliteStorage,
   type SqliteDatabase,
@@ -39,7 +39,7 @@ class Executor<D extends DatabaseWriter = DatabaseWriter> implements SqliteExecu
   }
 }
 
-/** pi-durable's `SqliteDatabase` facade over a session object's SQL database (`ctx.db`). */
+/** pi-durable's `SqliteDatabase` facade over an actor's SQL database (`ctx.db`). */
 export class SqlDatabase extends Executor<Database> implements SqliteDatabase {
   transaction<T>(callback: (tx: SqliteExecutor) => Promise<T>): Promise<T> {
     return this.db.transaction((tx) => callback(new Executor(tx)));

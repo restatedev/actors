@@ -1,6 +1,6 @@
 # The storage engine
 
-A key's database is SQLite pages, stored in the object's Restate state, and for a large database in an object store.
+A key's database is SQLite pages, stored in the actor's Restate state, and for a large database in an object store.
 The storage engine in `restate-sdk-shared-core` lays the pages out over a key/value store of five operations (`get`,
 `put`, `delete`, `sync`, `keys`); on Restate that store is the attempt's VM
 ([the explicit recovery protocol](explicit-recovery.md#from-sql-to-restate)). This page shows the layout, what a
@@ -59,7 +59,7 @@ flowchart TB
 
 - The head keeps two checkpoints, the current and the previous, and the tail since the previous. A view reads a
   snapshot within that window without a lock; once the handlers made two more checkpoints, its snapshot is gone
-  ([views](../sessions/views.md)).
+  ([views](../actors/views.md)).
 - After a checkpoint, packs neither manifest names are deleted. The store is listed only when a checkpoint is in it,
   or a checkpoint just stopped naming one of its packs.
 

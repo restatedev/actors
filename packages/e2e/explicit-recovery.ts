@@ -1,4 +1,4 @@
-// A session object served on the explicit recovery protocol, against a real
+// An actor served on the explicit recovery protocol, against a real
 // Restate server: that the attempt runs there at all, that a commit's atomic
 // group is applied (a commit waits for its result), that nothing runs as a
 // journaled `run`; that work in `ctx.working` longer than the inactivity timeout finishes
@@ -11,7 +11,7 @@ import { mkdtempSync, openSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import * as restate from '@restatedev/sessions';
+import * as restate from '@restatedev/actors';
 import { spawnServer } from './restate-server.ts';
 
 const ADMIN = 'http://127.0.0.1:9070';
@@ -20,9 +20,9 @@ const PORT = 9132;
 /** Short, so that a heartbeat has something to beat inside a test's patience. */
 const INACTIVITY = 3000;
 /** Well inside it, as the default 20s is inside Restate's default minute. */
-process.env.RESTATE_SESSIONS_HEARTBEAT = '750';
+process.env.RESTATE_ACTORS_HEARTBEAT = '750';
 
-/** A plain journaled object, called by the session object: the SDK serves it. */
+/** A plain journaled object, called by the actor: the SDK serves it. */
 const callee = restate.object({
   name: 'Callee',
   handlers: {
@@ -35,12 +35,12 @@ const callee = restate.object({
   },
 });
 
-const probe = restate.sessionObject({
+const probe = restate.actor({
   name: 'Recovery',
   schema: ['CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT)'],
   handlers: {
     /** Writes, commits, and counts: the commit's atomic group must be applied for this to answer. */
-    add: async (ctx: restate.SessionContext, body: string) => {
+    add: async (ctx: restate.ActorContext, body: string) => {
       await ctx.db.execute('INSERT INTO notes (body) VALUES (?)', [body]);
       const row = await ctx.db.get<{ n: number }>('SELECT count(*) AS n FROM notes');
       return row!.n;
@@ -52,7 +52,7 @@ const probe = restate.sessionObject({
      * (Two `ctx.db` reads would not do: the database runs its calls one at a
      * time, so they never wait on Restate together.)
      */
-    both: async (ctx: restate.SessionContext) => {
+    both: async (ctx: restate.ActorContext) => {
       const [a, b] = await Promise.all([
         ctx.rpc({ service: 'Callee', key: 'x', handler: 'echo', input: 'a' }),
         ctx.rpc({ service: 'Callee', key: 'y', handler: 'echo', input: 'b' }),
@@ -65,7 +65,7 @@ const probe = restate.sessionObject({
      * number of rows is the number of attempts: one row means it was kept
      * alive.
      */
-    slow: async (ctx: restate.SessionContext, ms: number) => {
+    slow: async (ctx: restate.ActorContext, ms: number) => {
       await ctx.working(() => sleep(ms));
       await ctx.db.execute('INSERT INTO notes (body) VALUES (?)', ['slow']);
       const row = await ctx.db.get<{ n: number }>('SELECT count(*) AS n FROM notes');
@@ -75,7 +75,7 @@ const probe = restate.sessionObject({
      * The same work beside a call that answers after it: kept alive, though
      * the attempt waits on Restate meanwhile.
      */
-    beside: async (ctx: restate.SessionContext, ms: number) => {
+    beside: async (ctx: restate.ActorContext, ms: number) => {
       const late = ctx.rpc<number>({ service: 'Callee', key: 'late', handler: 'late', input: ms * 1.2 });
       await ctx.working(() => sleep(ms));
       await late;
@@ -88,7 +88,7 @@ const probe = restate.sessionObject({
      * outside `working`, waiting for nothing, so it is shut down and the next
      * attempt starts at once. Answers the attempts it took.
      */
-    unkept: async (ctx: restate.SessionContext, ms: number) => {
+    unkept: async (ctx: restate.ActorContext, ms: number) => {
       await ctx.db.execute('INSERT INTO notes (body) VALUES (?)', ['unkept']);
       const n = (await ctx.db.get<{ n: number }>('SELECT count(*) AS n FROM notes'))!.n;
       if (n === 1) await sleep(ms);
@@ -99,7 +99,7 @@ const probe = restate.sessionObject({
      * `ms`, outside `working`, so it is shut down and suspends: the next
      * attempt starts once the call answers. Answers the attempts it took.
      */
-    suspends: async (ctx: restate.SessionContext, ms: number) => {
+    suspends: async (ctx: restate.ActorContext, ms: number) => {
       await ctx.db.execute('INSERT INTO notes (body) VALUES (?)', ['suspends']);
       const n = (await ctx.db.get<{ n: number }>('SELECT count(*) AS n FROM notes'))!.n;
       if (n === 1) await ctx.rpc({ service: 'Callee', key: 'suspends', handler: 'late', input: ms });
@@ -150,7 +150,7 @@ for (const deadline = Date.now() + 60_000; ; await sleep(200)) {
   if (Date.now() > deadline) throw new Error('restate-server did not start');
 }
 
-// This is the point: `sessions.serve` routes the session object's invocations
+// This is the point: `restate.serve` routes the actor's invocations
 // to the explicit recovery VM, and the SDK keeps everything else.
 process.env.PORT = String(PORT);
 await restate.serve(probe, callee);
