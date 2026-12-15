@@ -30,13 +30,14 @@ class TestVm {
 
   /** Restate closed the input, the process shut the attempt down, or its end was written. */
   closed = false;
+  cancelled = false;
 
   cancelHandle = () => 1;
   takeOutput = () => Buffer.alloc(0);
   shouldCloseOutput = () => false;
   takeAborted = (): number[] => [];
   takeNotification = () => this.queued.shift() ?? null;
-  isCancelled = () => false;
+  isCancelled = () => this.cancelled;
   state = () => (this.closed ? 'closed' : 'running');
   notifyInputClosed = () => void (this.closed = true);
   shutdown = () => void (this.closed = true);
@@ -45,6 +46,17 @@ class TestVm {
   endStateWaits = () => {};
   clearScheduler = () => {};
   heartbeat = () => void this.beats++;
+  cancelInvocation = (id: string) => void this.made.push(`cancel ${id}`);
+  input = () => ({
+    invocationId: 'inv_driver_1',
+    key: 'alice',
+    headers: [{ key: 'x-req', value: '1' }],
+    input: Buffer.from('body'),
+    idempotencyKey: 'idem-1',
+    scope: 'scope-1',
+    limitKey: 'limit-1',
+    attempt: 2,
+  });
   getState = (_scope: string, key: string) => this.#make(`get ${key}`);
   getStateKeys = () => this.#make('keys');
   clearState = (_scope: string, key: string) => void this.made.push(`clear ${key}`);
@@ -91,18 +103,52 @@ const outcome = (promise: Promise<unknown>) =>
     (error: unknown) => ({ error: (error as Error).name }),
   );
 
+describe('ctx.invocation on the driver', () => {
+  it('[S-3] carries every field of the specification with no extraArgs or attemptCompletedSignal', () => {
+    const vm = new TestVm();
+    const driver = new AttemptDriver(vm as unknown as Vm, () => {}, { service: 'Orders', handler: 'place' });
+    const inv = driver.invocation(new Map([['traceparent', '00-abc']]));
+    expect(inv.id).toBe('inv_driver_1');
+    expect(inv.target).toMatchObject({ service: 'Orders', handler: 'place', key: 'alice' });
+    expect(String(inv.target)).toBe('Orders/alice/place');
+    expect(inv.attempt).toBe(2);
+    expect(inv.headers).toEqual(new Map([['x-req', '1']]));
+    expect(inv.attemptHeaders).toEqual(new Map([['traceparent', '00-abc']]));
+    expect(inv.body).toEqual(Buffer.from('body'));
+    expect(inv.idempotencyKey).toBe('idem-1');
+    expect(inv.scope).toBe('scope-1');
+    expect(inv.limitKey).toBe('limit-1');
+    expect(inv.abortSignal).toBe(driver.completed);
+    expect(inv.cancelSignal).toBe(driver.stop.signal);
+    expect('extraArgs' in inv).toBe(false);
+    expect('attemptCompletedSignal' in inv).toBe(false);
+  });
+
+  it('[S-15][S-21] a retry of a cancelled invocation starts with cancelSignal aborted with CancelledError and abortSignal not aborted', async () => {
+    const vm = new TestVm();
+    vm.cancelled = true;
+    const driver = attemptOn(vm);
+    const inv = driver.invocation();
+    expect(inv.cancelSignal.aborted).toBe(true);
+    expect(inv.cancelSignal.reason).toBeInstanceOf(restate.CancelledError);
+    expect(inv.abortSignal.aborted).toBe(false);
+    expect(driver.stop.cancelled).toBe(true);
+  });
+});
+
 describe('which waits a cancellation takes', () => {
-  it('[S-18][S-20] a cancellation rejects a signal read that waits, and leaves an invocation-state read, a key listing and a signal send waiting', async () => {
+  it('[S-18][S-20] a cancellation rejects a pending ctx.rpc and signal read, and leaves an invocation-state read, a key listing and a signal send waiting', async () => {
     const vm = new TestVm();
     const driver = attemptOn(vm);
+    const rpc = outcome(driver.call({ service: 'B', handler: 'slow', input: new Uint8Array() }).result);
     const signal = outcome(driver.signalRead('go', 0));
     const read = outcome(driver.stateGet('k'));
     const keys = outcome(driver.stateKeys());
     const sent = outcome(driver.signalSend('inv_1', 'go', Buffer.from('1')));
     vm.cancel();
     await tick(driver);
+    expect(await rpc).toEqual({ error: 'CancelledError' });
     expect(await signal).toEqual({ error: 'CancelledError' });
-    // The rejected signal read was the delivery.
     expect(driver.stop.cancelled).toBe(true);
     vm.answer('get k', { kind: 'success', bytes: Buffer.from('v') });
     vm.answer('keys', { kind: 'stateKeys', keys: ['k'] });
@@ -113,17 +159,16 @@ describe('which waits a cancellation takes', () => {
     expect(await sent).toEqual({ value: undefined });
   });
 
-  it('[S-19][S-20] an owed cancellation refuses a signal read before it is made, and not an invocation-state read or a signal send, which leave it owed', async () => {
+  it('[S-19][S-20] with none pending, a cancellation refuses the next ctx.rpc or signal read before issuing anything, and the one after works; state reads and signal sends are untouched', async () => {
+    // Next signal read case
     const vm = new TestVm();
     const driver = attemptOn(vm);
     vm.cancel();
     await tick(driver);
-    // Nothing waited, and no stoppable scope is open: owed.
-    expect(driver.stop.cancelled).toBe(false);
+    expect(driver.stop.cancelled).toBe(true);
     const read = outcome(driver.stateGet('k'));
     const sent = outcome(driver.signalSend('inv_1', 'go', Buffer.from('1')));
     expect(vm.made).toEqual(['get k', 'send inv_1 go 1']);
-    expect(driver.stop.cancelled).toBe(false);
     vm.answer('get k', { kind: 'success', bytes: Buffer.from('v') });
     vm.answer('send inv_1 go 1', { kind: 'void' });
     await tick(driver);
@@ -131,7 +176,20 @@ describe('which waits a cancellation takes', () => {
     expect(await sent).toEqual({ value: undefined });
     await expect(driver.signalRead('go', 0)).rejects.toBeInstanceOf(restate.CancelledError);
     expect(vm.made).toEqual(['get k', 'send inv_1 go 1']);
-    expect(driver.stop.cancelled).toBe(true);
+    void driver.signalRead('go', 1);
+    expect(vm.made).toEqual(['get k', 'send inv_1 go 1', 'signal go#1']);
+
+    // Next ctx.rpc case
+    const vm2 = new TestVm();
+    const driver2 = attemptOn(vm2);
+    vm2.cancel();
+    await tick(driver2);
+    await expect(
+      driver2.call({ service: 'B', handler: 'first', input: new Uint8Array() }).result,
+    ).rejects.toBeInstanceOf(restate.CancelledError);
+    expect(vm2.made).toEqual([]);
+    void driver2.call({ service: 'B', handler: 'second', input: new Uint8Array() }).result;
+    expect(vm2.made).toEqual(['id second', 'call second']);
   });
 });
 
@@ -142,7 +200,7 @@ const unused = () => {
 const contextOn = (driver: AttemptDriver, serde?: restate.Serde<unknown>) => {
   const host: AttemptHost = {
     key: 'k',
-    request: {} as restate.ActorRequest,
+    invocation: driver.invocation(),
     stop: driver.stop,
     driver,
     call: unused,
@@ -330,15 +388,37 @@ describe('the heartbeat interval', () => {
     const vm = new TestVm();
     const driver = attemptOn(vm);
     process.env.RESTATE_ACTORS_HEARTBEAT = '50';
-    const scope = driver.stop.open();
+    const hold = Promise.withResolvers<void>();
+    const working = driver.stop.working(() => hold.promise);
     await vi.advanceTimersByTimeAsync(999);
     expect(vm.beats).toBe(0);
     await vi.advanceTimersByTimeAsync(1);
     expect(vm.beats).toBe(1);
-    scope.release();
+    hold.resolve();
+    await working;
   });
 
-  it('[S-9] is never longer than a timer holds, whatever the inactivity timeout or RESTATE_ACTORS_HEARTBEAT', () => {
+  it('[S-8][S-10][S-25][S-27] a pending ctx.rpc keeps heartbeats going inside ctx.working, and sends none outside it', async () => {
+    vi.useFakeTimers();
+    delete process.env.RESTATE_ACTORS_HEARTBEAT;
+    const vm = new TestVm();
+    const driver = attemptOn(vm, 3000);
+    const pending = driver.call({ service: 'B', handler: 'slow', input: new Uint8Array() }).result;
+    const kept = driver.stop.working(() => pending);
+    await vi.advanceTimersByTimeAsync(1100);
+    expect(vm.beats).toBeGreaterThan(0);
+    driver.dispose();
+    await kept.catch(() => {});
+
+    const vm2 = new TestVm();
+    const driver2 = attemptOn(vm2, 3000);
+    void driver2.call({ service: 'B', handler: 'slow', input: new Uint8Array() }).result;
+    await vi.advanceTimersByTimeAsync(2500);
+    expect(vm2.beats).toBe(0);
+    driver2.dispose();
+  });
+
+  it('[S-9] is never longer than a timer holds, whatever the inactivity timeout or RESTATE_ACTORS_HEARTBEAT', async () => {
     delete process.env.RESTATE_ACTORS_HEARTBEAT;
     expect(heartbeatMs(100 * 24 * 3600 * 1000)).toBe(MAX_TIMER_MS);
     process.env.RESTATE_ACTORS_HEARTBEAT = String(2 ** 40);
@@ -352,8 +432,7 @@ describe('the heartbeat interval', () => {
       return real(fn, ms);
     });
     const driver = attemptOn(new TestVm(), 100 * 24 * 3600 * 1000);
-    const scope = driver.stop.open();
-    scope.release();
+    await driver.stop.working(() => undefined);
     expect(armed.length).toBeGreaterThan(0);
     expect(Math.max(...armed)).toBeLessThanOrEqual(MAX_TIMER_MS);
   });
@@ -398,18 +477,15 @@ describe('an attempt Restate shut down with nothing keeping it alive', () => {
     expect(driver.endedUnkept).toBe(false);
   });
 
-  it('[S-40] does not count while a scope counts, or a database call waits (the keep-alive)', async () => {
-    for (const keep of ['scope', 'database'] as const) {
-      const vm = new TestVm();
-      const driver = attemptOn(vm);
-      const held = Promise.withResolvers<void>();
-      const kept =
-        keep === 'scope' ? driver.stop.working(() => held.promise) : driver.stop.keepAlive(() => held.promise);
-      await shutDown(vm, driver);
-      expect(driver.endedUnkept).toBe(false);
-      held.resolve();
-      await kept;
-    }
+  it('[S-40] does not count while a working scope counts', async () => {
+    const vm = new TestVm();
+    const driver = attemptOn(vm);
+    const held = Promise.withResolvers<void>();
+    const kept = driver.stop.working(() => held.promise);
+    await shutDown(vm, driver);
+    expect(driver.endedUnkept).toBe(false);
+    held.resolve();
+    await kept;
   });
 
   it('[S-40] does not count when the process ends the attempt (goAway), even with the body closed in the same turn', async () => {

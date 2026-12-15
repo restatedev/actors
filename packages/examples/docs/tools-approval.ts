@@ -1,7 +1,7 @@
 /**
  * A tool that waits for a person's decision: the tool `request_approval` calls
- * `decision` on a workflow `approvals` keyed by the tool call, in
- * `ctx.suspendable`, so the turn suspends until a person decides with `decide`.
+ * `decision` on a workflow `approvals` keyed by the tool call, outside
+ * `ctx.working`, so the turn suspends until a person decides with `decide`.
  * The resumed turn makes the same keyed call and gets the decision. Not `run`:
  * a workflow's `run` cannot be awaited again under its key. docs/agents/tools.md.
  *
@@ -38,7 +38,7 @@ export const requestApproval = (ctx: restate.ActorContext) =>
     execute: async (request, { callId }) => {
       // One approval per tool call: the same key in every invocation that runs or resumes this call.
       const key = `${ctx.key}:${callId}`;
-      const decision = await ctx.suspendable(() => ctx.rpc(approvals, key, { idempotencyKey: key }).decision(request));
+      const decision = await ctx.rpc(approvals, key, { idempotencyKey: key }).decision(request);
       return { output: [{ type: 'text', text: decision }] };
     },
   });

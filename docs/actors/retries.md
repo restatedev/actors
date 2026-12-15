@@ -14,19 +14,19 @@ has:
 ```ts
 async function award(ctx: restate.ActorContext, points: number) {
   // The same on every attempt of this invocation, and different in the next invocation.
-  const id = ctx.request.id;
+  const id = ctx.invocation.id;
   await ctx.db.execute('INSERT OR IGNORE INTO awards (id, points) VALUES (?, ?)', [id, points]);
   const row = await ctx.db.get<{ total: number }>('SELECT coalesce(sum(points), 0) AS total FROM awards');
   return row?.total ?? 0;
 }
 ```
 
-`ctx.request.id` is the invocation id. An id from the input (an order id, a transfer id) works the same way, and also
+`ctx.invocation.id` is the invocation id. An id from the input (an order id, a transfer id) works the same way, and also
 makes a request the caller sends twice count once:
 
 | Record the write under | It counts once across                                                                              |
 | ---------------------- | -------------------------------------------------------------------------------------------------- |
-| `ctx.request.id`       | the attempts of one invocation: crashes, shutdowns, suspensions                                    |
+| `ctx.invocation.id`    | the attempts of one invocation: crashes, shutdowns, suspensions                                    |
 | an id from the input   | those, and the invocations a caller sends with the same id, beyond Restate's idempotency retention |
 
 A row found under an id from the input may hold other values than the request: compare them, and refuse a request that
@@ -40,8 +40,8 @@ retry reaches the first attempt's call and gets its result:
 ```ts
 async function redeem(ctx: restate.ActorContext, reward: string) {
   // A retry makes the call again. With this key, it reaches the first attempt's call and gets its result.
-  const code = await ctx.rpc(rewards, { idempotencyKey: `${ctx.request.id}:issue` }).issue(reward);
-  await ctx.db.execute('INSERT OR IGNORE INTO redeemed (id, code) VALUES (?, ?)', [ctx.request.id, code]);
+  const code = await ctx.rpc(rewards, { idempotencyKey: `${ctx.invocation.id}:issue` }).issue(reward);
+  await ctx.db.execute('INSERT OR IGNORE INTO redeemed (id, code) VALUES (?, ?)', [ctx.invocation.id, code]);
   return code;
 }
 ```
@@ -58,7 +58,7 @@ sequenceDiagram
     A1->>DB: INSERT OR IGNORE (inv_1, 10)
     DB-->>A1: committed
     Note over A1: the process dies before it answers
-    R->>A2: retry inv_1: a new context, the same request id
+    R->>A2: retry inv_1: a new context, the same invocation id
     A2->>DB: INSERT OR IGNORE (inv_1, 10)
     DB-->>A2: the row is there: ignored
     A2->>DB: SELECT sum(points)
@@ -84,13 +84,13 @@ maps errors of your choice to terminal ones. Neither kind of error undoes what t
 
 ## Each operation on a new attempt
 
-| Operation                      | What a new attempt that reaches it again does                                                                                                                                          |
-| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ctx.db`                       | Runs again, against the database as committed.                                                                                                                                         |
-| `ctx.rpc`                      | Makes a new call. With an idempotency key, reaches the invocation the earlier call started, and gets its result.                                                                       |
-| `ctx.send`                     | Sends again. With an idempotency key, Restate drops the repeat.                                                                                                                        |
-| `tx.send`                      | A committed transaction's sends are not made again. A retry that runs the transaction again records new sends: check for the work first ([on a retry](calls-and-sends.md#on-a-retry)). |
-| `ctx.working`, `ctx.stoppable` | Run their work again.                                                                                                                                                                  |
+| Operation     | What a new attempt that reaches it again does                                                                                                                                          |
+| ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ctx.db`      | Runs again, against the database as committed.                                                                                                                                         |
+| `ctx.rpc`     | Makes a new call. With an idempotency key, reaches the invocation the earlier call started, and gets its result.                                                                       |
+| `ctx.send`    | Sends again. With an idempotency key, Restate drops the repeat.                                                                                                                        |
+| `tx.send`     | A committed transaction's sends are not made again. A retry that runs the transaction again records new sends: check for the work first ([on a retry](calls-and-sends.md#on-a-retry)). |
+| `ctx.working` | Runs its work again.                                                                                                                                                                   |
 
 Restate keeps an idempotency key for the target's idempotency retention, one day by default. A retry after that makes
 the call again.
@@ -105,7 +105,7 @@ An order that records itself, reserves stock, charges a card, books a courier an
 ```ts
 async function place(ctx: restate.ActorContext, { sku, qty }: Order) {
   // The same on every attempt of this invocation: the order's id.
-  const id = ctx.request.id;
+  const id = ctx.invocation.id;
   await ctx.span('record', () =>
     ctx.db.execute("INSERT OR IGNORE INTO orders (id, sku, qty, status) VALUES (?, ?, ?, 'placed')", [id, sku, qty]),
   );
@@ -143,7 +143,7 @@ Each `ctx.span` is a bar in Restate's UI, with the calls and commits made inside
 
 - [S-1](../semantics.md#attempts), [S-2](../semantics.md#attempts): an attempt starts from the first line, and finds
   the database as committed and no call results.
-- [S-3](../semantics.md#attempts): `ctx.request.id` is the invocation id, the same on every attempt.
+- [S-3](../semantics.md#attempts): `ctx.invocation.id` is the invocation id, the same on every attempt.
 - [S-11](../semantics.md#keep-alive): a shutdown with nothing pending starts the next attempt at once.
 - [S-28](../semantics.md#suspension), [S-29](../semantics.md#calls-and-sends-across-attempts),
   [S-30](../semantics.md#calls-and-sends-across-attempts), [S-31](../semantics.md#calls-and-sends-across-attempts):

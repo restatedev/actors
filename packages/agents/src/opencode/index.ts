@@ -34,16 +34,15 @@ export interface OpenCodeOptions {
 }
 
 export interface AskOptions {
-  /** Message id (`msg_` + `requestId`). Default: `ctx.request.id`. */
+  /** Message id (`msg_` + `requestId`). Default: `ctx.invocation.id`. */
   requestId?: string;
 }
 
-const isNotFound = (err: unknown) =>
-  typeof err === 'object' && err !== null && Reflect.get(err, '_tag') === 'Session.NotFoundError';
-const isInboxConflict = (err: unknown) =>
-  typeof err === 'object' && err !== null && Reflect.get(err, '_tag') === 'Session.InboxConflictError';
-const isPromptConflict = (err: unknown) =>
-  typeof err === 'object' && err !== null && Reflect.get(err, '_tag') === 'Session.PromptConflictError';
+const hasTag = (err: unknown, tag: string) =>
+  typeof err === 'object' && err !== null && Reflect.get(err, '_tag') === tag;
+const isNotFound = (err: unknown) => hasTag(err, 'Session.NotFoundError');
+const isConflict = (err: unknown) =>
+  hasTag(err, 'Session.InboxConflictError') || hasTag(err, 'Session.PromptConflictError');
 
 function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T | undefined> {
   if (signal.aborted) return Promise.resolve(undefined);
@@ -142,12 +141,9 @@ function turn(host: BootedHost, id: SessionMessage.ID, message: string, options:
       yield* host.sweep;
       yield* ensureSession(host, options);
       if ((yield* host.session.message({ sessionID: SESSION_ID, messageID: id })) === undefined) {
-        yield* host.session.prompt({ sessionID: SESSION_ID, id, text: message, delivery: 'queue', resume: true }).pipe(
-          Effect.catchIf(
-            (err) => isInboxConflict(err) || isPromptConflict(err),
-            () => Effect.void,
-          ),
-        );
+        yield* host.session
+          .prompt({ sessionID: SESSION_ID, id, text: message, delivery: 'queue', resume: true })
+          .pipe(Effect.catchIf(isConflict, () => Effect.void));
       }
       for (;;) {
         yield* host.session.wait(SESSION_ID);
@@ -170,92 +166,91 @@ function turn(host: BootedHost, id: SessionMessage.ID, message: string, options:
 }
 
 /** Run one retry-safe OpenCode turn and return the text of its final reply. */
-export function ask(
+export async function ask(
   ctx: restate.ActorContext,
   options: OpenCodeOptions,
   message: string,
   askOptions?: AskOptions,
 ): Promise<string> {
-  const id = `msg_${askOptions?.requestId ?? ctx.request.id}` as SessionMessage.ID;
-  return ctx.stoppable(async (signal) => {
-    if (signal.aborted && !(signal.reason instanceof restate.CancelledError)) throw signal.reason;
-    const ocDb = database(ctx.db, DATABASE_NAME);
-    if (signal.aborted) {
-      // Fresh-cancelled key with no OpenCode tables yet: nothing is claimed or queued to interrupt.
-      const existing = await ocDb.get("SELECT 1 FROM sqlite_master WHERE type = 'table' LIMIT 1");
-      if (existing === undefined) throw signal.reason;
-    }
-    const plugins = typeof options.plugins === 'function' ? options.plugins(ctx) : (options.plugins ?? []);
-    const spans = new SpanTracker(ctx, signal);
-    const host = await bootOpenCode(ocDb, {
-      config: options.config,
-      plugins: [...plugins, spans.plugin()],
-      fetch: options.fetch,
-      signal,
-    });
+  const signal = ctx.invocation.cancelSignal;
+  const id = `msg_${askOptions?.requestId ?? ctx.invocation.id}` as SessionMessage.ID;
+  if (signal.aborted && !(signal.reason instanceof restate.CancelledError)) throw signal.reason;
+  const ocDb = database(ctx.db, DATABASE_NAME);
+  if (signal.aborted) {
+    // Fresh-cancelled key with no OpenCode tables yet: nothing is claimed or queued to interrupt.
+    const existing = await ocDb.get("SELECT 1 FROM sqlite_master WHERE type = 'table' LIMIT 1");
+    if (existing === undefined) throw signal.reason;
+  }
+  const plugins = typeof options.plugins === 'function' ? options.plugins(ctx) : (options.plugins ?? []);
+  const spans = new SpanTracker(ctx, signal);
+  const host = await bootOpenCode(ocDb, {
+    config: options.config,
+    plugins: [...plugins, spans.plugin()],
+    fetch: options.fetch,
+    signal,
+  });
 
-    const stopped = Promise.withResolvers<never>();
-    const onAbort = () => stopped.reject(signal.reason);
-    signal.addEventListener('abort', onAbort, { once: true });
-    let running: Promise<string> | undefined;
-    try {
-      if (signal.aborted) throw signal.reason;
-      running = host.run(turn(host, id, message, options), { signal });
-      running.catch(() => undefined);
-      const answer = await Promise.race([running, stopped.promise]);
-      await host.close();
-      return answer;
-    } catch (error) {
-      if (!signal.aborted) {
-        await host.close().catch(() => undefined);
-        throw error;
-      }
-      if (signal.reason instanceof restate.CancelledError) {
-        const endedSignal = ctx.request.attemptCompletedSignal;
-        const ended = { signal: endedSignal };
-        // Wait for an in-flight turn() to finish any DB commit before interrupting/releasing claims.
-        if (running !== undefined) {
-          await raceWithAbort(
-            running.catch(() => undefined),
-            endedSignal,
-          );
-        }
-        if (!endedSignal.aborted) {
-          // Take this turn's queued prompt back first so an attempt end between steps can only leave an earlier turn
-          // (which the next sweep handles), then interrupt a running turn or end a claimed one.
-          try {
-            await host.run(
-              host.session.cancelInbox({ sessionID: SESSION_ID, inboxID: id }).pipe(
-                Effect.catchIf(
-                  (err) => isNotFound(err) || isInboxConflict(err),
-                  () => Effect.void,
-                ),
-              ),
-              ended,
-            );
-            if (await host.run(host.session.interrupt(SESSION_ID), ended)) {
-              await host.run(host.session.wait(SESSION_ID), ended);
-            } else {
-              await interruptClaimed(host, ended);
-            }
-          } catch {
-            // Attempt ended while interrupting, or the session was already gone.
-          }
-        }
+  const stopped = Promise.withResolvers<never>();
+  const onAbort = () => stopped.reject(signal.reason);
+  signal.addEventListener('abort', onAbort, { once: true });
+  let running: Promise<string> | undefined;
+  try {
+    if (signal.aborted) throw signal.reason;
+    running = host.run(turn(host, id, message, options), { signal });
+    running.catch(() => undefined);
+    const answer = await Promise.race([running, stopped.promise]);
+    await host.close();
+    return answer;
+  } catch (error) {
+    if (!signal.aborted) {
+      await host.close().catch(() => undefined);
+      throw error;
+    }
+    if (signal.reason instanceof restate.CancelledError) {
+      const endedSignal = ctx.invocation.abortSignal;
+      const ended = { signal: endedSignal };
+      // Wait for an in-flight turn() to finish any DB commit before interrupting/releasing claims.
+      if (running !== undefined) {
         await raceWithAbort(
-          host.close().catch(() => undefined),
+          running.catch(() => undefined),
           endedSignal,
         );
-      } else {
-        // Attempt ended: store nothing, close without waiting, reject at once.
-        void host.close().catch(() => undefined);
       }
-      throw signal.reason;
-    } finally {
-      spans.close();
-      signal.removeEventListener('abort', onAbort);
+      if (!endedSignal.aborted) {
+        // Take this turn's queued prompt back first so an attempt end between steps can only leave an earlier turn
+        // (which the next sweep handles), then interrupt a running turn or end a claimed one.
+        try {
+          await host.run(
+            host.session.cancelInbox({ sessionID: SESSION_ID, inboxID: id }).pipe(
+              Effect.catchIf(
+                (err) => isNotFound(err) || hasTag(err, 'Session.InboxConflictError'),
+                () => Effect.void,
+              ),
+            ),
+            ended,
+          );
+          if (await host.run(host.session.interrupt(SESSION_ID), ended)) {
+            await host.run(host.session.wait(SESSION_ID), ended);
+          } else {
+            await interruptClaimed(host, ended);
+          }
+        } catch {
+          // Attempt ended while interrupting, or the session was already gone.
+        }
+      }
+      await raceWithAbort(
+        host.close().catch(() => undefined),
+        endedSignal,
+      );
+    } else {
+      // Attempt ended: store nothing, close without waiting, reject at once.
+      void host.close().catch(() => undefined);
     }
-  });
+    throw signal.reason;
+  } finally {
+    await spans.close();
+    signal.removeEventListener('abort', onAbort);
+  }
 }
 
 /** Read the session's stored messages oldest first without resuming any cut-off turn; `[]` if never written. */

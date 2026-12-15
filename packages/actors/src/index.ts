@@ -11,12 +11,13 @@ export type { Step } from './schema.ts';
 export {
   actor,
   type ActorContext,
-  type ActorRequest,
   type Cancel,
   type Entry,
   type HandlerOptions,
   type Invocation,
+  type InvocationTarget,
   type ViewContext,
+  type ViewInvocation,
 } from './actor.ts';
 export type { CallOptions, Client, Rpc, Send, SendClient, SendOptions, Target } from './calls.ts';
 export { remote } from './calls.ts';

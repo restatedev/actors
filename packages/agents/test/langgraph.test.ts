@@ -211,11 +211,9 @@ describe('compiled-once graph: concurrency, context isolation and metadata', () 
 
     const actor = actorOf(bank, async () => 'moved 5', 'secret-actor-key');
     await actor.run('inv1', (ctx) =>
-      ctx.stoppable((signal) =>
-        app.invoke(
-          { messages: [new HumanMessage({ id: ctx.request.id, content: 'Please move 5 from 1 to 2' })] },
-          { ...runConfig(ctx, { signal }), context: { tenant: 'acme' } },
-        ),
+      app.invoke(
+        { messages: [new HumanMessage({ id: ctx.invocation.id, content: 'Please move 5 from 1 to 2' })] },
+        { ...runConfig(ctx), context: { tenant: 'acme' } },
       ),
     ).result;
 
@@ -359,8 +357,8 @@ describe('ask: turns and retries', () => {
     const app = graphApp(model);
     const { actor, calls, inTool } = bankDyingIn(bank, [1]);
     const run = async (ctx: restate.ActorContext) => {
-      const one = await ask(ctx, app, 'Hello', { requestId: `${ctx.request.id}:1` });
-      const two = await ask(ctx, app, 'Please move 3 from 1 to 2', { requestId: `${ctx.request.id}:2` });
+      const one = await ask(ctx, app, 'Hello', { requestId: `${ctx.invocation.id}:1` });
+      const two = await ask(ctx, app, 'Please move 3 from 1 to 2', { requestId: `${ctx.invocation.id}:2` });
       return [one, two];
     };
     const first = actor.run('inv1', run);
@@ -386,21 +384,31 @@ describe('ask: turns and retries', () => {
   });
 });
 
-describe('scope and ctx.suspendable', () => {
-  it('[U-2][U-4] pauses the run scope during ctx.suspendable in ask, wrapped invoke, and wrapped stream', async () => {
-    const observed: Record<string, number[]> = {};
+describe('keep-alive of model requests and tools', () => {
+  it('[U-2][U-4] keeps each model request alive and leaves the tool body at 0 (so a plain ctx.rpc suspends) in ask, invoke, and stream', async () => {
+    const observed: Record<string, { inModel: number[]; inTool: number[] }> = {};
     for (const mode of ['ask', 'invoke', 'stream'] as const) {
-      const counts: number[] = [];
+      const inModel: number[] = [];
+      const inTool: number[] = [];
       const actor = actorOf(bank, async () => 'moved 5');
+      const model = new ScriptedModel(async (thread) => {
+        inModel.push(actor.open());
+        return thread.some((m) => m.getType() === 'tool')
+          ? new AIMessage('Done: moved 5')
+          : new AIMessage({
+              content: '',
+              tool_calls: [{ id: 'c1', name: 'transfer', args: { from: 1, to: 2, amount: 5 } }],
+            });
+      });
       const probe = tool(
         async (_args, config) => {
           const ctx = actorContext(config);
-          counts.push(actor.open());
-          await ctx.suspendable(async () => {
-            counts.push(actor.open());
-            await ctx.rpc(books, 'main', { idempotencyKey: `${ctx.key}:1` }).transfer({ from: 1, to: 2, amount: 5 });
+          inTool.push(actor.open());
+          await ctx.rpc(books, 'main', { idempotencyKey: `${ctx.key}:1` }).transfer({ from: 1, to: 2, amount: 5 });
+          await ctx.working(async () => {
+            inTool.push(actor.open());
           });
-          counts.push(actor.open());
+          inTool.push(actor.open());
           return 'moved 5';
         },
         {
@@ -409,31 +417,32 @@ describe('scope and ctx.suspendable', () => {
           schema: z.object({ from: z.number(), to: z.number(), amount: z.number() }),
         },
       );
-      const app = graphApp(new CountingTeller({}), [probe]);
+      const app = graphApp(model, [probe]);
       await actor.run(`inv-${mode}`, async (ctx) => {
         if (mode === 'ask') {
           await ask(ctx, app, 'Please move 5 from 1 to 2');
         } else if (mode === 'invoke') {
-          await ctx.stoppable((signal) =>
-            app.invoke({ messages: [new HumanMessage('Please move 5 from 1 to 2')] }, runConfig(ctx, { signal })),
-          );
+          await app.invoke({ messages: [new HumanMessage('Please move 5 from 1 to 2')] }, runConfig(ctx));
         } else {
-          await ctx.stoppable(async (signal) => {
-            for await (const chunk of await app.stream(
-              { messages: [new HumanMessage('Please move 5 from 1 to 2')] },
-              runConfig(ctx, { signal }),
-            )) {
-              void chunk;
-            }
-          });
+          for await (const chunk of await app.stream(
+            { messages: [new HumanMessage('Please move 5 from 1 to 2')] },
+            runConfig(ctx),
+          )) {
+            void chunk;
+          }
         }
       }).result;
-      observed[mode] = counts;
+      expect(actor.open()).toBe(0);
+      observed[mode] = { inModel, inTool };
     }
-    expect(observed).toEqual({ ask: [1, 0, 1], invoke: [1, 0, 1], stream: [1, 0, 1] });
+    expect(observed).toEqual({
+      ask: { inModel: [1, 1], inTool: [0, 1, 0] },
+      invoke: { inModel: [1, 1], inTool: [0, 1, 0] },
+      stream: { inModel: [1, 1], inTool: [0, 1, 0] },
+    });
   });
 
-  it('[U-4] a concurrent tool is not kept alive while a sibling waits in ctx.suspendable, unless it wraps its own work in ctx.working', async () => {
+  it('[U-4] a tool is kept alive only when it wraps its own work in ctx.working, beside a sibling awaiting ctx.rpc', async () => {
     for (const wrapped of [false, true]) {
       const waiterReady = Promise.withResolvers<void>();
       const releaseWaiter = Promise.withResolvers<void>();
@@ -457,12 +466,11 @@ describe('scope and ctx.suspendable', () => {
         return 'worked';
       };
       const waiter = tool(
-        async (_args, config) =>
-          actorContext(config).suspendable(async () => {
-            waiterReady.resolve();
-            await releaseWaiter.promise;
-            return 'waited';
-          }),
+        async () => {
+          waiterReady.resolve();
+          await releaseWaiter.promise;
+          return 'waited';
+        },
         { name: 'waiter', description: 'Waits.', schema: z.object({}) },
       );
       const worker = tool(async (_args, config) => (wrapped ? actorContext(config).working(doWork) : doWork()), {
@@ -720,7 +728,7 @@ describe('cancellation windows (tool() and plain node)', () => {
       [shape, 'with literal rpc target'] as const,
     ]),
   )(
-    '[C-5][S-19] window 1c (%s, %s): after actorContext, cancellation before ctx.rpc still makes the call (S-19) while ask ends cancelled',
+    '[C-5][S-19] window 1c (%s, %s): after actorContext, cancellation before ctx.rpc rejects the call before issuing anything while ask ends cancelled',
     async (shape, timing) => {
       let rpcMade = 0;
       const actor = actorOf(bank, async () => {
@@ -750,7 +758,7 @@ describe('cancellation windows (tool() and plain node)', () => {
       const run = actor.run('inv1', (ctx) => ask(ctx, app, 'go'));
       await expect(run.result).rejects.toBeInstanceOf(restate.CancelledError);
       await new Promise((r) => setTimeout(r, 20));
-      expect(rpcMade).toBe(1);
+      expect(rpcMade).toBe(0);
     },
   );
 
@@ -851,7 +859,7 @@ describe('cancellation windows (tool() and plain node)', () => {
     },
   );
 
-  it('documents the actors boundary: a tool closing over raw ctx (not actorContext) still issues ctx.rpc after delivered cancellation', async () => {
+  it('documents the actors boundary: with no pending call at cancel, the first ctx.rpc on raw ctx rejects before issuing; a second call after it issues', async () => {
     let rpcMade = 0;
     const actor = actorOf(bank, async () => {
       rpcMade++;
@@ -860,7 +868,12 @@ describe('cancellation windows (tool() and plain node)', () => {
     const run = actor.run('inv1', (rawCtx) => {
       const app = windowApp('tool()', async () => {
         run.cancel();
-        return rawCtx.rpc(books, 'main').transfer({ from: 1, to: 2, amount: 5 });
+        try {
+          await rawCtx.rpc(books, 'main').transfer({ from: 1, to: 2, amount: 5 });
+        } catch {
+          return rawCtx.rpc(books, 'main').transfer({ from: 1, to: 2, amount: 99 });
+        }
+        return 'ok';
       });
       return ask(rawCtx, app, 'go');
     });
@@ -1016,14 +1029,13 @@ async function tellerRun(withSpans: boolean) {
   let commits = 0;
   const answer = await actor.run(
     'inv1',
-    (ctx) =>
-      ctx.stoppable(async (signal) => {
-        const res = await app.invoke(
-          { messages: [new HumanMessage({ id: ctx.request.id, content: 'Please move 5 from 1 to 2' })] },
-          { ...runConfig(ctx, { signal }), ...(withSpans ? {} : { callbacks: [] }) },
-        );
-        return res.messages.at(-1)!.text;
-      }),
+    async (ctx) => {
+      const res = await app.invoke(
+        { messages: [new HumanMessage({ id: ctx.invocation.id, content: 'Please move 5 from 1 to 2' })] },
+        { ...runConfig(ctx), ...(withSpans ? {} : { callbacks: [] }) },
+      );
+      return res.messages.at(-1)!.text;
+    },
     { spans, onSync: async () => void commits++ },
   ).result;
   return {

@@ -11,7 +11,7 @@ instance of it, there is no create or destroy, and Restate runs it when a call a
   can run alongside it at any time and read what is committed.
 - **A local database.** `ctx.db` is the key's own SQL database, stored in Restate with the actor, so there is no
   database server to run.
-- **Stable ids and retries.** Every call has an id (`ctx.request.id`) that stays the same no matter how many times
+- **Stable ids and retries.** Every call has an id (`ctx.invocation.id`) that stays the same no matter how many times
   Restate retries it, so a handler can record what it has already done.
 - **Attempts and suspensions.** Restate runs a call in attempts without replay. After a crash or an error, the next
   attempt runs the handler again from its first line against what the database has committed, so you write handlers to

@@ -1,5 +1,6 @@
-// A tool that awaits its call of Restate's in `ctx.suspendable`, offline, on
-// the slow services' scripted models (test/slow.ts, test/slow-langgraph.ts).
+// A tool that awaits its call of Restate's directly (letting pi/LangGraph
+// suspend) vs OpenCode (which keeps every tool run alive), offline, on
+// the slow services' scripted models (test/slow.ts, test/slow-langgraph.ts, test/slow-opencode.ts).
 import type * as restate from '@restatedev/actors';
 import { describe, expect, it } from 'vitest';
 import { answer as pi, slow } from './slow.ts';
@@ -33,7 +34,7 @@ const resuming: [string, { readonly name: string }, Answer][] = [
   ['LangGraph', slowLangGraph, langgraph],
 ];
 
-describe.each(resuming)('%s, a tool awaiting its call in ctx.suspendable', (name, actor, answer) => {
+describe.each(resuming)('%s, a tool awaiting a plain ctx.rpc', (name, actor, answer) => {
   const ids = (forPi: string, forLangGraph: string) => (name === 'pi' ? forPi : forLangGraph);
 
   it(`${ids('[U-1][U-2]', '[U-2][U-4]')} keeps nothing alive while the call is pending, and answers with the call’s result: the model is asked twice`, async () => {
@@ -85,29 +86,30 @@ describe.each(resuming)('%s, a tool awaiting its call in ctx.suspendable', (name
   }, 20_000);
 });
 
-describe('OpenCode, a tool awaiting its call in ctx.suspendable', () => {
-  it('[U-9] pauses the turn scope while the call is pending, and answers when the call returns', async () => {
+describe('OpenCode, a tool awaiting a plain ctx.rpc', () => {
+  it('[U-9] keeps the attempt alive while the tool runs, and answers when the call returns', async () => {
     const from = asked.length;
     const nap = napper();
     const o = actorOf(slowOpenCode, nap.route);
-    const run = o.run('inv1', (ctx) => opencode(ctx, 'First', { seconds: 0.05, toolSeconds: 1, suspends: true }));
+    const run = o.run('inv1', (ctx) => opencode(ctx, 'First', { seconds: 0.05, toolSeconds: 1 }));
     await until(() => nap.calls.length === 1, 'the tool’s call');
-    expect(o.open()).toBe(0);
+    expect(o.open()).toBeGreaterThan(0);
     nap.calls[0]!.answer();
     expect(await run.result).toMatch(/^Answered after 0.05 s/);
     expect(requests(from)).toHaveLength(2);
+    expect(o.open()).toBe(0);
   }, 30_000);
 
   it('[U-9][U-10][A-56] cut off mid-call and retried: OpenCode asks the model again, the tool reaches the same key, and answers', async () => {
     const from = asked.length;
     const nap = napper();
     const o = actorOf(slowOpenCode, nap.route);
-    const first = o.run('inv1', (ctx) => opencode(ctx, 'First', { seconds: 0.05, toolSeconds: 1, suspends: true }));
+    const first = o.run('inv1', (ctx) => opencode(ctx, 'First', { seconds: 0.05, toolSeconds: 1 }));
     await until(() => nap.calls.length === 1, 'the tool’s call');
-    expect(o.open()).toBe(0);
+    expect(o.open()).toBeGreaterThan(0);
     first.kill();
     nap.calls[0]!.fail(new Error('the attempt ended'));
-    const retried = o.run('inv1', (ctx) => opencode(ctx, 'First', { seconds: 0.05, toolSeconds: 1, suspends: true }));
+    const retried = o.run('inv1', (ctx) => opencode(ctx, 'First', { seconds: 0.05, toolSeconds: 1 }));
     await until(() => nap.calls.length === 2, 'the retried tool’s call');
     expect(nap.calls[1]!.attempt).toBe(2);
     expect(nap.calls[1]!.call.idempotencyKey).toBe(nap.calls[0]!.call.idempotencyKey);

@@ -33,7 +33,7 @@ flowchart TD
     F["the integration<br/>ask, messages"]
     W["the framework<br/>pi-durable, LangGraph, OpenCode"]
     P["the storage & context<br/>openStorage, SqlCheckpointSaver, actorContext, OpenCode SqlClient"]
-    S["@restatedev/actors<br/>ctx.db, ctx.request.id, ctx.stoppable, ctx.suspendable"]
+    S["@restatedev/actors<br/>ctx.db, ctx.invocation, ctx.working"]
     R["Restate<br/>one handler per key, retries, suspension, cancellation"]
     H --> F --> W --> P --> S --> R
 ```
@@ -44,16 +44,15 @@ has, what the caller gets back, and who may call it.
 **The integration** (`openStorage`, `ask`, `messages`, `spans` from `@restatedev/agents/pi`, `SqlCheckpointSaver`,
 `ask`, `messages`, `runConfig`, `actorContext` from `@restatedev/agents/langgraph`, and `ask`, `messages` from
 `@restatedev/agents/opencode`) connects the framework to the key's database and provides a retry-safe turn under a
-request id (by default `ctx.request.id`), history reading, keep-alive and stop handling, and spans.
+request id (by default `ctx.invocation.id`), history reading, keep-alive and stop handling, and spans.
 
 **The framework** runs the model and the tools, and keeps the conversation in its own tables and its own format. You
 use its API for tools, models and anything beyond one turn.
 
 **`@restatedev/actors`** gives each key its own SQLite database (`ctx.db`) and runs handlers without replay: a
 retried attempt runs from its first line against what the database holds
-([the mental model](../start/mental-model.md#invocation-and-attempt)). It gives the request id, the scopes that keep
-an attempt alive or let it suspend ([long work](../actors/long-work.md)), and cancellation
-([cancellation](../actors/cancellation.md)).
+([the mental model](../start/mental-model.md#invocation-and-attempt)). It gives `ctx.invocation`, `ctx.working` to keep
+an attempt alive ([long work](../actors/long-work.md)), and cancellation ([cancellation](../actors/cancellation.md)).
 
 **Restate** runs one handler invocation per key at a time, retries an invocation whose attempt died, suspends an
 invocation that waits, cancels, and deduplicates calls by idempotency key.
@@ -83,7 +82,7 @@ sequenceDiagram
     participant W as approvals/req-42
     U->>K: chat (turn A)
     K->>A: run turn A
-    A->>W: ctx.suspendable: the decision
+    A->>W: ctx.rpc: the decision
     Note over A,K: turn A suspends: no process held, alice still held
     U->>K: chat (turn B): waits behind turn A
     U->>V: progress: answered at once

@@ -78,10 +78,13 @@ peer versions are exact-pinned to `2.4.5` and `effect@4.1.0`.
 chat: (ctx, message: string) => ask(ctx, options, message),
 ```
 
-`ask(ctx, options, message, { requestId? }?)` runs inside one `ctx.stoppable` scope. It boots a fresh OpenCode host over
-the key's `opencode` database, sweeps any cut-off turn via OpenCode's `SessionRestart` (with `maxAttempts: Infinity`),
-submits the message under `requestId` (default `ctx.request.id`) if the session does not already hold it, waits for the
-session to settle via OpenCode's event bus, and tears down the host before returning the answer's text.
+`ask(ctx, options, message, { requestId? }?)` keeps each model step and each
+tool run alive in `ctx.working` and watches `ctx.invocation.cancelSignal`. It
+boots a fresh OpenCode host over the key's `opencode` database, sweeps any
+cut-off turn via OpenCode's `SessionRestart` (with `maxAttempts: Infinity`),
+submits the message under `requestId` (default `ctx.invocation.id`) if the
+session does not already hold it, waits for the session to settle via OpenCode's
+event bus, and tears down the host before returning the answer's text.
 
 In Restate's UI (the invocation's page, its timeline) each step and tool call of a turn is a span of its own:
 
@@ -103,7 +106,7 @@ attempt's record.
 ### The request id
 
 `ask(ctx, options, message, { requestId })` stores the user message with OpenCode message id `msg_${requestId}`
-(default `requestId`: `ctx.request.id`). `ctx.request.id` is the same on every attempt, so a retry finds the message of
+(default `requestId`: `ctx.invocation.id`). `ctx.invocation.id` is the same on every attempt, so a retry finds the message of
 the earlier attempt instead of submitting it again.
 
 One id is one turn in an attempt, the retry across attempts, and the same answer across invocations
@@ -131,7 +134,7 @@ Two turns in one invocation, the second under an id of its own:
 confirm: async (ctx, message: string) => {
   const answer = await ask(ctx, options, message);
   const check = await ask(ctx, options, 'In one line: which accounts and amounts did you just move?', {
-    requestId: `${ctx.request.id}:check`,
+    requestId: `${ctx.invocation.id}:check`,
   });
   return { answer, check };
 },
@@ -185,7 +188,7 @@ const transfer = (ctx: restate.ActorContext): Plugin.Plugin => ({
         options: { codemode: false },
         execute: async (move) => {
           // Key by the invocation, tool name, and explicit effect fields: OpenCode gives a resumed call a new id.
-          const idempotencyKey = `${ctx.request.id}:transfer:${move.from}:${move.to}:${move.amount}`;
+          const idempotencyKey = `${ctx.invocation.id}:transfer:${move.from}:${move.to}:${move.amount}`;
           const moved = await ctx.rpc(books, 'main', { idempotencyKey }).transfer(move);
           return { content: moved };
         },
@@ -199,27 +202,19 @@ const transfer = (ctx: restate.ActorContext): Plugin.Plugin => ({
 - **Built-in tools.** By default OpenCode registers its built-in coding tools (`bash`, `read`, `edit`, …). Remove them in
   `plugin.tool.transform` when your agent should only call your own tools, and pass `options: { codemode: false }` so
   OpenCode exposes each custom tool directly.
+- **Keep-alive.** The integration keeps each model step and each tool run alive in `ctx.working`, so tools do not need
+  to wrap their work in `ctx.working` and a tool awaiting `ctx.rpc` holds the process rather than suspending.
 - **Idempotency keys.** Unlike pi and LangGraph, OpenCode does not re-run a cut-off tool call under its original call
-  id. After a crash or suspension, `SessionRestart` marks the cut-off call as interrupted, appends a synthetic restart
+  id. After a crash, `SessionRestart` marks the cut-off call as interrupted, appends a synthetic restart
   notice, and asks the model again (`Tool.durable` and `Tool.idempotent` do not apply to direct calls). Whether the
   model then makes the call again is the model's choice: when it does, it emits a new call id, so an idempotency key
-  cannot be built from OpenCode's call id — build it from `ctx.request.id`, the tool name, and the explicit fields that
+  cannot be built from OpenCode's call id — build it from `ctx.invocation.id`, the tool name, and the explicit fields that
   identify the effect (here `from`, `to`, `amount`), not `JSON.stringify` of raw model input. When the model does not
-  retry (observed with `gpt-6-sol` after both a kill and a suspension), the turn ends with an answer that does not know
+  retry (observed with `gpt-6-sol` after a kill), the turn ends with an answer that does not know
   the tool's result, although the callee's effect already happened. Know what that key gives up:
   - two calls of the same tool with the exact same fields in one invocation deduplicate to one effect;
   - if the model retries with different fields, that produces a second effect;
   - an effect that must happen once regardless of what the model sends needs its own idempotency check at the callee.
-- **Suspension (`ctx.suspendable`).** `ask` runs the whole turn inside one plain `ctx.stoppable` scope, keeping model
-  requests and tools alive. Awaiting `ctx.rpc` directly (as `transfer` above does) keeps the attempt alive and holds the
-  process while the callee runs. Awaiting `ctx.rpc` inside `ctx.suspendable` pauses the run's scope so Restate can
-  suspend the invocation when nothing else keeps it alive; when the callee answers, Restate starts a new attempt,
-  `SessionRestart` marks the cut-off tool call interrupted, adds a synthetic restart notice to history, and makes one
-  model request after the resume. That request may be a new tool call (reaching the same callee invocation through the
-  key above) or a final answer that does not know the callee's result (observed with `gpt-6-sol`, even though the effect
-  landed). Prefer awaiting `ctx.rpc` directly rather than in `ctx.suspendable`, unless an answer that may not know the
-  tool's result is acceptable (and while the run's scope is paused, any concurrent sibling tool's own work must be
-  wrapped in `ctx.working` to stay alive).
 - **Stopping.** OpenCode hands `{ signal }` as the second argument of `execute` ([tools](../agents/tools.md#stopping)). Pass it to
   long work such as `fetch`. A tool that reads `signal` stops at once; a tool that ignores `signal` is left running in
   the process after OpenCode's interrupt grace window (about 5 s), when the turn ends cancelled.
@@ -259,7 +254,7 @@ Observed under `strace` on Linux, OpenCode 2.4.5's runtime still performs these 
 - **A tool throws.** OpenCode catches the error, records it as an error tool result for the model, ends the tool's span
   with the error, and continues the turn. A `TerminalError` thrown out of the session layer itself (such as a bad SQL
   statement) passes through Effect wrappers unchanged (`unwrapTerminal`).
-- **The invocation is cancelled.** The `ctx.stoppable` stop signal aborts, interrupting the OpenCode session
+- **The invocation is cancelled.** `ctx.invocation.cancelSignal` aborts, interrupting the OpenCode session
   (`Session.interrupt`), which closes any open provider WebSocket (during handshake, send, wait, or streaming, via
   `SessionModelTransport` and `WebSocketTransport`) and aborts any in-flight HTTP request through the abortable `fetch`
   wrapper. Pending `ctx.rpc` calls are cancelled by Restate, and `ask`'s tool guard keeps a tool from starting or
@@ -267,27 +262,27 @@ Observed under `strace` on Linux, OpenCode 2.4.5's runtime still performs these 
   and open spans end as `aborted`. OpenCode batches streamed text deltas for about 100 ms, so the last moments of
   streamed text can be lost at an interrupt. The next message's first model request holds the cancelled user message
   before the new one.
-- **A turn cancelled while suspended or between attempts.** When `ask` is what takes the owed cancellation, it boots
+- **A turn cancelled between attempts.** When `ask` runs on an attempt whose `cancelSignal` is already aborted, it boots
   OpenCode without running `SessionRestart.sweep()`, cancels any undelivered inbox item for its request id, marks any
   claimed turn's running tool parts and incomplete assistant steps failed, publishes OpenCode's `Execution.Interrupted`
   event while releasing the session claim, and rejects with `CancelledError` without asking the model. The next message
   does not resume the cancelled turn.
-- **A turn left by a killed invocation (or by a cancellation `ask` did not take)** stays claimed, and the next `ask`
+- **A turn left by a killed invocation (or by a cancellation `ask` did not reach)** stays claimed, and the next `ask`
   resumes it before answering ([known limits](../agents/limits.md#opencode)). A tool it calls again runs in the new
-  invocation, so a key built from `ctx.request.id` reaches its callee a second time: an effect that must run once
+  invocation, so a key built from `ctx.invocation.id` reaches its callee a second time: an effect that must run once
   across a killed invocation needs a key of the caller's, or a check of its own at the callee.
 
 [Turns](../agents/turns.md) compares these outcomes with pi and LangGraph.
 
 ## Exports and options
 
-| Name                                          | What it is                                                                               |
-| --------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| `ask(ctx, options, message, { requestId? }?)` | One retry-safe OpenCode turn inside `ctx.stoppable`, with spans and restart recovery.    |
-| `messages(ctx, options)`                      | The session's stored `OpenCodeMessage[]` in ascending order, `[]` before the first turn. |
-| `OpenCodeOptions`                             | Configuration: `config`, `model`, `agent`, `plugins`, `fetch`.                           |
-| `AskOptions`                                  | Per-turn options: `requestId` (default `ctx.request.id`).                                |
-| `OpenCodeMessage`                             | Alias for OpenCode's `SessionMessage.Info`.                                              |
+| Name                                          | What it is                                                                                      |
+| --------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `ask(ctx, options, message, { requestId? }?)` | One retry-safe OpenCode turn, keeping model steps and tool runs alive, with spans and recovery. |
+| `messages(ctx, options)`                      | The session's stored `OpenCodeMessage[]` in ascending order, `[]` before the first turn.        |
+| `OpenCodeOptions`                             | Configuration: `config`, `model`, `agent`, `plugins`, `fetch`.                                  |
+| `AskOptions`                                  | Per-turn options: `requestId` (default `ctx.invocation.id`).                                    |
+| `OpenCodeMessage`                             | Alias for OpenCode's `SessionMessage.Info`.                                                     |
 
 | Option    | Required | Purpose                                                                                                                                                                                                                                                                                                                  |
 | --------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |

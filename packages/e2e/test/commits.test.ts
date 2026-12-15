@@ -124,14 +124,14 @@ const commits = restate.actor({
     edge: async (ctx: restate.ActorContext, edge: 'before' | 'after') => {
       try {
         await ctx.db.transaction(async (tx) => {
-          if (await tx.get('SELECT 1 FROM rows WHERE id = ?', [ctx.request.id])) {
+          if (await tx.get('SELECT 1 FROM rows WHERE id = ?', [ctx.invocation.id])) {
             found.add(ctx.key);
             return;
           }
-          await tx.execute('INSERT INTO rows (id) VALUES (?)', [ctx.request.id]);
-          tx.send({ service: 'CommitsMailer', key: ctx.key, handler: 'notify', input: ctx.request.id });
+          await tx.execute('INSERT INTO rows (id) VALUES (?)', [ctx.invocation.id]);
+          tx.send({ service: 'CommitsMailer', key: ctx.key, handler: 'notify', input: ctx.invocation.id });
           // The body's writes are in the session: the next output is the commit's group.
-          if (ctx.request.attempt === 1) armed = edge;
+          if (ctx.invocation.attempt === 1) armed = edge;
         });
       } catch (error) {
         failed.set(ctx.key, (error as Error).name);
@@ -147,17 +147,18 @@ const commits = restate.actor({
     sendOnly: async (ctx: restate.ActorContext, end: 'before' | 'after' | Taken) => {
       try {
         await ctx.db.transaction(async (tx) => {
-          tx.send({ service: 'CommitsMailer', key: ctx.key, handler: 'notify', input: ctx.request.id });
+          tx.send({ service: 'CommitsMailer', key: ctx.key, handler: 'notify', input: ctx.invocation.id });
           // The body wrote nothing: the next output is the sends' group.
-          if (ctx.request.attempt === 1) armed = end;
+          if (ctx.invocation.attempt === 1) armed = end;
         });
       } catch (error) {
         const { name, cause } = error as Error & { cause?: Error };
         failed.set(ctx.key, cause === undefined ? name : `${name}/${cause.name}`);
         throw error;
       }
-      // A cancellation that came in while the group waited is owed: this call takes it.
+      // ctx.db succeeds after cancellation; the next ctx.rpc takes it before issuing anything.
       await ctx.db.values('SELECT 1');
+      if (end === 'cancelled') await ctx.rpc(mailer, ctx.key).notify('after-cancel');
       return 'sent';
     },
     /** `n` commits of 3000 random bytes each into the database `side`, and a row of the actor's own. */
@@ -265,7 +266,7 @@ describe.skipIf(skip)('commits at their edges, on the VM, against a Restate serv
     }, 120_000);
   }
 
-  it('[S-31] a transaction that only sends, its group’s answer passed after the input that came once the invocation was cancelled: the commit succeeds, its send is made once, and the next database call takes the cancellation', async () => {
+  it('[S-31] a transaction that only sends, its group’s answer passed after the input that came once the invocation was cancelled: the commit succeeds, its send is made once, ctx.db succeeds, and the next ctx.rpc takes the cancellation', async () => {
     const key = 'send-only-cancelled';
     taken = false;
     released = false;

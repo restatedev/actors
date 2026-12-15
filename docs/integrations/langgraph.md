@@ -64,7 +64,7 @@ const transfer = tool(
     if (!config.toolCall?.id) throw new Error('a tool call without an id');
     // The actor's key and the call id: the same in every invocation that runs or resumes this call.
     const idempotencyKey = `${ctx.key}:${config.toolCall.id}`;
-    return ctx.suspendable(() => ctx.rpc(books, 'main', { idempotencyKey }).transfer(move));
+    return ctx.rpc(books, 'main', { idempotencyKey }).transfer(move);
   },
   {
     name: 'transfer',
@@ -111,13 +111,13 @@ checkpoint is kept, with its full state at each step; call
 chat: (ctx, message: string) => ask(ctx, app, message),
 ```
 
-`ask(ctx, app, message, options?)` runs inside one `ctx.stoppable` scope with
-`runConfig(ctx, { thread, signal })` (`durability: 'sync'`, the invocation's
-context, the stop signal, and step spans). It gives the `HumanMessage` the
-request id and returns the text of the run's last message. A retried attempt
-finds that message in the thread: if its run finished, it returns its answer
-without running; if the run was cut off, it resumes it from its last stored
-step.
+`ask(ctx, app, message, options?)` runs with `runConfig(ctx, { thread })`
+(`durability: 'sync'`, the invocation's context, `ctx.invocation.cancelSignal`,
+and step spans that keep each model request alive in `ctx.working`). It gives the
+`HumanMessage` the request id and returns the text of the run's last message. A
+retried attempt finds that message in the thread: if its run finished, it
+returns its answer without running; if the run was cut off, it resumes it from
+its last stored step.
 
 In Restate's UI (the invocation's page, its timeline) each step of a turn is
 a span of its own: each node's run is `node <name>` (`node model`,
@@ -136,8 +136,8 @@ makes the same requests and commits with them.
 ### The request id
 
 `ask(ctx, app, message, { requestId, thread })` gives the message the id
-`requestId` (default: `ctx.request.id`) on `thread` (default: `'main'`).
-`ctx.request.id` is the same on every attempt, so a retry finds the message of
+`requestId` (default: `ctx.invocation.id`) on `thread` (default: `'main'`).
+`ctx.invocation.id` is the same on every attempt, so a retry finds the message of
 the earlier attempt instead of putting it in again.
 
 One id is one turn in an attempt, the retry across attempts, and the same answer across invocations
@@ -179,7 +179,7 @@ Two turns in one invocation, the second under an id of its own:
 confirm: async (ctx, message: string) => {
   const answer = await ask(ctx, app, message);
   const check = await ask(ctx, app, 'In one line: which accounts and amounts did you just move?', {
-    requestId: `${ctx.request.id}:check`,
+    requestId: `${ctx.invocation.id}:check`,
   });
   return { answer, check };
 },
@@ -226,26 +226,24 @@ when it started ([views](../actors/views.md#what-a-view-sees)).
 - A tool defined at module scope gets its invocation's `ActorContext` from
   `actorContext(config)` (the second argument LangGraph hands every tool and
   node).
-- `ask` runs the whole graph inside one `ctx.stoppable` scope, keeping the
-  attempt alive through model requests and tools.
-- The stop signal reaches a tool as `config.signal` (the second argument's
-  `signal`).
+- `ask` and `runConfig` keep each model request alive in `ctx.working`, not the
+  tool's body. A tool that does slow work of its own (a `fetch`, computation, a
+  timer) must wrap it in `ctx.working` or Restate will restart the attempt at
+  the inactivity timeout; a plain `ctx.rpc` outside `ctx.working` lets the
+  invocation suspend while the callee runs ([tools](../agents/tools.md)).
+- `ctx.invocation.cancelSignal` reaches a tool as `config.signal` (the second
+  argument's `signal`).
 - The tool's idempotency key is the actor's key and the tool call's id,
   never the invocation id. The call id is the one the stored AI message holds,
   so a run resumed by a retry or by another invocation (an `ask` under the same
   request id) runs the call under the same id, and providers give each call of
-  a thread an id of its own (A-49). A key with `ctx.request.id` in it would
+  a thread an id of its own (A-49). A key with `ctx.invocation.id` in it would
   differ in the invocation that resumes the run, and the callee would run
   twice.
 - `ToolNode` runs no tool call whose id a tool message of the thread already
   answers. Providers give each call an id of its own; a model that repeats
   one, after the error answer of a cut-off call (below), has its call
   skipped.
-- `ctx.suspendable` pauses the run's `ctx.stoppable` scope so the invocation
-  can suspend on a wait. While one tool waits in `ctx.suspendable`, another
-  tool running at the same time is not kept alive by the run's scope: wrap a
-  tool's own long work in `ctx.working` if it may run beside a suspending tool.
-  [Tools](../agents/tools.md) has the details.
 
 ## When things go wrong
 
@@ -278,11 +276,10 @@ when it started ([views](../actors/views.md#what-a-view-sees)).
   model request the step is not stored: the thread holds the message with no
   reply. During a tool the thread holds the model's reply with its tool call,
   unanswered (below). A tool that ignores `config.signal` runs on in the
-  process after the invocation ended. A tool or node that already got `ctx`
-  from `actorContext(config)` before the cancellation, was busy with work of
-  its own, and makes a `ctx.rpc` after it still makes the call and leaves the
-  callee running while the turn has ended cancelled (the runtime's rule for a
-  call made after a delivered cancellation, S-19): check
+  process after the invocation ended. With no call pending at cancellation, the
+  first `ctx.rpc` a tool makes after it rejects before issuing anything; a
+  second `ctx.rpc` made after catching that rejection still issues the call and
+  leaves the callee running while the turn has ended cancelled (S-19): check
   `config.signal?.aborted` before a call that must not happen after a
   cancellation.
 - **A turn left with open tool calls** (cancelled in a tool, or never
@@ -296,45 +293,45 @@ when it started ([views](../actors/views.md#what-a-view-sees)).
 
 ## Exports
 
-| Name                                               | What it is                                                                                                 |
-| -------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `SqlCheckpointSaver(db?, serde?)`                  | LangGraph checkpointer reading `ctx.db` from the run config (or an explicit `db` for direct calls/delete). |
-| `ask(ctx, app, message, { requestId?, thread? }?)` | One retry-safe turn on `app`, inside `ctx.stoppable`, with spans and terminal errors.                      |
-| `messages(db, thread?)`                            | The thread's stored messages in a handler or a view; `[]` for a thread never written.                      |
-| `runConfig(ctx, { thread?, signal? }?)`            | Run config for a compiled graph: thread, actor context, `durability: 'sync'`, signal, and step spans.      |
-| `actorContext(config)`                             | The current invocation's `ActorContext`, read from a tool's or node's run config.                          |
+| Name                                               | What it is                                                                                                                     |
+| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `SqlCheckpointSaver(db?, serde?)`                  | LangGraph checkpointer reading `ctx.db` from the run config (or an explicit `db` for direct calls/delete).                     |
+| `ask(ctx, app, message, { requestId?, thread? }?)` | One retry-safe turn on `app`, keeping model requests alive, with spans and terminal errors.                                    |
+| `messages(db, thread?)`                            | The thread's stored messages in a handler or a view; `[]` for a thread never written.                                          |
+| `runConfig(ctx, { thread?, signal? }?)`            | Run config for a compiled graph: thread, actor context, `durability: 'sync'`, signal (default `cancelSignal`), and step spans. |
+| `actorContext(config)`                             | The current invocation's `ActorContext`, read from a tool's or node's run config.                                              |
 
 ## Your own invoke
 
 For a run `ask` does not make, such as one with its own `recursionLimit` or
-`stream`, wrap `app.invoke` or `app.stream` in `ctx.stoppable` and pass
-`runConfig(ctx, { signal })`:
+`stream`, pass `runConfig(ctx)` (which defaults `signal` to
+`ctx.invocation.cancelSignal` and keeps model requests alive in `ctx.working`):
 
 <!-- from: packages/examples/docs/langgraph-teller.ts#invoke -->
 
 ```ts
-chatInSixSteps: (ctx, message: string) =>
-  ctx.stoppable(async (signal) => {
-    const config = { ...runConfig(ctx, { signal }), recursionLimit: 6 };
-    const state = await app.getState(config);
-    const said: BaseMessage[] = state.values.messages ?? [];
-    const found = said.some((m) => m.id === ctx.request.id);
-    // A retry of a run that finished: its answer.
-    if (found && state.tasks.length === 0) return said.at(-1)!.text;
-    // A retry of a run cut off resumes it (null); a new message has the request id as its id.
-    const input = found ? null : { messages: [new HumanMessage({ id: ctx.request.id, content: message })] };
-    const result = await app.invoke(input, config);
-    return result.messages.at(-1)!.text;
-  }),
+chatInSixSteps: async (ctx, message: string) => {
+  const config = { ...runConfig(ctx), recursionLimit: 6 };
+  const state = await app.getState(config);
+  const said: BaseMessage[] = state.values.messages ?? [];
+  const found = said.some((m) => m.id === ctx.invocation.id);
+  // A retry of a run that finished: its answer.
+  if (found && state.tasks.length === 0) return said.at(-1)!.text;
+  // A retry of a run cut off resumes it (null); a new message has the invocation id as its id.
+  const input = found ? null : { messages: [new HumanMessage({ id: ctx.invocation.id, content: message })] };
+  const result = await app.invoke(input, config);
+  return result.messages.at(-1)!.text;
+},
 ```
 
-`runConfig(ctx, { signal })` sets the thread, passes `ctx` so
-`SqlCheckpointSaver` and `actorContext(config)` reach this invocation, sets
-`durability: 'sync'` so each step is stored before the next, forwards `signal`,
-and attaches the step spans callback. Give the message the request id, and on a
-retry resume with `null`, or a second run of the message starts. This example
-does not answer the tool calls a cut-off turn left open; your own `invoke` has
-to put a `ToolMessage` for each ahead of the new message, as `ask` does.
+`runConfig(ctx)` sets the thread, passes `ctx` so `SqlCheckpointSaver` and
+`actorContext(config)` reach this invocation, sets `durability: 'sync'` so each
+step is stored before the next, forwards `ctx.invocation.cancelSignal` (or an
+explicit `signal`), and attaches the step spans callback (which keeps model
+requests alive). Give the message the request id, and on a retry resume with
+`null`, or a second run of the message starts. This example does not answer the
+tool calls a cut-off turn left open; your own `invoke` has to put a
+`ToolMessage` for each ahead of the new message, as `ask` does.
 
 ## Exactly
 

@@ -15,7 +15,7 @@ const spanned = restate.actor({
   handlers: {
     /** A statement in a span `record`, a transaction in a span `confirm`. */
     place: async (ctx: restate.ActorContext) => {
-      const id = ctx.request.id;
+      const id = ctx.invocation.id;
       await ctx.span('record', () => ctx.db.execute("INSERT INTO orders (id, status) VALUES (?, 'placed')", [id]));
       await ctx.span('confirm', () =>
         ctx.db.transaction(async (tx) => {
@@ -27,21 +27,21 @@ const spanned = restate.actor({
     /** A read in a span `look`, which commits nothing, then a statement outside any span. */
     look: async (ctx: restate.ActorContext) => {
       await ctx.span('look', () => ctx.db.query('SELECT id FROM orders'));
-      await ctx.db.execute("INSERT INTO orders (id, status) VALUES (?, 'looked')", [ctx.request.id]);
+      await ctx.db.execute("INSERT INTO orders (id, status) VALUES (?, 'looked')", [ctx.invocation.id]);
       return 'looked';
     },
     /** A statement started in a span `late`, which ends before the statement does; the handler awaits it after. */
     late: async (ctx: restate.ActorContext) => {
       let statement: Promise<void> | undefined;
       await ctx.span('late', async () => {
-        statement = ctx.db.execute("INSERT INTO orders (id, status) VALUES (?, 'late')", [ctx.request.id]);
+        statement = ctx.db.execute("INSERT INTO orders (id, status) VALUES (?, 'late')", [ctx.invocation.id]);
       });
       await statement;
       return 'late';
     },
     /** A text of two statements in one call, in a span `batch`: both rows land. */
     batch: async (ctx: restate.ActorContext) => {
-      const id = ctx.request.id;
+      const id = ctx.invocation.id;
       await ctx.span('batch', () =>
         ctx.db.execute(
           `INSERT INTO orders (id, status) VALUES ('${id}/a', 'batched'); INSERT INTO orders (id, status) VALUES ('${id}/b', 'batched')`,
@@ -54,10 +54,10 @@ const spanned = restate.actor({
     beside: async (ctx: restate.ActorContext) => {
       const notes = database(ctx.db, 'notes');
       await notes.execute('CREATE TABLE IF NOT EXISTS notes (id TEXT NOT NULL)');
-      await ctx.span('jot', () => notes.execute('INSERT INTO notes (id) VALUES (?)', [ctx.request.id]));
+      await ctx.span('jot', () => notes.execute('INSERT INTO notes (id) VALUES (?)', [ctx.invocation.id]));
       await ctx.span('file', () =>
         notes.transaction(async (tx) => {
-          await tx.execute('INSERT INTO notes (id) VALUES (?)', [`${ctx.request.id}/filed`]);
+          await tx.execute('INSERT INTO notes (id) VALUES (?)', [`${ctx.invocation.id}/filed`]);
         }),
       );
       return 'noted';

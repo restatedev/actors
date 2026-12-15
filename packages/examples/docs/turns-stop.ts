@@ -25,9 +25,9 @@ const assistant = restate.actor({
   handlers: {
     chat: async (ctx, message: string) => {
       // Under the invocation id, the same on every attempt: a retry finds the row, and a view sees it at once.
-      await ctx.db.execute('INSERT OR IGNORE INTO turns (id, message) VALUES (?, ?)', [ctx.request.id, message]);
+      await ctx.db.execute('INSERT OR IGNORE INTO turns (id, message) VALUES (?, ?)', [ctx.invocation.id, message]);
       const answer = await ask(ctx, options, message);
-      await ctx.db.execute('UPDATE turns SET answer = ? WHERE id = ?', [answer, ctx.request.id]);
+      await ctx.db.execute('UPDATE turns SET answer = ? WHERE id = ?', [answer, ctx.invocation.id]);
       return answer;
     },
   },

@@ -33,7 +33,6 @@ function sdkResolution(definition: { name: string }, handler: string, defaults: 
   const service = built.discoveryMetadata.services[0]!;
   const discovered = service.handlers.find((h) => h.name === handler)!;
   return {
-    explicit: execution.explicitCancellation === true,
     defaultSerde: execution.defaultSerde,
     inputSerde: component.serdeMatching(`${handler}/input`),
     outputSerde: component.serdeMatching(`${handler}/output`),
@@ -47,7 +46,6 @@ function sdkResolution(definition: { name: string }, handler: string, defaults: 
 function ours(definition: object, handler: string, defaults: sdk.DefaultServiceOptions = {}) {
   const entry = handlerEntry(definition, handler, defaults)!;
   return {
-    explicit: entry.explicit,
     defaultSerde: entry.defaultSerde,
     inputSerde: entry.inputSerde,
     outputSerde: entry.outputSerde,
@@ -73,7 +71,6 @@ const optioned = restate.actor({
       input: sdk.serde.json,
       asTerminalError: otherTerminal,
       hooks: [otherHook],
-      explicitCancellation: false,
       inactivityTimeout: { seconds: 9 },
     },
     output: { handler: async () => 'ok', output: sdk.serde.json },
@@ -83,7 +80,6 @@ const optioned = restate.actor({
     serde: sdk.serde.binary,
     asTerminalError: terminal,
     hooks: [hook],
-    explicitCancellation: true,
     inactivityTimeout: { seconds: 30 },
   },
 });
@@ -111,7 +107,6 @@ describe('an actor resolves its SDK options as the SDK does for the same definit
       serde: sdk.serde.binary,
       asTerminalError: terminal,
       hooks: [thirdHook],
-      explicitCancellation: true,
       inactivityTimeout: { seconds: 12 },
     };
     for (const [definition, handler] of [
@@ -123,16 +118,21 @@ describe('an actor resolves its SDK options as the SDK does for the same definit
       expect(ours(definition, handler, defaults)).toEqual(sdkResolution(definition, handler, defaults));
     }
     // Not vacuous: the defaults reach an actor that sets nothing.
-    expect(ours(bare, 'plain', defaults)).toMatchObject({ explicit: true, defaultSerde: sdk.serde.binary });
+    expect(ours(bare, 'plain', defaults)).toMatchObject({
+      defaultSerde: sdk.serde.binary,
+      inactivityTimeoutMs: 12_000,
+    });
   });
 });
 
 describe('the SDK options an actor refuses', () => {
-  it("[S-4] state, enableLazyState and onJournalMismatchErrors: on a handler or the actor when it is defined, in the endpoint's default service options once an actor is bound", () => {
+  it("[S-4] state, enableLazyState, onJournalMismatchErrors and explicitCancellation: on a handler, a view or the actor when it is defined, and in the endpoint's default service options once an actor is bound", () => {
     for (const option of [
       { state: { preload: true } },
       { enableLazyState: true },
       { onJournalMismatchErrors: 'fail' },
+      { explicitCancellation: true },
+      { explicitCancellation: false },
     ]) {
       const name = Object.keys(option)[0]!;
       expect(() =>
@@ -141,6 +141,12 @@ describe('the SDK options an actor refuses', () => {
           handlers: { h: { handler: async () => 'ok', ...(option as object) } },
         }),
       ).toThrow(new RegExp(`Refused\\.h: .*${name}`));
+      expect(() =>
+        restate.actor({
+          name: 'Refused',
+          views: { v: { handler: async () => 'ok', ...(option as object) } },
+        }),
+      ).toThrow(new RegExp(`Refused\\.v: .*${name}`));
       expect(() =>
         restate.actor({ name: 'Refused', handlers: { h: async () => 'ok' }, options: option as never }),
       ).toThrow(new RegExp(`Refused: .*${name}`));

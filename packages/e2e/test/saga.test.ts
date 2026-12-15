@@ -54,7 +54,7 @@ const orders = restate.actor({
       // The same on every attempt: a repeated call reaches the invocation the
       // first attempt started.
       const callStep = (service: string, handler: string, step: string) =>
-        ctx.rpc({ service, key: id, handler, input: id, idempotencyKey: `${ctx.request.id}/${step}` });
+        ctx.rpc({ service, key: id, handler, input: id, idempotencyKey: `${ctx.invocation.id}/${step}` });
       const read = () => ctx.db.get<Order>('SELECT status, undo FROM orders WHERE id = ?', [id]);
       const record = (status: Order['status']) =>
         ctx.db.execute('UPDATE orders SET status = ? WHERE id = ?', [status, id]);
@@ -77,8 +77,16 @@ const orders = restate.actor({
           undo = HAPPENED[order.status]!.filter((s) => s !== didNotHappen).join(',');
           await ctx.db.execute("UPDATE orders SET status = 'compensating', undo = ? WHERE id = ?", [undo, id]);
         }
-        for (const s of undo.split(',').filter(Boolean))
-          await callStep(UNDO[s]!.service, UNDO[s]!.handler, `undo-${s}`);
+        for (const s of undo.split(',').filter(Boolean)) {
+          const run = () => callStep(UNDO[s]!.service, UNDO[s]!.handler, `undo-${s}`);
+          try {
+            await run();
+          } catch (error) {
+            // A resumed attempt of a cancelled invocation carries its cancellation to its first ctx.rpc.
+            if (error instanceof CancelledError) await run();
+            else throw error;
+          }
+        }
         await record('compensated');
       };
 
@@ -208,7 +216,7 @@ describe.skipIf(skip)('a saga in an actor, against a Restate server', () => {
     expect(await stored('sc')).toEqual({ status: 'compensated', undo: 'charge,reserve' });
   });
 
-  it('[S-19] e: cancelled while working outside Restate: the next ctx.db call is refused, and it compensates from `started`', async () => {
+  it('[S-19] e: cancelled while working outside Restate: ctx.db succeeds, the next ctx.rpc is refused before issuing, and it compensates', async () => {
     const id = await placing('work-se');
     await until('the work between the steps', () => isWaiting('work/work-se'));
     await admin(id, 'cancel');
@@ -217,12 +225,13 @@ describe.skipIf(skip)('a saga in an actor, against a Restate server', () => {
     open('work/work-se');
     expect((await attach(id)).status).toBe(409);
     expect(caught.get('work-se')).toEqual(['CancelledError']);
-    // The refused `reserved` wrote nothing: compensated from `started`.
+    // `reserved` wrote to ctx.db (which never fails on cancel), then `charge` rejected before issuing anything.
     expect(await made(id)).toEqual([
       'SagaInventory/work-se/reserve inv/reserve',
+      'SagaPayments/work-se/refund inv/undo-charge',
       'SagaInventory/work-se/release inv/undo-reserve',
     ]);
-    expect(await stored('work-se')).toEqual({ status: 'compensated', undo: 'reserve' });
+    expect(await stored('work-se')).toEqual({ status: 'compensated', undo: 'charge,reserve' });
     expect(await outcomes(id)).toEqual(['returned']);
   });
 
@@ -244,8 +253,9 @@ describe.skipIf(skip)('a saga in an actor, against a Restate server', () => {
       'SagaInventory/sf/release inv/undo-reserve',
     ]);
     expect(await stored('sf')).toEqual({ status: 'compensated', undo: 'reserve' });
-    // The first attempt caught the cancellation; the second's first await got it again, carried.
-    expect(caught.get('sf')).toEqual(['CancelledError', 'CancelledError']);
+    // Attempt 1 caught the cancellation; attempt 2 read `compensating` from ctx.db (which never fails on cancel)
+    // and threw TerminalError to resume compensation, where the first ctx.rpc took the carried cancellation.
+    expect(caught.get('sf')).toEqual(['CancelledError', 'TerminalError']);
   });
 
   it('g: a step that fails terminally: only the step before it is undone, and the invocation ends with that failure', async () => {

@@ -21,7 +21,7 @@ const books = restate.actor({
   handlers: {
     transfer: async (ctx, move: { from: number; to: number; amount: number }) => {
       await ctx.db.execute('INSERT OR IGNORE INTO moves VALUES (?, ?, ?, ?)', [
-        ctx.request.id,
+        ctx.invocation.id,
         move.from,
         move.to,
         move.amount,
@@ -46,7 +46,7 @@ const transfer = (ctx: restate.ActorContext): Plugin.Plugin => ({
         options: { codemode: false },
         execute: async (move) => {
           // OpenCode gives a resumed call a new id: key by the invocation, tool name, and explicit effect fields.
-          const idempotencyKey = `${ctx.request.id}:transfer:${move.from}:${move.to}:${move.amount}`;
+          const idempotencyKey = `${ctx.invocation.id}:transfer:${move.from}:${move.to}:${move.amount}`;
           const moved = await ctx.rpc(books, 'main', { idempotencyKey }).transfer(move);
           return { content: moved };
         },

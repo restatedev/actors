@@ -5,7 +5,7 @@
 // slow-langgraph.ts, slow-opencode.ts), each in a process of its own (a check kills one), with
 // a scripted model: no key, no network. Each turn gives its
 // own settings (`Turn` of packages/agents/test/fakes/slow.ts: the model's seconds,
-// a tool round's call or work, `ctx.suspendable`, a model that fails), so one
+// a tool round's call or work, whether a call suspends, a model that fails), so one
 // process serves every check; the environment gives the defaults. What the
 // checks look at: Restate's `sys_invocation` and `sys_journal_events` through
 // the admin `/query`, and what a service reports: the model requests and the
@@ -349,7 +349,7 @@ async function nextMessage(fw: Framework, key: string, text: string) {
 async function keptAlive(fw: Framework) {
   await checkOf(
     fw,
-    '[U-7, S-3, S-8, S-9, A-4, A-35] a model request longer than the inactivity timeout is answered by the first attempt (counted by its ctx.request.id), asked once',
+    '[U-7, S-3, S-8, S-9, A-4, A-35] a model request longer than the inactivity timeout is answered by the first attempt (counted by its ctx.invocation.id), asked once',
     async () => {
       const sent = await send(fw, 'c1', { text: 'Hello c1', seconds: LONG });
       answerOf(await sent.reply, 'the turn');
@@ -411,7 +411,7 @@ async function toolWorks(fw: Framework) {
 async function toolCalls(fw: Framework) {
   await checkOf(
     fw,
-    "[U-7, S-27] a tool's call outlasting the inactivity timeout, not in ctx.suspendable: running meanwhile, one call, one attempt",
+    "[U-7, U-9, S-27] a tool's call outlasting the inactivity timeout, kept alive: running meanwhile, one call, one attempt",
     async () => {
       const sent = await send(fw, 'c4', { text: 'First c4', seconds: SHORT, toolSeconds: LONG });
       await calling(fw, 'c4');
@@ -433,13 +433,10 @@ async function toolCalls(fw: Framework) {
 
 // 5.
 async function toolSuspends(fw: Framework) {
-  const label = byName(fw, {
-    pi: "[U-1, U-2, U-3, S-25, S-28, A-5, A-6] a tool's call in ctx.suspendable: suspended meanwhile, woken by its result, one call, the model not asked again",
-    LangGraph:
-      "[U-2, U-4, U-5, S-25, S-28, A-5, A-6] a tool's call in ctx.suspendable: suspended meanwhile, woken by its result, one call, the model not asked again",
-    OpenCode:
-      "[U-9, U-10, S-25, S-28, A-5, A-6, A-56] a tool's call in ctx.suspendable: suspended meanwhile, woken by its result, resumed with a restart notice and one callee invocation",
-  });
+  const label =
+    fw.name === 'pi'
+      ? "[U-1, U-2, U-3, S-25, S-28, A-5, A-6] a tool's plain ctx.rpc: suspended meanwhile, woken by its result, one call, the model not asked again"
+      : "[U-2, U-4, U-5, S-25, S-28, A-5, A-6] a tool's plain ctx.rpc: suspended meanwhile, woken by its result, one call, the model not asked again";
   await checkOf(fw, label, async () => {
     const sent = await send(fw, 'c5', { text: 'First c5', seconds: SHORT, toolSeconds: LONG, suspends: true });
     await calling(fw, 'c5');
@@ -460,13 +457,6 @@ async function toolSuspends(fw: Framework) {
       1,
       `not asked again for the reply that called the tool: ${brief(records)}`,
     );
-    if (fw.name === 'OpenCode') {
-      assert.equal(
-        requestsOf(records).length,
-        3,
-        `initial request, post-restart re-call, and final answer: ${brief(records)}`,
-      );
-    }
   });
 }
 
@@ -970,7 +960,7 @@ const RETRY = (8 * INACTIVITY) / 3000;
 async function cancelledBetweenAttempts(fw: Framework) {
   await checkOf(
     fw,
-    '[C-8, S-19, S-21, A-13] cancelled while it waits 8 s for a retry: Restate acts on the cancellation once the retry is due, and that attempt starts with it owed: its first database call ends it cancelled, the model never asked',
+    '[C-8, S-21, A-13] cancelled while it waits 8 s for a retry: Restate acts on the cancellation once the retry is due, and that attempt starts with cancelSignal aborted: ask ends it cancelled, the model never asked',
     async () => {
       const sent = await send(fw, 'c19', { text: 'Hello c19', seconds: SHORT, retryAfter: RETRY });
       // Restate 1.8 shows an invocation that waits for its retry as `ready` (or `backing-off`).
@@ -999,7 +989,7 @@ async function cancelledBetweenAttempts(fw: Framework) {
 async function cancelledAfterAnswer(fw: Framework) {
   await checkOf(
     fw,
-    "[C-9] cancelled once ask returned, no scope open: the cancellation is owed, the closure's next ctx.db call takes it, and the closure returns: the invocation answers",
+    '[C-9] cancelled once ask returned: ctx.db calls after ask succeed, and the closure returns: the invocation answers',
     async () => {
       const sent = await send(fw, 'c21', { text: 'Hello c21', seconds: SHORT, holds: true });
       await until('ask returned, and the closure waits', 10_000, async () => (await heldOf(fw, 'c21'))?.returned);
@@ -1012,8 +1002,8 @@ async function cancelledAfterAnswer(fw: Framework) {
       answerOf(await sent.reply, 'the turn');
       assert.deepEqual(
         (await heldOf(fw, 'c21'))?.after,
-        ['CancelledError', 'ok'],
-        "the closure's two database calls after the release: the first takes the owed cancellation",
+        ['ok', 'ok'],
+        "the closure's two database calls after the release: cancellation never fails ctx.db",
       );
       assert.equal(await attempts(fw, sent.id), 1, 'attempts');
     },
@@ -1175,13 +1165,9 @@ async function abortedThenKilled(fw: Framework) {
 async function leftWithRequestIds(fw: Framework) {
   await checkOf(
     fw,
-    byName(fw, {
-      pi: "[C-7, C-10] a run left by an invocation cancelled while suspended on a tool's call, then a new message, both under explicit request ids: the left run is not resumed, the new message answered in one request",
-      LangGraph:
-        "[C-7, C-10, T-26] a run left by an invocation cancelled while suspended on a tool's call, then a new message, both under explicit request ids: the left run is not resumed, the new message answered in one request",
-      OpenCode:
-        "[C-7, C-10] a run left by an invocation cancelled while suspended on a tool's call, then a new message, both under explicit request ids: the left run is not resumed, the new message answered in one request",
-    }),
+    fw.name === 'pi'
+      ? "[C-7, C-10] a run left by an invocation cancelled while suspended on a tool's call, then a new message, both under explicit request ids: the left run is not resumed, the new message answered in one request"
+      : "[C-7, C-10, T-26] a run left by an invocation cancelled while suspended on a tool's call, then a new message, both under explicit request ids: the left run is not resumed, the new message answered in one request",
     async () => {
       const turn = { text: 'First c26', requestId: 'first-c26', seconds: SHORT, toolSeconds: LONG, suspends: true };
       const sent = await send(fw, 'c26', turn);
@@ -1246,11 +1232,11 @@ async function checks(fw: Framework) {
   if (fw.name === 'pi') await notKeptAlive(fw);
   await toolWorks(fw);
   await toolCalls(fw);
-  await toolSuspends(fw);
+  if (fw.name !== 'OpenCode') await toolSuspends(fw);
   await cancelledInRequest(fw);
   await cancelledInCall(fw);
   await cancelledInWork(fw);
-  await cancelledSuspended(fw);
+  if (fw.name !== 'OpenCode') await cancelledSuspended(fw);
   await queued(fw);
   await readWhileRunning(fw);
   await leftTurn(fw);
@@ -1261,7 +1247,7 @@ async function checks(fw: Framework) {
   await cancelledAfterAnswer(fw);
   await twoAsks(fw);
   await twoRequestIds(fw);
-  await leftWithRequestIds(fw);
+  if (fw.name !== 'OpenCode') await leftWithRequestIds(fw);
   // pi's `agent` option and its `configure`.
   if (fw.name === 'pi') await agentChanged(fw);
   await killedInRequest(fw);

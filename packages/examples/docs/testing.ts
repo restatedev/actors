@@ -10,7 +10,7 @@ export const points = restate.actor({
   schema: ['CREATE TABLE awards (id TEXT PRIMARY KEY, points INTEGER NOT NULL)'],
   handlers: {
     award: async (ctx, amount: number) => {
-      await ctx.db.execute('INSERT OR IGNORE INTO awards (id, points) VALUES (?, ?)', [ctx.request.id, amount]);
+      await ctx.db.execute('INSERT OR IGNORE INTO awards (id, points) VALUES (?, ?)', [ctx.invocation.id, amount]);
       const row = await ctx.db.get<{ total: number }>('SELECT sum(points) AS total FROM awards');
       return row?.total ?? 0;
     },

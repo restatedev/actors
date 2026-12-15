@@ -9,7 +9,7 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as restate from '@restatedev/actors';
-import { database, locateScopes, openScope, type Scope } from '@restatedev/actors/internal';
+import { database } from '@restatedev/actors/internal';
 import {
   admin,
   attach,
@@ -43,9 +43,6 @@ const see = (key: string, what: Record<string, unknown>) => {
   list.push(what);
   seen.set(key, list);
 };
-/** The scopes `scoped` opened, by key, as a framework's hooks keep them: a locator finds them. */
-const located = new Map<string, Scope>();
-locateScopes(() => (located.size === 1 ? [...located.values()][0] : undefined));
 
 /** The calls a handler started and left, neither awaited nor caught, by key: a test looks at them afterwards. */
 const left = new Map<string, Promise<unknown>>();
@@ -86,7 +83,7 @@ const NO_INVOCATION = 'inv_1aGuEfH1fC0F1tDaHYyy2FfUD7DhkVvjSl';
 const echo = (ctx: restate.ActorContext, input: unknown) =>
   ctx.rpc({ service: 'SemEcho', key: ctx.key, handler: 'echo', input });
 /** A call the test answers (`held`); with `key`, idempotent. */
-const slow = (ctx: restate.ActorContext, idempotencyKey?: string) =>
+const slow = (ctx: restate.ActorContext | restate.ViewContext, idempotencyKey?: string) =>
   ctx.rpc<string>({ service: 'SemSlow', key: ctx.key, handler: 'wait', input: null, idempotencyKey });
 
 const sem = restate.actor({
@@ -100,46 +97,40 @@ const sem = restate.actor({
       see(ctx.key, {
         ctx,
         db: ctx.db,
-        completed: ctx.request.attemptCompletedSignal,
-        completedAtStart: ctx.request.attemptCompletedSignal.aborted,
-        id: ctx.request.id,
-        attempt: ctx.request.attempt,
+        completed: ctx.invocation.abortSignal,
+        completedAtStart: ctx.invocation.abortSignal.aborted,
+        id: ctx.invocation.id,
+        attempt: ctx.invocation.attempt,
         count,
       });
-      await echo(ctx, ctx.request.attempt);
-      if (ctx.request.attempt === 1) {
+      await echo(ctx, ctx.invocation.attempt);
+      if (ctx.invocation.attempt === 1) {
         await ctx.db.execute("INSERT INTO t VALUES ('one')");
         await gate(`restarts/${ctx.key}`);
       }
       return count;
     },
-    /** Attempt 1 is shut down inside a paused stoppable scope, and runs on after its end. */
+    /** Attempt 1 is shut down with nothing keeping it alive, and runs on after its end. */
     endsWhileRunning: async (ctx: restate.ActorContext) => {
-      if (ctx.request.attempt > 1) return 'second';
+      if (ctx.invocation.attempt > 1) return 'second';
       await ctx.db.values('SELECT 1');
       const order: string[] = [];
-      const completed = ctx.request.attemptCompletedSignal;
-      completed.addEventListener('abort', () => order.push('completed'));
-      let stop: AbortSignal | undefined;
-      await ctx.stoppable(async (signal) => {
-        stop = signal;
-        signal.addEventListener('abort', () => order.push('stop'));
-        await ctx.suspendable(() => aborted(completed));
-      });
-      const reason = completed.reason as Error;
+      const { abortSignal, cancelSignal } = ctx.invocation;
+      abortSignal.addEventListener('abort', () => order.push('abort'));
+      cancelSignal.addEventListener('abort', () => order.push('cancel'));
+      await aborted(abortSignal);
+      const reason = abortSignal.reason as Error;
       let rpcReason: unknown;
       await echo(ctx, 'late').catch((error: unknown) => (rpcReason = error));
       const sent = await said(() => ctx.send({ service: 'SemEcho', key: ctx.key, handler: 'echo', input: 'late' }));
-      const late = await ctx.stoppable(async (signal) => ({ aborted: signal.aborted, same: signal.reason === reason }));
       const first = await said(() => ctx.db.values('SELECT 1'));
       const second = await said(() => ctx.db.values('SELECT 1'));
       see(ctx.key, {
         order,
         reason: reason.name,
-        stopSame: stop?.reason === reason,
+        cancelSame: cancelSignal.reason === reason,
         rpcSame: rpcReason === reason,
         send: sent,
-        late,
         first,
         second,
       });
@@ -147,35 +138,35 @@ const sem = restate.actor({
     },
     /**
      * Attempt 1 opens the actor's database and a second one (`other`), then waits with nothing keeping it alive
-     * until Restate shuts it down. At the end, `when` (inside the abort listener of `attemptCompletedSignal`, a
-     * microtask after it, a macrotask after it, 200 ms after it, or inside the abort listener of the stop signal,
-     * which aborts first), it makes four calls, each before the one before settles: a read, a write and a transaction
-     * on the actor's database, and a write on `other`. With `transaction`, it waits in a transaction body that wrote
-     * a row, and at the end makes a statement in that body and returns: what the statement and the transaction got.
+     * until Restate shuts it down. At the end, `when` (inside the abort listener of `abortSignal`, a microtask after
+     * it, a macrotask after it, 200 ms after it, or inside the abort listener of `cancelSignal`, which aborts first),
+     * it makes four calls, each before the one before settles: a read, a write and a transaction on the actor's
+     * database, and a write on `other`. With `transaction`, it waits in a transaction body that wrote a row, and at
+     * the end makes a statement in that body and returns: what the statement and the transaction got.
      * Attempt 2 returns the rows of both databases.
      */
     callsAfterItsEnd: async (
       ctx: restate.ActorContext,
-      when: 'listener' | 'microtask' | 'macrotask' | 'later' | 'stop' | 'transaction',
+      when: 'listener' | 'microtask' | 'macrotask' | 'later' | 'cancel' | 'transaction',
     ) => {
       const other = database(ctx.db, 'other');
-      if (ctx.request.attempt > 1) {
+      if (ctx.invocation.attempt > 1) {
         return { t: await firsts(ctx.db, 'SELECT v FROM t'), o: await firsts(other, 'SELECT v FROM o') };
       }
       await ctx.db.values('SELECT 1');
       await other.execute('CREATE TABLE IF NOT EXISTS o (v TEXT)');
-      const completed = ctx.request.attemptCompletedSignal;
+      const { abortSignal, cancelSignal } = ctx.invocation;
       if (when === 'transaction') {
         let statement: Promise<string> | undefined;
         const transaction = said(() =>
           ctx.db.transaction(async (tx) => {
             await tx.execute("INSERT INTO t VALUES ('before the end')");
-            await ctx.stoppable(() => ctx.suspendable(() => aborted(completed)));
+            await aborted(abortSignal);
             statement = said(() => tx.execute("INSERT INTO t VALUES ('after the end')"));
             await statement;
           }),
         );
-        await aborted(completed);
+        await aborted(abortSignal);
         await sleep(400);
         see(ctx.key, { steps: [await statement, await transaction] });
         return 'first';
@@ -189,48 +180,43 @@ const sem = restate.actor({
           said(() => other.execute(`INSERT INTO o VALUES ('${when}')`)),
         ];
       };
-      completed.addEventListener(
+      abortSignal.addEventListener(
         'abort',
         () => {
           if (when === 'listener') calls();
           else if (when === 'microtask') queueMicrotask(calls);
-          else if (when !== 'stop') setTimeout(calls, when === 'macrotask' ? 0 : 200);
+          else if (when !== 'cancel') setTimeout(calls, when === 'macrotask' ? 0 : 200);
         },
         { once: true },
       );
-      await ctx.stoppable((signal) => {
-        if (when === 'stop') signal.addEventListener('abort', calls, { once: true });
-        return ctx.suspendable(() => aborted(completed));
-      });
+      if (when === 'cancel') cancelSignal.addEventListener('abort', calls, { once: true });
+      await aborted(abortSignal);
       await sleep(400);
       see(ctx.key, { steps: await Promise.all(steps) });
       return 'first';
     },
     /**
-     * Attempt 1 is shut down with a call pending in a paused stoppable scope,
+     * Attempt 1 is shut down with a call pending outside `ctx.working`,
      * records the order it saw the end in, sends and cancels after it, and
      * runs on until the test lets it go. Attempt 2 reaches the call by its key.
      */
     endsWithCall: async (ctx: restate.ActorContext, victim: string) => {
-      const key = `${ctx.request.id}/held`;
-      if (ctx.request.attempt > 1) {
+      const key = `${ctx.invocation.id}/held`;
+      if (ctx.invocation.attempt > 1) {
         const answer = await slow(ctx, key);
         see(ctx.key, { second: answer, firstSettled: settled.has(ctx.key) });
-        return `${answer} on attempt ${ctx.request.attempt}`;
+        return `${answer} on attempt ${ctx.invocation.attempt}`;
       }
       const order: string[] = [];
-      const completed = ctx.request.attemptCompletedSignal;
-      completed.addEventListener('abort', () => order.push('completed'));
-      const pending = slow(ctx, key).catch((error: unknown) => (order.push('rpc'), error));
-      const rejected = await ctx.stoppable(async (signal) => {
-        signal.addEventListener('abort', () => order.push('stop'));
-        return ctx.suspendable(() => pending);
-      });
+      const { abortSignal, cancelSignal } = ctx.invocation;
+      abortSignal.addEventListener('abort', () => order.push('abort'));
+      cancelSignal.addEventListener('abort', () => order.push('cancel'));
+      const rejected = await slow(ctx, key).catch((error: unknown) => (order.push('rpc'), error));
       const sent = await said(() =>
         ctx.send({ service: 'SemEcho', key: `${ctx.key}-late`, handler: 'echo', input: 'late' }),
       );
       const cancelled = await said(() => ctx.cancel(victim));
-      see(ctx.key, { order, same: rejected === completed.reason, sent, cancelled });
+      see(ctx.key, { order, same: rejected === abortSignal.reason, sent, cancelled });
       await gate(`endsWithCall/${ctx.key}`);
       settled.add(ctx.key);
       return 'first';
@@ -238,86 +224,44 @@ const sem = restate.actor({
     /** Work in `ctx.working` longer than the timeout. */
     works: async (ctx: restate.ActorContext) => {
       await ctx.working(() => sleep(LONG_MS));
-      return ctx.request.attempt;
+      return ctx.invocation.attempt;
     },
-    /** The same work on attempt 1, outside any scope. */
+    /** The same work on attempt 1, outside `ctx.working`. */
     silent: async (ctx: restate.ActorContext) => {
-      if (ctx.request.attempt === 1) await sleep(LONG_MS);
-      return ctx.request.attempt;
+      if (ctx.invocation.attempt === 1) await sleep(LONG_MS);
+      return ctx.invocation.attempt;
     },
-    /** Work in an `openScope` scope, inside `ctx.suspendable`: pinned or not, found by the locator or not. */
-    scoped: async (ctx: restate.ActorContext, input: { pinned: boolean; locate: boolean }) => {
-      if (ctx.request.attempt > 1) return ctx.request.attempt;
-      const scope = openScope(ctx, { pinned: input.pinned });
-      if (input.locate) located.set(ctx.key, scope);
-      try {
-        await ctx.suspendable(() => sleep(LONG_MS));
-      } finally {
-        located.delete(ctx.key);
-        scope.release();
-      }
-      return ctx.request.attempt;
+    /** A call the test answers, awaited inside `ctx.working` or outside it. */
+    keptCall: async (ctx: restate.ActorContext, kept: boolean) => {
+      const invoke = () => slow(ctx, `${ctx.invocation.id}/wait`);
+      const answer = kept ? await ctx.working(invoke) : await invoke();
+      return `${answer} on attempt ${ctx.invocation.attempt}`;
     },
-    /** On attempt 1, `ctx.suspendable` beside a `ctx.working` (`beside`), or outside any scope. */
-    besideOrOutside: async (ctx: restate.ActorContext, beside: boolean) => {
-      if (ctx.request.attempt > 1) return ctx.request.attempt;
-      if (beside) await Promise.all([ctx.working(() => sleep(LONG_MS)), ctx.suspendable(() => sleep(LONG_MS))]);
-      else await ctx.suspendable(() => sleep(LONG_MS));
-      return ctx.request.attempt;
-    },
-    /** A `ctx.working` opened inside a `ctx.suspendable` inside a `ctx.working`. */
-    inner: async (ctx: restate.ActorContext) => {
-      await ctx.working(() => ctx.suspendable(() => ctx.working(() => sleep(LONG_MS))));
-      return ctx.request.attempt;
-    },
-    /** A call the test answers, made inside `ctx.working`, in a `ctx.suspendable` or not. */
-    keptCall: async (ctx: restate.ActorContext, suspendable: boolean) => {
-      const answer = await ctx.working(() =>
-        suspendable ? ctx.suspendable(() => slow(ctx, `${ctx.request.id}/wait`)) : slow(ctx, `${ctx.request.id}/wait`),
-      );
-      return `${answer} on attempt ${ctx.request.attempt}`;
-    },
-    /** A stoppable scope that waits for its signal, stores a row, and throws if `fail`. */
+    /** Work in `ctx.working` that stops on `cancelSignal`, stores a row, and throws if `fail`. */
     stops: async (ctx: restate.ActorContext, fail: boolean) => {
-      await ctx.stoppable(async (signal) => {
+      const signal = ctx.invocation.cancelSignal;
+      await ctx.working(async () => {
         ready.add(ctx.key);
         await aborted(signal);
-        see(ctx.key, { reason: (signal.reason as Error).name });
+        see(ctx.key, { reason: (signal.reason as Error).name, abortAborted: ctx.invocation.abortSignal.aborted });
         await ctx.db.execute("INSERT INTO t VALUES ('stopped')");
         if (fail) throw new Error('stopped');
       });
       return 'answered';
     },
-    /** `explicitCancellation`: the signal aborts; the writes and a call after it land, and the handler answers. */
-    explicit: {
-      explicitCancellation: true,
-      handler: async (ctx: restate.ActorContext) => {
-        await ctx.stoppable(async (signal) => {
-          ready.add(ctx.key);
-          await aborted(signal);
-        });
-        const write = await said(() => ctx.db.execute("INSERT INTO t VALUES ('after')"));
-        const called = await said(() => echo(ctx, 'after'));
-        return `${write},${called}`;
-      },
-    },
-    /** `explicitCancellation` with a call in flight through the cancellation: it answers the handler. */
-    explicitCall: {
-      explicitCancellation: true,
-      handler: async (ctx: restate.ActorContext) => {
-        const pending = slow(ctx, `${ctx.request.id}/held`);
-        await ctx.stoppable(async (signal) => {
-          ready.add(ctx.key);
-          await aborted(signal);
-        });
-        see(ctx.key, { stopped: true });
-        return `${await pending} on attempt ${ctx.request.attempt}`;
-      },
+    /** Only uses `ctx.db`: writes a row after cancellation arrived, then throws a plain retryable Error. */
+    dbOnlyThrows: async (ctx: restate.ActorContext) => {
+      await ctx.working(async () => {
+        ready.add(ctx.key);
+        await gate(`dbOnly/${ctx.key}`);
+      });
+      await ctx.db.execute("INSERT INTO t VALUES ('stored-before-throw')");
+      throw new Error('retryable failure after cancel');
     },
     /**
      * `ctx.working` that the test holds through a cancellation; then what
-     * `next` says: the next database calls, a send first, or a call made
-     * before and not awaited; and a TerminalError of its own if `fail`.
+     * `next` says: database calls, a send and cancel then `ctx.rpc`, an
+     * unawaited call made before, or `ctx.rpc` twice; and a failure if `fail`.
      */
     ignores: async (
       ctx: restate.ActorContext,
@@ -330,42 +274,46 @@ const sem = restate.actor({
         await gate(`ignores/${ctx.key}`);
       });
       const steps: string[] = [];
-      if (input.next === 'rpc') steps.push(await said(() => echo(ctx, 'owed')));
+      if (input.next === 'rpc') {
+        steps.push(await said(() => echo(ctx, 'first')));
+        steps.push(await said(() => echo(ctx, 'second')));
+      }
       if (input.next === 'send') {
         steps.push(await said(() => ctx.send({ service: 'SemEcho', key: ctx.key, handler: 'echo', input: 'x' })));
         steps.push(await said(() => ctx.cancel(NO_INVOCATION)));
       }
       steps.push(await said(() => ctx.db.values('SELECT 1')));
       steps.push(await said(() => ctx.db.values('SELECT 1')));
+      if (input.next === 'send') steps.push(await said(() => echo(ctx, 'after-send')));
       if (unawaited !== undefined) steps.push(String(await unawaited));
       if (input.fail) throw new restate.TerminalError('a failure of its own', { errorCode: 418 });
       return steps.join(',');
     },
     /**
-     * A call the cancellation fails (it is delivered); then, on the same
-     * attempt, a second call it waits for silently. A later attempt answers.
+     * A call the cancellation fails; then, on the same attempt, a second call
+     * it waits for silently. A later attempt answers.
      */
     afterCancel: async (ctx: restate.ActorContext) => {
-      if (ctx.request.attempt > 1) return `attempt ${ctx.request.attempt}`;
+      if (ctx.invocation.attempt > 1) return `attempt ${ctx.invocation.attempt}`;
       const first = await said(() => slow(ctx));
       const second = await ctx.rpc<string>({ service: 'SemSlow', key: `${ctx.key}-b`, handler: 'wait', input: null });
       return `${first},${second}`;
     },
     /** A call it does not await, then a wait outside Restate: silent with the call's result outstanding. */
     unawaitedWait: async (ctx: restate.ActorContext) => {
-      if (ctx.request.attempt === 1) {
+      if (ctx.invocation.attempt === 1) {
         void slow(ctx).catch(() => {});
         await gate(`unawaited/${ctx.key}`);
       }
-      return `attempt ${ctx.request.attempt}`;
+      return `attempt ${ctx.invocation.attempt}`;
     },
     /**
      * Starts a call it neither awaits nor catches, and returns: the call rejects at the attempt's end, unhandled by
-     * it. It keeps the call in `left`, and what `attemptCompletedSignal` aborted with in `seen`.
+     * it. It keeps the call in `left`, and what `abortSignal` aborted with in `seen`.
      */
     startsAndReturns: async (ctx: restate.ActorContext) => {
       left.set(ctx.key, slow(ctx));
-      const completed = ctx.request.attemptCompletedSignal;
+      const completed = ctx.invocation.abortSignal;
       completed.addEventListener('abort', () => see(ctx.key, { end: completed.reason as Error }), { once: true });
       return 'returned';
     },
@@ -385,8 +333,8 @@ const sem = restate.actor({
     },
     /** Attempt 1 fails with a retry delay; attempt 2 answers. */
     retries: async (ctx: restate.ActorContext) => {
-      if (ctx.request.attempt === 1) throw Object.assign(new Error('again'), { retryAfter: { seconds: RETRY_S } });
-      return ctx.request.attempt;
+      if (ctx.invocation.attempt === 1) throw Object.assign(new Error('again'), { retryAfter: { seconds: RETRY_S } });
+      return ctx.invocation.attempt;
     },
     /**
      * Its `asTerminalError` maps `Mapped` to a TerminalError of code 422 and
@@ -402,27 +350,25 @@ const sem = restate.actor({
               (new Error('plain') as restate.TerminalError)
             : undefined,
       handler: async (ctx: restate.ActorContext, what: 'mapped' | 'plain' | 'other') => {
-        if (ctx.request.attempt > 1) return ctx.request.attempt;
+        if (ctx.invocation.attempt > 1) return ctx.invocation.attempt;
         throw what === 'mapped' ? new Mapped('raw') : what === 'plain' ? new Plain('raw') : new Error('again');
       },
     },
     /**
-     * Records why the request's signal and the stop signal (through a scope
-     * left open) aborted: after its value (`value`), or after a retryable
-     * error on attempt 1.
+     * Records why `cancelSignal` and `abortSignal` aborted: after its value (`value`),
+     * or after a retryable error on attempt 1.
      */
     endReason: async (ctx: restate.ActorContext, how: 'value' | 'retryable') => {
-      const signal = ctx.request.attemptCompletedSignal;
-      const stop = openScope(ctx).signal;
-      stop.addEventListener('abort', () =>
-        see(ctx.key, { attempt: ctx.request.attempt, stop: (stop.reason as Error).name }),
+      const { abortSignal, cancelSignal } = ctx.invocation;
+      cancelSignal.addEventListener('abort', () =>
+        see(ctx.key, { attempt: ctx.invocation.attempt, cancel: (cancelSignal.reason as Error).name }),
       );
-      signal.addEventListener('abort', () =>
-        see(ctx.key, { attempt: ctx.request.attempt, reason: (signal.reason as Error).name }),
+      abortSignal.addEventListener('abort', () =>
+        see(ctx.key, { attempt: ctx.invocation.attempt, reason: (abortSignal.reason as Error).name }),
       );
-      if (how === 'retryable' && ctx.request.attempt === 1)
+      if (how === 'retryable' && ctx.invocation.attempt === 1)
         throw Object.assign(new Error('again'), { retryAfter: 100 });
-      return ctx.request.attempt;
+      return ctx.invocation.attempt;
     },
     /** A TerminalError whose code the protocol cannot carry. */
     bigCode: async () => {
@@ -434,6 +380,12 @@ const sem = restate.actor({
   views: {
     rows: async (ctx: restate.ViewContext) => (await ctx.db.values('SELECT v FROM t')).map((r) => r[0]),
     writes: async (ctx: restate.ViewContext) => ctx.db.query("INSERT INTO t VALUES ('view') RETURNING v"),
+    heldView: async (ctx: restate.ViewContext, fail: boolean) => {
+      const rpc = await said(() => slow(ctx));
+      const count = (await ctx.db.values('SELECT count(*) FROM t'))[0]![0] as number;
+      if (fail) throw new Error('view failed after cancel');
+      return `${rpc},${count},${ctx.invocation.cancelSignal.aborted},${ctx.invocation.abortSignal.aborted}`;
+    },
   },
 });
 
@@ -504,32 +456,8 @@ describe.skipIf(skip)('the semantics of an actor handler, against a Restate serv
       expect(await outcomes(await idOf('k2', 'silent'))).toEqual(['restarted', 'returned']);
     });
 
-    it('[S-25][S-26] ctx.suspendable pauses an openScope scope only when a locator finds it, and never a pinned one', async () => {
-      // Found and unpinned: paused, so the attempt is shut down, and restarted (it waits for nothing).
-      expect((await call('Sem/p1/scoped', { pinned: false, locate: true })).body).toBe(2);
-      expect(await outcomes(await idOf('p1', 'scoped'))).toEqual(['restarted', 'returned']);
-      // Found and pinned: kept alive.
-      expect((await call('Sem/p2/scoped', { pinned: true, locate: true })).body).toBe(1);
-      expect(await outcomes(await idOf('p2', 'scoped'))).toEqual(['returned']);
-      // Not found (an openScope scope is in no async context): kept alive.
-      expect((await call('Sem/p3/scoped', { pinned: false, locate: false })).body).toBe(1);
-      expect(await outcomes(await idOf('p3', 'scoped'))).toEqual(['returned']);
-    });
-
-    it('[S-25][S-26] ctx.suspendable beside a ctx.working leaves the attempt alive; outside any scope it just runs, and the silent attempt is restarted', async () => {
-      expect((await call('Sem/b1/besideOrOutside', true)).body).toBe(1);
-      expect(await outcomes(await idOf('b1', 'besideOrOutside'))).toEqual(['returned']);
-      expect((await call('Sem/b2/besideOrOutside', false)).body).toBe(2);
-      expect(await outcomes(await idOf('b2', 'besideOrOutside'))).toEqual(['restarted', 'returned']);
-    });
-
-    it('[S-26] a scope opened inside ctx.suspendable keeps the attempt alive', async () => {
-      expect((await call('Sem/i1/inner')).body).toBe(1);
-      expect(await outcomes(await idOf('i1', 'inner'))).toEqual(['returned']);
-    });
-
     it('[S-27] a call awaited inside ctx.working is kept alive past the timeout, and answers to the same attempt', async () => {
-      const id = await send('Sem/c1/keptCall', false);
+      const id = await send('Sem/c1/keptCall', true);
       await until('the held call', () => held.has('SemSlow/c1'));
       await sleep(LONG_MS);
       await resolveAwakeable(held.get('SemSlow/c1')!, 'paid');
@@ -537,8 +465,8 @@ describe.skipIf(skip)('the semantics of an actor handler, against a Restate serv
       expect(await outcomes(id)).toEqual(['returned']);
     });
 
-    it('[S-11][S-25][S-26][S-27][S-28] the same call inside ctx.suspendable suspends; the answer starts the next attempt, which reaches it by its key', async () => {
-      const id = await send('Sem/c2/keptCall', true);
+    it('[S-11][S-25][S-27][S-28] the same call awaited outside ctx.working suspends; the answer starts the next attempt, which reaches it by its key', async () => {
+      const id = await send('Sem/c2/keptCall', false);
       await until('the suspension', async () => (await outcomes(id)).includes('suspended'));
       await resolveAwakeable(held.get('SemSlow/c2')!, 'paid');
       expect(await attach(id)).toMatchObject({ status: 200, body: 'paid on attempt 2' });
@@ -548,17 +476,16 @@ describe.skipIf(skip)('the semantics of an actor handler, against a Restate serv
   });
 
   describe('the end of an attempt', () => {
-    it('[S-12][S-13][S-14][S-15] at a shutdown the stop signal aborts before the request’s signal, with the one error; afterwards rpc rejects with it, a send is dropped, a new scope is aborted, and the database is closed', async () => {
+    it('[S-12][S-13][S-14][S-15] at a shutdown cancelSignal aborts before abortSignal, with the one error; afterwards rpc rejects with it, a send is dropped, and the database is closed', async () => {
       expect((await call('Sem/e1/endsWhileRunning')).body).toBe('second');
       await until('the first attempt to run on', () => seen.has('e1'));
       const [first] = seen.get('e1')!;
       expect(first).toEqual({
-        order: ['stop', 'completed'],
+        order: ['cancel', 'abort'],
         reason: 'AttemptShutDown',
-        stopSame: true,
+        cancelSame: true,
         rpcSame: true,
         send: 'ok',
-        late: { aborted: true, same: true },
         first: 'Error: the database is closed',
         second: 'AttemptShutDown',
       });
@@ -566,13 +493,13 @@ describe.skipIf(skip)('the semantics of an actor handler, against a Restate serv
       expect(await made(await idOf('e1', 'endsWhileRunning'), 'SemEcho/e1/echo')).toEqual([]);
     });
 
-    it('[S-13][S-14] a database call made after the attempt ended does not run: the first on an open session rejects with "the database is closed", the next with AttemptShutDown, in an abort listener of the stop signal or of the end, or later; in a transaction body, its statement does not run and it does not commit; the next attempt finds nothing written', async () => {
+    it('[S-13][S-14] a database call made after the attempt ended does not run: the first on an open session rejects with "the database is closed", the next with AttemptShutDown, in an abort listener of cancelSignal or abortSignal, or later; in a transaction body, its statement does not run and it does not commit; the next attempt finds nothing written', async () => {
       const whens = [
         ...Array.from({ length: 8 }, () => 'listener' as const),
         ...Array.from({ length: 4 }, () => 'microtask' as const),
         'macrotask' as const,
         'later' as const,
-        ...Array.from({ length: 4 }, () => 'stop' as const),
+        ...Array.from({ length: 4 }, () => 'cancel' as const),
       ];
       const keys = whens.map((when, i) => `x${i}-${when}`);
       const inTransaction = ['y0-transaction', 'y1-transaction'];
@@ -595,13 +522,13 @@ describe.skipIf(skip)('the semantics of an actor handler, against a Restate serv
       expect(answers.map((a) => a.body)).toEqual([...keys, ...inTransaction].map(() => ({ t: [], o: [] })));
     });
 
-    it('[S-12][S-13] with a call pending at a shutdown, the handler sees the stop signal, then the request’s signal, then the call’s rejection, one error; a send and a cancel after it reach nothing; the next attempt runs while the first function still does', async () => {
+    it('[S-12][S-13] with a call pending at a shutdown, the handler sees cancelSignal, then abortSignal, then the call’s rejection, one error; a send and a cancel after it reach nothing; the next attempt runs while the first function still does', async () => {
       const victim = await send('SemSlow/e2-victim/wait');
       await until('the victim waiting', () => held.has('SemSlow/e2-victim'));
       const id = await send('Sem/e2/endsWithCall', victim);
       await until('the first attempt to see its end', () => seen.has('e2'));
       expect(seen.get('e2')![0]).toEqual({
-        order: ['stop', 'completed', 'rpc'],
+        order: ['cancel', 'abort', 'rpc'],
         same: true,
         sent: 'ok',
         cancelled: 'ok',
@@ -689,19 +616,19 @@ describe.skipIf(skip)('the semantics of an actor handler, against a Restate serv
       expect((await call('Sem/x8/mapped', 'other')).body).toBe(2);
     });
 
-    it('[S-12] after the value is written the stop signal and then the request’s signal abort with AttemptShutDown, after a retryable error with AttemptFailed', async () => {
+    it('[S-12] after the value is written cancelSignal and then abortSignal abort with AttemptShutDown, after a retryable error with AttemptFailed', async () => {
       expect((await call('Sem/x5/endReason', 'value')).body).toBe(1);
       await until('the signals of x5', () => (seen.get('x5')?.length ?? 0) === 2);
       expect(seen.get('x5')).toEqual([
-        { attempt: 1, stop: 'AttemptShutDown' },
+        { attempt: 1, cancel: 'AttemptShutDown' },
         { attempt: 1, reason: 'AttemptShutDown' },
       ]);
       expect((await call('Sem/x6/endReason', 'retryable')).body).toBe(2);
       await until('the signals of x6', () => (seen.get('x6')?.length ?? 0) === 4);
       expect(seen.get('x6')).toEqual([
-        { attempt: 1, stop: 'AttemptFailed' },
+        { attempt: 1, cancel: 'AttemptFailed' },
         { attempt: 1, reason: 'AttemptFailed' },
-        { attempt: 2, stop: 'AttemptShutDown' },
+        { attempt: 2, cancel: 'AttemptShutDown' },
         { attempt: 2, reason: 'AttemptShutDown' },
       ]);
     });
@@ -751,78 +678,89 @@ describe.skipIf(skip)('the semantics of an actor handler, against a Restate serv
       open('unawaited/u1');
     });
 
-    it('[S-15][S-18][S-22] the stop signal aborts with the CancelledError; the stop is stored, and a handler that then fails ends as cancelled', async () => {
+    it('[S-15][S-18][S-22] cancelSignal aborts with CancelledError without firing abortSignal; the write made as work stops is stored, and throwing ends cancelled', async () => {
       const id = await send('Sem/n1/stops', true);
-      await until('the stoppable scope', () => ready.has('n1'));
+      await until('the work in ctx.working', () => ready.has('n1'));
       await admin(id, 'cancel');
       expect((await attach(id)).status).toBe(409);
-      expect(seen.get('n1')).toEqual([{ reason: 'CancelledError' }]);
+      expect(await outcomes(id)).toEqual(['returned']);
+      expect(seen.get('n1')).toEqual([{ reason: 'CancelledError', abortAborted: false }]);
       expect(await rows('n1')).toEqual(['stopped']);
     });
 
-    it('[S-18][S-22] a handler that answers once its stoppable work stopped answers: the cancellation was delivered', async () => {
+    it('[S-18][S-22] a handler that returns after stopping on cancelSignal answers with its value', async () => {
       const id = await send('Sem/n2/stops', false);
-      await until('the stoppable scope', () => ready.has('n2'));
+      await until('the work in ctx.working', () => ready.has('n2'));
       await admin(id, 'cancel');
       expect(await attach(id)).toMatchObject({ status: 200, body: 'answered' });
+      expect(await rows('n2')).toEqual(['stopped']);
     });
 
-    it('[S-17] with explicitCancellation the signal aborts and nothing else: the write and the call after it land, and the handler answers', async () => {
-      const id = await send('Sem/n3/explicit');
-      await until('the stoppable scope', () => ready.has('n3'));
+    it('[S-20][S-22] a cancelled handler that only writes to ctx.db and throws a plain Error ends cancelled without retry, and its write is stored', async () => {
+      const id = await send('Sem/n-db/dbOnlyThrows');
+      await until('the held work', () => ready.has('n-db') && isWaiting('dbOnly/n-db'));
       await admin(id, 'cancel');
-      expect(await attach(id)).toMatchObject({ status: 200, body: 'ok,ok' });
-      expect(await rows('n3')).toEqual(['after']);
+      await sleep(1_000);
+      open('dbOnly/n-db');
+      expect((await attach(id)).status).toBe(409);
+      expect(await outcomes(id)).toEqual(['returned']);
+      expect(await rows('n-db')).toEqual(['stored-before-throw']);
     });
 
-    it('[S-17] with explicitCancellation a call in flight through the cancellation is not rejected or cancelled: it answers the handler', async () => {
-      const id = await send('Sem/n8/explicitCall');
-      await until('the held call and the stoppable scope', () => held.has('SemSlow/n8') && ready.has('n8'));
-      await admin(id, 'cancel');
-      await until('the stop signal', () => seen.has('n8'));
-      await resolveAwakeable(held.get('SemSlow/n8')!, 'answered');
-      expect(await attach(id)).toMatchObject({ status: 200, body: expect.stringMatching(/^answered on attempt \d$/) });
-      const [callee, ...more] = await made(id, 'SemSlow/n8/wait');
-      expect(more).toEqual([]);
-      expect(callee).toMatchObject({ status: 'completed' });
-      expect(callee!.completion_failure ?? null).toBeNull();
-    });
-
-    it('[S-19][S-22] work in ctx.working runs to its end; the next database call fails with the CancelledError, the one after works, and the handler answers', async () => {
+    it('[S-20][S-22] cancellation never fails ctx.db; a handler that returns answers', async () => {
       const id = await send('Sem/n4/ignores', { next: 'db' });
       await cancelWhileHeld(id, 'n4');
-      expect(await attach(id)).toMatchObject({ status: 200, body: 'CancelledError,ok' });
+      expect(await attach(id)).toMatchObject({ status: 200, body: 'ok,ok' });
     });
 
-    it('[S-19][S-22] a handler that fails after the cancellation reached it ends as cancelled, whatever it threw', async () => {
+    it('[S-22] a handler that throws after cancellation arrived ends as cancelled, whatever it threw', async () => {
       const id = await send('Sem/n5/ignores', { next: 'db', fail: true });
       await cancelWhileHeld(id, 'n5');
       expect((await attach(id)).status).toBe(409);
+      expect(await outcomes(id)).toEqual(['returned']);
     });
 
-    it('[S-19] an owed cancellation refuses the next ctx.rpc before it is made: no callee; the database calls after it work', async () => {
+    it('[S-19] with no call pending at a cancellation, the next ctx.rpc rejects before issuing anything and the one after works; ctx.db works', async () => {
       const id = await send('Sem/n9/ignores', { next: 'rpc' });
       await cancelWhileHeld(id, 'n9');
-      expect(await attach(id)).toMatchObject({ status: 200, body: 'CancelledError,ok,ok' });
-      expect(await made(id, 'SemEcho/n9/echo')).toEqual([]);
+      expect(await attach(id)).toMatchObject({ status: 200, body: 'CancelledError,ok,ok,ok' });
+      expect(await made(id, 'SemEcho/n9/echo')).toHaveLength(1);
     });
 
-    it('[S-20][S-36] a send and a cancel do not take an owed cancellation: the database call after them does', async () => {
+    it('[S-20][S-36] a send, a cancel and ctx.db do not fail on cancellation: the next ctx.rpc after them takes it', async () => {
       const id = await send('Sem/n6/ignores', { next: 'send' });
       await cancelWhileHeld(id, 'n6');
-      expect(await attach(id)).toMatchObject({ status: 200, body: 'ok,ok,CancelledError,ok' });
+      expect(await attach(id)).toMatchObject({ status: 200, body: 'ok,ok,ok,ok,CancelledError' });
       // The caller's answer can come before the send's invocation shows in Restate's tables: wait for it, then count.
       await until('the send’s invocation', async () => (await made(id, 'SemEcho/n6/echo')).length > 0);
       expect(await made(id, 'SemEcho/n6/echo')).toHaveLength(1);
     });
 
-    it('[S-18][S-23] a call the handler does not await takes the cancellation, and is cancelled: the next database call is not failed', async () => {
+    it('[S-18][S-23] a call the handler does not await takes the cancellation, and is cancelled; ctx.db after it succeeds', async () => {
       const id = await send('Sem/n7/ignores', { next: 'unawaited' });
       await until('the held call', () => held.has('SemSlow/n7'));
       await cancelWhileHeld(id, 'n7');
       expect(await attach(id)).toMatchObject({ status: 200, body: 'ok,ok,CancelledError' });
       await until('the callee cancelled', async () => (await made(id, 'SemSlow/n7/wait'))[0]?.status === 'completed');
       expect((await made(id, 'SemSlow/n7/wait'))[0]!.completion_failure).toMatch(/409|[Cc]ancel/);
+    });
+
+    it('[S-5][S-18][S-20][S-22] a view follows the same cancellation rules: ctx.rpc rejects, ctx.db succeeds, throwing ends cancelled and returning answers', async () => {
+      const failing = await send('Sem/v-cancel/heldView', true);
+      await until('the held view call', () => held.has('SemSlow/v-cancel'));
+      await admin(failing, 'cancel');
+      expect((await attach(failing)).status).toBe(409);
+      expect(await outcomes(failing)).toEqual(['returned']);
+      await until(
+        'view callee cancelled',
+        async () => (await made(failing, 'SemSlow/v-cancel/wait'))[0]?.status === 'completed',
+      );
+      expect((await made(failing, 'SemSlow/v-cancel/wait'))[0]!.completion_failure).toMatch(/409|[Cc]ancel/);
+
+      const returning = await send('Sem/v-cancel-ok/heldView', false);
+      await until('the held view call', () => held.has('SemSlow/v-cancel-ok'));
+      await admin(returning, 'cancel');
+      expect(await attach(returning)).toMatchObject({ status: 200, body: 'CancelledError,0,true,false' });
     });
   });
 });

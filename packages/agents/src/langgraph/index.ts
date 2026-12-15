@@ -13,7 +13,7 @@ const RETRYABLE_4XX = new Set([408, 409, 425, 429]);
 const ABORTED = 'aborted';
 
 export interface AskOptions {
-  /** Message id (`HumanMessage.id`). Default: `ctx.request.id`. */
+  /** Message id (`HumanMessage.id`). Default: `ctx.invocation.id`. */
   requestId?: string;
   /** Thread id. Default: `'main'`. */
   thread?: string;
@@ -25,7 +25,7 @@ class SpanHandler extends BaseCallbackHandler {
   override awaitHandlers = true;
   readonly #ctx: restate.ActorContext;
   readonly #signal: AbortSignal | undefined;
-  readonly #open = new Map<string, (failure?: string) => void>();
+  readonly #open = new Map<string, { end: (failure?: string) => void; release?: () => Promise<void> }>();
   #closed = false;
   readonly llmErrors = new Set<unknown>();
 
@@ -41,46 +41,61 @@ class SpanHandler extends BaseCallbackHandler {
   }
 
   #isAttemptEnded(): boolean {
-    return Boolean(this.#ctx.request.attemptCompletedSignal.aborted || (this.#signal?.aborted && !this.#isCancelled()));
+    return Boolean(this.#ctx.invocation.abortSignal.aborted || (this.#signal?.aborted && !this.#isCancelled()));
+  }
+
+  #drainOpen(fallback?: string): Promise<void>[] {
+    const releasing: Promise<void>[] = [];
+    const cancelled = this.#isCancelled();
+    const ended = !cancelled && this.#isAttemptEnded();
+    for (const { end, release } of this.#open.values()) {
+      if (release !== undefined) releasing.push(release());
+      if (cancelled) end(ABORTED);
+      else if (!ended && fallback !== undefined) end(fallback);
+    }
+    this.#open.clear();
+    return releasing;
   }
 
   readonly #onAbort = () => {
-    if (this.#closed) return;
-    if (this.#isCancelled()) {
-      for (const end of this.#open.values()) end(ABORTED);
-      this.#open.clear();
-    } else if (this.#isAttemptEnded()) {
-      this.#open.clear();
-    }
+    if (!this.#closed) void this.#drainOpen();
   };
 
-  #start(runId: string, name: string) {
+  #start(runId: string, name: string, keepAlive = false) {
     if (this.#closed || this.#signal?.aborted || this.#open.has(runId)) return;
     const ended = Promise.withResolvers<void>();
-    this.#open.set(runId, (failure) => (failure === undefined ? ended.resolve() : ended.reject(new Error(failure))));
+    const end = (failure?: string) => (failure === undefined ? ended.resolve() : ended.reject(new Error(failure)));
     this.#ctx.span(name, () => ended.promise).catch(() => undefined);
+    let release: (() => Promise<void>) | undefined;
+    if (keepAlive) {
+      const keep = Promise.withResolvers<void>();
+      const done = this.#ctx.working(() => keep.promise).catch(() => undefined);
+      release = () => {
+        keep.resolve();
+        return done;
+      };
+    }
+    this.#open.set(runId, { end, release });
   }
 
-  #end = (_out: unknown, runId: string) => {
-    if (this.#closed) return;
-    if (this.#isAttemptEnded() && !this.#isCancelled()) {
-      this.#open.delete(runId);
-      return;
-    }
-    this.#open.get(runId)?.();
+  #finish(runId: string, failure?: string, forceCancelled = false): Promise<void> | undefined {
+    if (this.#closed) return undefined;
+    const entry = this.#open.get(runId);
+    if (entry === undefined) return undefined;
     this.#open.delete(runId);
-  };
+    const done = entry.release?.();
+    const cancelled = forceCancelled || this.#isCancelled();
+    if (!cancelled && this.#isAttemptEnded()) return done;
+    entry.end(cancelled ? ABORTED : failure);
+    return done;
+  }
 
-  #fail = (error: unknown, runId: string) => {
-    if (this.#closed) return;
-    const cancelled = this.#isCancelled() || error instanceof restate.CancelledError;
-    if (!cancelled && this.#isAttemptEnded()) {
-      this.#open.delete(runId);
-      return;
-    }
+  #end = (_out: unknown, runId: string): Promise<void> | undefined => this.#finish(runId);
+
+  #fail = (error: unknown, runId: string): Promise<void> | undefined => {
     const text = error instanceof Error ? error.message || error.name : String(error);
-    this.#open.get(runId)?.(cancelled ? ABORTED : text.length > 1000 ? `${text.slice(0, 1000)}…` : text);
-    this.#open.delete(runId);
+    const bounded = text.length > 1000 ? `${text.slice(0, 1000)}…` : text;
+    return this.#finish(runId, bounded, error instanceof restate.CancelledError);
   };
 
   #model = (
@@ -94,15 +109,15 @@ class SpanHandler extends BaseCallbackHandler {
   ) => {
     const provider = typeof meta?.ls_provider === 'string' ? meta.ls_provider : (llm?.id?.at(-1) ?? 'unknown');
     const model = meta?.ls_model_name;
-    this.#start(runId, typeof model === 'string' ? `model ${provider}/${model}` : `model ${provider}`);
+    this.#start(runId, typeof model === 'string' ? `model ${provider}/${model}` : `model ${provider}`, true);
   };
 
   override handleChatModelStart = this.#model;
   override handleLLMStart = this.#model;
   override handleLLMEnd = this.#end;
-  override handleLLMError = (error: unknown, runId: string) => {
+  override handleLLMError = (error: unknown, runId: string): Promise<void> | undefined => {
     this.llmErrors.add(error);
-    this.#fail(error, runId);
+    return this.#fail(error, runId);
   };
   override handleToolEnd = this.#end;
   override handleToolError = this.#fail;
@@ -138,36 +153,26 @@ class SpanHandler extends BaseCallbackHandler {
     this.#start(runId, `node ${node}`);
   }
 
-  close() {
+  async close() {
     if (this.#closed) return;
     this.#closed = true;
     this.#signal?.removeEventListener('abort', this.#onAbort);
-    if (this.#isCancelled()) {
-      for (const end of this.#open.values()) end(ABORTED);
-      this.#open.clear();
-      return;
-    }
-    if (this.#isAttemptEnded()) {
-      // Attempt ended: leave open spans without an end in this attempt's record.
-      this.#open.clear();
-      return;
-    }
-    for (const end of this.#open.values()) end('not ended');
-    this.#open.clear();
+    await Promise.all(this.#drainOpen('not ended'));
   }
 }
 
-/** Run config for a compiled graph: thread, actor context, sync durability, stop signal, and spans. */
+/** Run config for a compiled graph: thread, actor context, sync durability, cancel signal, model keep-alive, and spans. */
 export function runConfig(
   ctx: restate.ActorContext,
   options?: { thread?: string; signal?: AbortSignal },
 ): RunnableConfig & { durability: 'sync'; callbacks: BaseCallbackHandler[] } {
+  const signal = options?.signal ?? ctx.invocation.cancelSignal;
   const configurable = { thread_id: options?.thread ?? 'main', [CONTEXT]: ctx };
   return {
     configurable,
     durability: 'sync',
-    ...(options?.signal ? { signal: options.signal } : {}),
-    callbacks: [new SpanHandler(ctx, options?.signal)],
+    signal,
+    callbacks: [new SpanHandler(ctx, signal)],
   };
 }
 
@@ -230,34 +235,33 @@ export async function ask(
   message: string,
   options?: AskOptions,
 ): Promise<string> {
-  const requestId = options?.requestId ?? ctx.request.id;
-  return ctx.stoppable(async (signal) => {
+  const signal = ctx.invocation.cancelSignal;
+  const requestId = options?.requestId ?? ctx.invocation.id;
+  if (signal.aborted) throw signal.reason;
+  const config = runConfig(ctx, { thread: options?.thread, signal });
+  const handler = config.callbacks[0] as SpanHandler;
+  try {
+    const state = await app.getState(config);
     if (signal.aborted) throw signal.reason;
-    const config = runConfig(ctx, { thread: options?.thread, signal });
-    const handler = config.callbacks[0] as SpanHandler;
-    try {
-      const state = await app.getState(config);
-      if (signal.aborted) throw signal.reason;
-      const said = (state.values.messages ?? []) as BaseMessage[];
-      const at = said.findIndex((m) => m.getType() === 'human' && m.id === requestId);
-      const last = said.findLastIndex((m) => m.getType() === 'human');
-      if (at >= 0 && at === last && state.tasks.length > 0) {
-        return lastMessageText((await app.invoke(null, config)).messages);
-      }
-      if (at >= 0) {
-        const next = said.findIndex((m, i) => i > at && m.getType() === 'human');
-        const reply = next < 0 ? said.at(-1) : said[next - 1];
-        if (reply === undefined) throw new restate.TerminalError('graph stored no reply');
-        return reply.text;
-      }
-      const input = { messages: [...answersToOpenCalls(said), new HumanMessage({ id: requestId, content: message })] };
-      return lastMessageText((await app.invoke(input, config)).messages);
-    } catch (error) {
-      throw terminalOf(error, handler.llmErrors) ?? error;
-    } finally {
-      handler.close();
+    const said = (state.values.messages ?? []) as BaseMessage[];
+    const at = said.findIndex((m) => m.getType() === 'human' && m.id === requestId);
+    const last = said.findLastIndex((m) => m.getType() === 'human');
+    if (at >= 0 && at === last && state.tasks.length > 0) {
+      return lastMessageText((await app.invoke(null, config)).messages);
     }
-  });
+    if (at >= 0) {
+      const next = said.findIndex((m, i) => i > at && m.getType() === 'human');
+      const reply = next < 0 ? said.at(-1) : said[next - 1];
+      if (reply === undefined) throw new restate.TerminalError('graph stored no reply');
+      return reply.text;
+    }
+    const input = { messages: [...answersToOpenCalls(said), new HumanMessage({ id: requestId, content: message })] };
+    return lastMessageText((await app.invoke(input, config)).messages);
+  } catch (error) {
+    throw terminalOf(error, handler.llmErrors) ?? error;
+  } finally {
+    await handler.close();
+  }
 }
 
 /** Read a thread's stored messages in a handler or a view; returns `[]` for a thread never written. */

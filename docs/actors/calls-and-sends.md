@@ -14,13 +14,13 @@ records it:
 ```ts
 async function place(ctx: restate.ActorContext, { sku, qty }: Order) {
   // A typed client. An actor takes its key; the options apply to every call the client makes.
-  const options = { idempotencyKey: `${ctx.request.id}:reserve` };
+  const options = { idempotencyKey: `${ctx.invocation.id}:reserve` };
   const reserved = await ctx.rpc(stock, sku, options).reserve({ order: ctx.key, qty });
   if (!reserved) throw new restate.TerminalError(`no ${sku} left`);
   await ctx.db.transaction(async (tx) => {
     // A retry finds the order committed, with its send: it sends nothing more.
-    if (await tx.get('SELECT 1 FROM orders WHERE id = ?', [ctx.request.id])) return;
-    await tx.execute('INSERT INTO orders (id, sku, qty) VALUES (?, ?, ?)', [ctx.request.id, sku, qty]);
+    if (await tx.get('SELECT 1 FROM orders WHERE id = ?', [ctx.invocation.id])) return;
+    await tx.execute('INSERT INTO orders (id, sku, qty) VALUES (?, ?, ?)', [ctx.invocation.id, sku, qty]);
     // Made once this transaction commits, and never if it rolls back.
     tx.send(orders, ctx.key, { delay: { minutes: 30 } }).expire();
   });
@@ -37,13 +37,13 @@ async function expire(ctx: restate.ActorContext) {
   const order = await ctx.db.get<{ sku: string }>('SELECT sku FROM orders');
   if (order === undefined) return;
   // A one-way message, made at once. With its key, Restate drops the repeat a retry makes.
-  ctx.send(stock, order.sku, { idempotencyKey: `${ctx.request.id}:release` }).release(ctx.key);
+  ctx.send(stock, order.sku, { idempotencyKey: `${ctx.invocation.id}:release` }).release(ctx.key);
   // A target known only at run time: untyped, and JSON unless you pass serdes. Keyed too, for the same reason.
   ctx.send({
     service: 'audit',
     handler: 'record',
     input: `expired ${ctx.key}`,
-    idempotencyKey: `${ctx.request.id}:audit`,
+    idempotencyKey: `${ctx.invocation.id}:audit`,
   });
   // Last: a retry after this finds no order and sends nothing; one before it sends again, under the same keys.
   await ctx.db.execute('DELETE FROM orders');
@@ -97,8 +97,8 @@ sequenceDiagram
 
 ## Idempotency keys
 
-- Build a key from a stable id (`ctx.request.id`, or an id from the input) and what the call is for, as
-  `${ctx.request.id}:reserve` does.
+- Build a key from a stable id (`ctx.invocation.id`, or an id from the input) and what the call is for, as
+  `${ctx.invocation.id}:reserve` does.
 - Restate scopes a key to the target handler, and keeps it for the target's idempotency retention, one day by default.
 - A key names one call. Two calls of the same handler through one keyed client are one invocation: make a client per
   call.

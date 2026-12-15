@@ -69,7 +69,7 @@ sequenceDiagram
     participant DB as alice's database
     participant M as the model
     C->>H: assistant/alice/chat
-    H->>DB: store the message under ctx.request.id
+    H->>DB: store the message under ctx.invocation.id
     H->>M: model request, with the conversation
     M-->>H: reply
     H->>DB: store the reply

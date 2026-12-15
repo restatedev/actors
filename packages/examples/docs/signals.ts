@@ -24,13 +24,13 @@ async function collect(ctx: restate.ActorContext, voters: number) {
   for (;;) {
     const tally = await ctx.db.query<{ choice: string; votes: number }>(
       'SELECT choice, count(*) AS votes FROM votes WHERE invocation = ? GROUP BY choice ORDER BY choice',
-      [ctx.request.id],
+      [ctx.invocation.id],
     );
     if (tally.reduce((counted, row) => counted + row.votes, 0) === voters) return tally;
     const { voter, choice } = await votes.readAt(position);
     // One vote per voter: a vote sent again, or read again by a later attempt, inserts nothing.
     await ctx.db.execute('INSERT OR IGNORE INTO votes (invocation, voter, choice) VALUES (?, ?, ?)', [
-      ctx.request.id,
+      ctx.invocation.id,
       voter,
       choice,
     ]);

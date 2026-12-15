@@ -32,7 +32,7 @@ const transfer = (ctx: restate.ActorContext): Plugin.Plugin => ({
         options: { codemode: false },
         execute: async (move) => {
           // Key by the invocation, tool name, and explicit effect fields: OpenCode gives a resumed call a new id.
-          const idempotencyKey = `${ctx.request.id}:transfer:${move.from}:${move.to}:${move.amount}`;
+          const idempotencyKey = `${ctx.invocation.id}:transfer:${move.from}:${move.to}:${move.amount}`;
           const moved = await ctx.rpc(books, 'main', { idempotencyKey }).transfer(move);
           return { content: moved };
         },
@@ -66,7 +66,7 @@ const teller = restate.actor({
     confirm: async (ctx, message: string) => {
       const answer = await ask(ctx, options, message);
       const check = await ask(ctx, options, 'In one line: which accounts and amounts did you just move?', {
-        requestId: `${ctx.request.id}:check`,
+        requestId: `${ctx.invocation.id}:check`,
       });
       return { answer, check };
     },

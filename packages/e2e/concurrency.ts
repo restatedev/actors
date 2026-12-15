@@ -65,14 +65,14 @@ const helper = restate.service({
 
 const attempts = new Map<string, number>();
 const attempt = (ctx: restate.ActorContext | restate.ViewContext) => {
-  const id = ctx.request.id;
+  const id = ctx.invocation.id;
   attempts.set(id, (attempts.get(id) ?? 0) + 1);
   return () => attempts.get(id);
 };
 // A call to the helper, idempotent across attempts: a retried or resumed
 // attempt reaches the call the first one made.
 const slow = (ctx: restate.ActorContext, args: Slow) =>
-  ctx.rpc(helper, { idempotencyKey: `${ctx.request.id}:${args.tag}` }).slow(args);
+  ctx.rpc(helper, { idempotencyKey: `${ctx.invocation.id}:${args.tag}` }).slow(args);
 /** A wait of `ms`, as a call. */
 const pause = (ctx: restate.ActorContext, tag: string, ms: number) => slow(ctx, { tag, ms });
 
@@ -119,7 +119,7 @@ const conc = restate.actor({
     },
 
     eagerCall: async (ctx) => {
-      const tag = `eager-${ctx.request.id}`;
+      const tag = `eager-${ctx.invocation.id}`;
       void slow(ctx, { tag, ms: 10, value: 1 }); // not awaited
       await pause(ctx, 'eager-wait', 500);
       return reached.has(tag);
@@ -267,14 +267,9 @@ const database = restate.actor({
     },
 
     // Cancels itself inside its transaction, then compensates in its database.
-    // The cancellation reaches one await of the handler's, once, as in any
-    // handler. A call of the database that it fails did nothing, and one
-    // already under way when it arrives runs to its end: so the transaction,
-    // which issued the cancellation, committed and its mark is sent though
-    // nothing invokes this key again; and the compensation is stored exactly
-    // once, by the call itself or, where the cancellation reached that call,
-    // by making it again. A cancelled call that had landed would show as a
-    // second row.
+    // A cancellation never fails ctx.db, so the transaction commits, its mark
+    // is sent though nothing invokes this key again, and the compensation is
+    // stored once; the cancellation then fails the next ctx.rpc once.
     // The result: how many awaits failed with the cancellation.
     cancelledCommit: async (ctx, i: number) => {
       let cancellations = 0;
@@ -294,11 +289,10 @@ const database = restate.actor({
         ctx.db.transaction(async (tx) => {
           await tx.execute('INSERT INTO t VALUES (?)', [i]);
           tx.send({ service: 'Db', key: 'cancel-marks', handler: 'mark', input: i });
-          ctx.cancel(ctx.request.id);
+          ctx.cancel(ctx.invocation.id);
         }),
       );
-      const compensate = () => ctx.db.execute('INSERT INTO t VALUES (?)', [-1 - i]);
-      if (await counting(compensate)) await compensate();
+      await counting(() => ctx.db.execute('INSERT INTO t VALUES (?)', [-1 - i]));
       await counting(() => pause(ctx, `cancelled-${i}`, 500)); // by now, the cancellation came
       return cancellations;
     },
@@ -443,7 +437,7 @@ await check('an operation starts without an await', async () => {
 });
 
 await check(
-  "a handler's context: the key, the request, the database, calls, cancel, the three scopes, span and the invocation",
+  "a handler's context: the key, the invocation, the database, calls, cancel, working, span and invocationOf",
   async () => {
     assert.deepEqual((await call('Concurrency/context/context')).value, [
       'cancel',
@@ -451,12 +445,9 @@ await check(
       'invocation',
       'invocationOf',
       'key',
-      'request',
       'rpc',
       'send',
       'span',
-      'stoppable',
-      'suspendable',
       'working',
     ]);
   },

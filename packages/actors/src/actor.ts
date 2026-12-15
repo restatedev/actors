@@ -1,26 +1,58 @@
 // Actors on Restate: the state of each key is a SQL database. Handlers
 // run one at a time per key, and views run beside them. Each gets a context
-// with the key, the request, the database and calls.
+// with the key, the invocation, the database and calls.
 import * as restate from '@restatedev/restate-sdk';
-import {
-  type Duration,
-  millisOrDurationToMillis,
-  type Serde,
-  type VirtualObjectDefinition,
-} from '@restatedev/restate-sdk-core';
+import { millisOrDurationToMillis, type Serde, type VirtualObjectDefinition } from '@restatedev/restate-sdk-core';
 import { type Rpc, rpcOf, type Send, sendOf } from './calls.ts';
-import type { DatabaseReader, Stoppable, Suspendable, Working } from './database.ts';
+import type { DatabaseReader, Working } from './database.ts';
 import { ensureOf, ensuring, Schema, type Step } from './schema.ts';
 import { patchEndpoint } from './endpoint.ts';
 import { type AttemptDriver, quiet } from './driver.ts';
 import type { AttemptHost } from './host.ts';
 import { Link } from './link.ts';
 import { type Database, Attempt, type ActorConfig } from './session.ts';
-import type { Scope } from './stop.ts';
 import { QUERY_HANDLER, runQuery } from './query.ts';
 
-/** An actor's request: the SDK's, with the number of the attempt, from 1. */
-export type ActorRequest = restate.Request & { readonly attempt: number };
+/** Which service, handler and (if keyed) key this invocation targets. */
+export interface InvocationTarget {
+  readonly service: string;
+  readonly handler: string;
+  readonly key?: string;
+  toString(): string;
+}
+
+/**
+ * Everything about this invocation available to both handlers and views: its
+ * identity, how it was submitted, and its lifetime signals.
+ */
+export interface ViewInvocation {
+  /** The invocation id; the same on every attempt. */
+  readonly id: string;
+  /** The service, handler and (if keyed) key invoked. */
+  readonly target: InvocationTarget;
+  /** The attempt's number: 1, 2, 3, … */
+  readonly attempt: number;
+  /** The headers submitted with the invocation. */
+  readonly headers: ReadonlyMap<string, string>;
+  /** Restate's per-attempt headers (such as trace context). */
+  readonly attemptHeaders: ReadonlyMap<string, string | string[] | undefined>;
+  /** The raw input bytes. */
+  readonly body: Uint8Array;
+  /** The idempotency key the invocation was submitted with, if any. */
+  readonly idempotencyKey: string | undefined;
+  /** The scope the invocation was submitted with, if any. */
+  readonly scope: string | undefined;
+  /** The concurrency limit key the invocation was submitted with, if any. */
+  readonly limitKey: string | undefined;
+  /** Aborts when the attempt is over, with what ended it. */
+  readonly abortSignal: AbortSignal;
+  /**
+   * Aborts once: with a `CancelledError` when Restate cancels the invocation,
+   * or with what ended the attempt if that comes first. When an attempt ends,
+   * fires before `abortSignal`.
+   */
+  readonly cancelSignal: AbortSignal;
+}
 
 /**
  * The context of an actor's handler. A handler runs in attempts.
@@ -32,8 +64,12 @@ export type ActorRequest = restate.Request & { readonly attempt: number };
 export interface ActorContext {
   /** The key of this actor. */
   readonly key: string;
-  /** The request: id (the same on every attempt), headers, target, the attempt's number and `attemptCompletedSignal`. */
-  readonly request: ActorRequest;
+  /**
+   * Everything about this invocation: its id, target, attempt number, headers,
+   * body, lifetime signals (`abortSignal`, `cancelSignal`), storage, and the
+   * signals it received.
+   */
+  readonly invocation: Invocation;
   /**
    * The key's database. Each statement outside a transaction is its own
    * commit, and `db.transaction` groups several. A commit is durable when
@@ -47,77 +83,24 @@ export interface ActorContext {
   /** Cancel an invocation by its id: see {@link Cancel}. */
   readonly cancel: Cancel;
   /**
-   * Run `fn` and keep the attempt alive while it runs: for work outside
-   * Restate that may outlast Restate's inactivity timeout (a minute by
-   * default), such as a model request.
+   * Run `fn` and keep the attempt alive while it runs, whatever `fn` waits
+   * for: for work outside Restate that may outlast Restate's inactivity
+   * timeout (a minute by default), such as a model request.
    *
-   *   const reply = await ctx.working(() => model.generate(prompt));
+   *   const reply = await ctx.working(() =>
+   *     model.generate(prompt, { signal: ctx.invocation.cancelSignal }),
+   *   );
    *
-   * The work runs to its end. A cancellation reaches the handler as a
-   * `CancelledError`: pending `ctx.rpc` results reject with it, or else the
-   * next database call or `ctx.rpc` fails with it, before anything is
-   * written or sent. `ctx.send` never fails with it. To stop the work
-   * itself, use {@link stoppable}.
-   *
-   * Outside `working`, Restate shuts down an attempt it hears nothing from
-   * for that timeout. The attempt suspends on the calls it waits for, and a
-   * new attempt runs the handler from the start when one answers (or
-   * immediately, if it waits for none). So a wait of days holds no process,
-   * and work cut off this way is done again.
-   *
-   * Inside `working`, the attempt sends a heartbeat whenever it has been
-   * silent for a third of the handler's inactivity timeout (20 seconds for
-   * the default minute; `RESTATE_ACTORS_HEARTBEAT`, in milliseconds,
-   * overrides it), whatever it waits for.
-   * Keep a long wait on Restate (a call, a signal) out of it, or wrap it in
-   * {@link suspendable}. Database calls keep the attempt alive by themselves.
+   * Settles exactly as `fn` does, and adds no behaviour of its own at a
+   * cancellation. Outside `working`, Restate shuts down an attempt it hears
+   * nothing from for that timeout: awaits on Restate (`ctx.rpc`, a signal
+   * read) suspend the invocation, and a new attempt runs from the start when
+   * one answers. Inside `working`, a wait holds the process for as long as it
+   * takes through heartbeats every third of the handler's inactivity timeout
+   * (20 seconds by default; `RESTATE_ACTORS_HEARTBEAT` overrides it).
+   * Database calls keep the attempt alive by themselves.
    */
   readonly working: Working;
-  /**
-   * {@link working}, with a signal that stops the work:
-   *
-   *   const reply = await ctx.stoppable((signal) => model.generate(prompt, { signal }));
-   *
-   * The signal aborts with the `CancelledError` when Restate cancels the
-   * invocation, or with the error that ended the attempt if that comes
-   * first. It aborts only once: after a cancellation,
-   * `request.attemptCompletedSignal` tells when the attempt ends. A scope
-   * opened after either event gets an aborted signal.
-   *
-   * A cancellation that arrives while a scope is open, or is still owed when
-   * one opens, goes to the work through the signal, and not to the next
-   * database call or `ctx.rpc`. So the database calls the work makes as it
-   * stops are stored.
-   *
-   * Once a cancellation reaches the handler (through this signal or a failed
-   * call), a handler that then fails ends the invocation as cancelled,
-   * whatever it threw. One that returns answers it. With
-   * `explicitCancellation`, the signal aborts and nothing else happens: the
-   * handler decides how it ends.
-   */
-  readonly stoppable: Stoppable;
-  /**
-   * Run `fn` while the {@link working} and {@link stoppable} scopes around
-   * the call (at any depth) do not keep the attempt alive, until `fn`
-   * settles: for a wait on Restate inside kept-alive work, such as a
-   * framework tool that calls another service.
-   *
-   *   await ctx.working(async () => {
-   *     const order = await model.generate(prompt);
-   *     return ctx.suspendable(() => ctx.rpc(shop, 'main', { idempotencyKey: ctx.request.id }).place(order));
-   *   });
-   *
-   * If no other scope keeps the attempt alive, Restate may suspend it on
-   * what it waits for, and run the handler again from its first line when
-   * that answers. The work before the `suspendable` is done again, and a
-   * call inside it needs an idempotency key to reach the same invocation.
-   * Other work in the same scope, running meanwhile, is not kept alive
-   * either. A scope opened inside `fn` (a `ctx.working`, a database call)
-   * still keeps the attempt alive. Outside any scope, `fn` just runs.
-   * Cancellation is unchanged: a call result inside it rejects with the
-   * cancellation, and a `stoppable` scope around it gets its signal.
-   */
-  readonly suspendable: Suspendable;
   /**
    * Run `fn` inside a span `name`, shown in Restate's UI: the calls and sends
    * it makes, and the commits of its statements and transactions (on `ctx.db`
@@ -131,13 +114,6 @@ export interface ActorContext {
    */
   span<T>(name: string, fn: () => Promise<T>): Promise<T>;
   /**
-   * What belongs to this invocation alone: its storage, and the signals it
-   * received. Values and payloads are JSON, whatever the handler's `serde`.
-   * On an attempt not served by Restate (a test's), each call throws a
-   * `TerminalError`.
-   */
-  readonly invocation: Invocation;
-  /**
    * Another invocation, by its id (`inv_…`), to send signals to. Payloads
    * are JSON, whatever the handler's `serde`. On an attempt not served by
    * Restate (a test's), each send throws a `TerminalError`.
@@ -147,11 +123,14 @@ export interface ActorContext {
   readonly invocationOf: (invocationId: string) => InvocationReference;
 }
 
-export interface Invocation {
+/** Everything about a handler's invocation: {@link ViewInvocation} plus invocation storage and signals. */
+export interface Invocation extends ViewInvocation {
   /**
    * Every attempt of the invocation finds it, no other invocation does, and
    * it ends with the invocation. `get` is `null` for a key never set or
-   * cleared; `keys` lists the keys that have a value.
+   * cleared; `keys` lists the keys that have a value. Values are JSON. On an
+   * attempt not served by Restate (a test's), each call throws a
+   * `TerminalError`.
    */
   readonly storage: {
     get<T>(key: string): Promise<T | null>;
@@ -162,7 +141,8 @@ export interface Invocation {
   /**
    * The signals named `name` this invocation received, in arrival order,
    * from 0, never consumed. Restate's admin API sends one:
-   * `POST /invocations/<id>/signals/<name>`.
+   * `POST /invocations/<id>/signals/<name>`. Payloads are JSON. On an attempt
+   * not served by Restate (a test's), each read throws a `TerminalError`.
    */
   signal<T = unknown>(name: string): SignalReceiver<T>;
 }
@@ -198,10 +178,15 @@ interface SignalReference<T> {
  * cancel an invocation, such as a handler of the same actor (a Stop button).
  */
 export interface ViewContext {
+  /** The key of this actor. */
   readonly key: string;
-  readonly request: ActorRequest;
+  /** Everything about this invocation: id, target, attempt, headers, body, and lifetime signals. */
+  readonly invocation: ViewInvocation;
+  /** Read-only view of the key's database as committed when this invocation started. */
   readonly db: DatabaseReader;
+  /** Calls, typed (`ctx.rpc(actor, key).handler(input)`) or literal. */
   readonly rpc: Rpc;
+  /** Cancel an invocation by its id: see {@link Cancel}. */
   readonly cancel: Cancel;
 }
 
@@ -244,10 +229,6 @@ export const sqlOptions = { state: { preload: [HEAD_KEY] } } satisfies restate.O
  */
 export const PROTOCOL_FAMILY = 'EXPLICIT_RECOVERY';
 
-interface ActorState {
-  readonly config: ActorConfig;
-}
-
 interface HandlerEntry {
   fn: Fn<never>;
   view: boolean;
@@ -256,7 +237,7 @@ interface HandlerEntry {
   /** The entry's own SDK options (`{ handler, ...options }`), and its actor's. */
   options: HandlerOptions;
   actorOptions: restate.ObjectOptions | undefined;
-  state: ActorState;
+  config: ActorConfig;
 }
 
 /**
@@ -267,8 +248,6 @@ interface HandlerEntry {
  */
 export interface ResolvedEntry {
   view: boolean;
-  /** `explicitCancellation`. */
-  explicit: boolean;
   /** `serde`: what `input` and `output` default to, and the typed clients' calls and sends. */
   defaultSerde: Serde<unknown>;
   inputSerde: Serde<unknown>;
@@ -299,24 +278,24 @@ function resolved({ view, options: h, actorOptions }: HandlerEntry, defaults: re
   const o: restate.ObjectOptions = { ...defaults, ...actorOptions };
   const defaultSerde = (h.serde ?? o.serde ?? restate.serde.json) as Serde<unknown>;
   const asTerminalError = h.asTerminalError ?? o.asTerminalError;
+  const timeout = h.inactivityTimeout ?? o.inactivityTimeout;
   return {
     view,
-    explicit: (h.explicitCancellation ?? o.explicitCancellation) === true,
     defaultSerde,
     inputSerde: (h.input as Serde<unknown> | undefined) ?? defaultSerde,
     outputSerde: (h.output as Serde<unknown> | undefined) ?? defaultSerde,
     ...(asTerminalError !== undefined ? { asTerminalError } : {}),
     hooks: [...(o.hooks ?? []), ...(h.hooks ?? [])],
-    inactivityTimeoutMs: timeoutMs(h.inactivityTimeout ?? o.inactivityTimeout),
+    inactivityTimeoutMs: timeout === undefined ? undefined : millisOrDurationToMillis(timeout),
   } satisfies ResolvedEntry;
 }
 
 export const isActor = (definition: object): boolean => ACTOR.of(definition) !== undefined;
 
-const ACTOR = new Link<{ state: ActorState; entries: Map<string, HandlerEntry> }>('an actor');
+const ACTOR = new Link<{ config: ActorConfig; entries: Map<string, HandlerEntry> }>('an actor');
 
 /** For tests that run attempts without Restate. */
-export const configOf = (definition: object): ActorConfig | undefined => ACTOR.of(definition)?.state.config;
+export const configOf = (definition: object): ActorConfig | undefined => ACTOR.of(definition)?.config;
 
 /** The reads of `db`, keeping its `Schema.ensure` support. */
 function readerOf(db: Database): DatabaseReader {
@@ -329,46 +308,47 @@ function readerOf(db: Database): DatabaseReader {
   return Object.freeze(ensure ? ensuring(reader, ensure) : reader);
 }
 
-/** What {@link contextOf} takes beside its host and database. */
-interface ContextOptions {
-  /** The serde of a typed client's calls and sends to a handler that declares none: the `serde` option, JSON by default. */
-  serde?: Serde<unknown>;
-}
-
 /** The context of a handler (or, with `view`, of a view) over `host`. Tests use it too. */
-export function contextOf(host: AttemptHost, db: Database, options: { view: true } & ContextOptions): ViewContext;
-export function contextOf(host: AttemptHost, db: Database, options?: { view?: false } & ContextOptions): ActorContext;
 export function contextOf(
   host: AttemptHost,
   db: Database,
-  { view = false, serde }: { view?: boolean } & ContextOptions = {},
+  options: { view: true; serde?: Serde<unknown> },
+): ViewContext;
+export function contextOf(
+  host: AttemptHost,
+  db: Database,
+  options?: { view?: false; serde?: Serde<unknown> },
+): ActorContext;
+export function contextOf(
+  host: AttemptHost,
+  db: Database,
+  { view = false, serde }: { view?: boolean; serde?: Serde<unknown> } = {},
 ): ActorContext | ViewContext {
-  const { key, request, stop } = host;
+  const { key, invocation, stop } = host;
   const rpc = rpcOf((call) => host.call(call), serde);
   // An id that is not one throws a TerminalError (400): the VM checks it as Restate parses it.
   const cancel: Cancel = (invocationId) => host.cancel(invocationId);
-  if (view) return Object.freeze(HOST.on({ key, request, db: readerOf(db), rpc, cancel }, host));
+  if (view) return Object.freeze({ key, invocation, db: readerOf(db), rpc, cancel });
   const context: ActorContext = {
     key,
-    request,
+    invocation: ownInvocation(host),
     db,
     rpc,
     send: sendOf((send) => host.send(send), serde),
     cancel,
     working: (fn) => stop.working(fn),
-    stoppable: (fn) => stop.stoppable(fn),
-    suspendable: (fn) => stop.suspendable(fn),
     span: (name, fn) => (host.driver === undefined ? fn() : host.driver.inSpan(name, fn)),
-    invocation: ownInvocation(host),
     invocationOf: (invocationId) => referenceTo(host, invocationId),
   };
-  return Object.freeze(HOST.on(context, host));
+  return Object.freeze(context);
 }
 
 /** The VM's driver of the attempt over `host`. */
 function driverOf(host: AttemptHost): AttemptDriver {
   if (host.driver === undefined)
-    throw new restate.TerminalError('ctx.invocation and ctx.invocationOf need an attempt served by Restate');
+    throw new restate.TerminalError(
+      'ctx.invocation.storage, ctx.invocation.signal and ctx.invocationOf need an attempt served by Restate',
+    );
   return host.driver;
 }
 
@@ -377,6 +357,7 @@ function driverOf(host: AttemptHost): AttemptDriver {
 function ownInvocation(host: AttemptHost): Invocation {
   const { json } = restate.serde;
   return {
+    ...host.invocation,
     storage: {
       get: <T>(key: string) =>
         quiet(
@@ -420,24 +401,11 @@ function referenceTo(host: AttemptHost, invocationId: string): InvocationReferen
   };
 }
 
-/** The attempt behind a handler's or a view's context: for {@link openScope}. */
-const HOST = new Link<AttemptHost>('an actor’s context');
-
 /**
- * Open a `ctx.stoppable` scope until `scope.release()`, for framework hooks. A
- * `pinned` scope is not paused by `ctx.suspendable`: for a framework whose next
- * attempt would lose the result of work suspended inside it.
- */
-export function openScope(ctx: ActorContext, { pinned = false }: { pinned?: boolean } = {}): Scope {
-  const host = HOST.of(ctx);
-  if (host === undefined || !('working' in ctx)) throw new TypeError("openScope takes a handler's context");
-  return host.stop.open({ stoppable: true, pinned });
-}
-
-/**
- * Run `handler`, then end `session`. A handler that fails after the
- * cancellation was delivered fails with `CancelledError`, decided when the
- * handler settles, not after the session is saved.
+ * Run `handler`, then end `session`. Once a cancellation has arrived, a handler
+ * that rejects ends the invocation with `CancelledError`, whatever it threw;
+ * one that returns answers. Decided when the handler settles, not after the
+ * session is saved.
  */
 export async function withAttempt<T>(
   handler: () => Promise<T>,
@@ -454,9 +422,9 @@ export async function withAttempt<T>(
 }
 
 function attempt(entry: HandlerEntry, host: AttemptHost, input: unknown, run: ResolvedEntry): Promise<unknown> {
-  const { fn, view, state } = entry;
+  const { fn, view, config } = entry;
   const { defaultSerde: serde } = run;
-  const session = new Attempt(host, view, { ...state.config, serde });
+  const session = new Attempt(host, view, { ...config, serde });
   session.openNow();
   if (entry.query) return withAttempt(() => runQuery(session, input), session, host.stop);
   const context = view ? contextOf(host, session.db, { view: true, serde }) : contextOf(host, session.db, { serde });
@@ -498,15 +466,12 @@ export function invoke(
 
 const isSdkHandler = (value: object) => Object.getOwnPropertySymbols(value).some((s) => s.description === 'Handler');
 
-/** An inactivity timeout of the SDK's options, in milliseconds. */
-const timeoutMs = (timeout: Duration | number | undefined) =>
-  timeout === undefined ? undefined : millisOrDurationToMillis(timeout);
-
 /**
  * The SDK options an actor refuses, where `options` sets them: the
- * state options, which it sets itself (the database owns the state), and
+ * state options, which it sets itself (the database owns the state),
  * `onJournalMismatchErrors`, which has nothing to act on (an attempt is never
- * replayed, so no journal mismatches).
+ * replayed, so no journal mismatches), and `explicitCancellation` (actors
+ * always use the single cancellation model).
  */
 export function refuseOptions(where: string, options: object | undefined): void {
   if (options === undefined) return;
@@ -519,6 +484,12 @@ export function refuseOptions(where: string, options: object | undefined): void 
         'so there is no journal to mismatch',
     );
   }
+  if ('explicitCancellation' in options) {
+    throw new Error(
+      `${where}: explicitCancellation is not supported for actors: a cancellation never fails ctx.db, ` +
+        'aborts ctx.invocation.cancelSignal, and rejects pending or next waits on Restate',
+    );
+  }
 }
 
 function handlerOf(
@@ -526,18 +497,22 @@ function handlerOf(
   name: string,
   entry: unknown,
   view: boolean,
-  state: ActorState,
+  config: ActorConfig,
   actorOptions: restate.ObjectOptions | undefined,
 ) {
-  const [fn, options] =
-    typeof entry === 'function'
-      ? [entry, {}]
-      : typeof entry === 'object' && entry !== null && typeof (entry as { handler?: unknown }).handler === 'function'
-        ? (() => {
-            const { handler, ...rest } = entry as { handler: Fn<never> } & HandlerOptions;
-            return [handler, rest] as const;
-          })()
-        : [undefined, undefined];
+  let fn: Fn<never> | undefined;
+  let options: HandlerOptions = {};
+  if (typeof entry === 'function') {
+    fn = entry as Fn<never>;
+  } else if (
+    typeof entry === 'object' &&
+    entry !== null &&
+    typeof (entry as { handler?: unknown }).handler === 'function'
+  ) {
+    const { handler, ...rest } = entry as { handler: Fn<never> } & HandlerOptions;
+    fn = handler;
+    options = rest;
+  }
   if (fn === undefined)
     throw new TypeError(`${actorName}.${name} is not a handler: a function, or { handler, ...options }`);
   if (isSdkHandler(fn)) {
@@ -547,10 +522,9 @@ function handlerOf(
     );
   }
   refuseOptions(`${actorName}.${name}`, options);
-  const opts = { ...options } as HandlerOptions;
-  const made: HandlerEntry = { fn: fn as Fn<never>, view, options: opts, actorOptions, state };
+  const made: HandlerEntry = { fn, view, options, actorOptions, config };
   const sdk = wrap(actorName, name) as never;
-  const handler = view ? restate.handlers.object.shared(opts, sdk) : restate.handlers.object.exclusive(opts, sdk);
+  const handler = view ? restate.handlers.object.shared(options, sdk) : restate.handlers.object.exclusive(options, sdk);
   return { handler, entry: made };
 }
 
@@ -603,7 +577,7 @@ export function actor<
     throw new Error(`${name}: ${QUERY_HANDLER} is the name of the handler Restate queries the database with`);
   }
   refuseOptions(name, options);
-  const state: ActorState = { config: { schema: schema ? new Schema(name, schema) : undefined } };
+  const config: ActorConfig = { schema: schema ? new Schema(name, schema) : undefined };
   const sdkHandlers: Record<string, (ctx: restate.ObjectContext, input?: unknown) => Promise<unknown>> = {};
   const entries = new Map<string, HandlerEntry>();
   for (const [view, map] of [
@@ -611,7 +585,7 @@ export function actor<
     [true, views],
   ] as const) {
     for (const [key, value] of Object.entries(map)) {
-      const { handler, entry } = handlerOf(name, key, value, view, state, options);
+      const { handler, entry } = handlerOf(name, key, value, view, config, options);
       sdkHandlers[key] = handler;
       entries.set(key, entry);
     }
@@ -624,7 +598,7 @@ export function actor<
     // JSON whatever the actor's or the endpoint's serde: the runtime sends JSON and the UI reads JSON.
     options: { serde: restate.serde.json },
     actorOptions: options,
-    state,
+    config,
   });
   const made = restate.object({
     name,
@@ -633,6 +607,6 @@ export function actor<
     ...(metadata !== undefined ? { metadata } : {}),
     options: { ...sqlOptions, ...options },
   });
-  ACTOR.on(made, { state, entries });
+  ACTOR.on(made, { config, entries });
   return made;
 }

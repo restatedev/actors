@@ -1,6 +1,6 @@
 // Test only: a plain actor running pi natively through @restatedev/agents/pi
 // (`ask`, `messages`, `openStorage`), whose model takes SLOW_SECONDS (default 75) to answer.
-// With NO_KEEPALIVE=1 (opened by hand without `ctx.stoppable`), Restate shuts the attempt
+// With NO_KEEPALIVE=1 (opened by hand without `ask`'s model keep-alive), Restate shuts the attempt
 // down mid-request and runs it again from the start.
 import * as restate from '@restatedev/actors';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
@@ -35,7 +35,7 @@ import {
   work,
 } from './fakes/slow.ts';
 
-/** Whether the turn runs inside `ask`'s `ctx.stoppable`. */
+/** Whether the turn runs through `ask` (which keeps model requests alive). */
 const keepsAlive = () => process.env.NO_KEEPALIVE !== '1';
 
 function slowModels(seconds: number, toolSeconds: number | undefined, naps = 1, key?: string, fails = false): Models {
@@ -77,7 +77,7 @@ function napTool(
     replay: 'safe',
     execute: async (_args, { callId }, context) => {
       if (workSeconds !== undefined) {
-        const worked = await work(workSeconds, heeds ? context.abortSignal : undefined, ctx.key);
+        const worked = await ctx.working(() => work(workSeconds, heeds ? context.abortSignal : undefined, ctx.key));
         return { output: [{ type: 'text', text: worked }] };
       }
       const idempotencyKey = `${ctx.key}:${callId}`;
@@ -151,7 +151,7 @@ export async function answer(
     if (again === undefined) return answered;
     return ask(ctx, options, again, { requestId: againId });
   }
-  // Without keep-alive: opened by hand outside `ctx.stoppable`.
+  // Without keep-alive: opened by hand without `ask`'s model keep-alive.
   const registry = createRegistry();
   registry.install(defineExtension({ name: 'slow', tools }));
   const harness = await Harness.open(
@@ -162,7 +162,7 @@ export async function answer(
   try {
     const root = await harness.root(BACKGROUND_CONTEXT, { agent });
     const submission = await root.submit(
-      { type: 'input', content: message, requestId: ctx.request.id },
+      { type: 'input', content: message, requestId: ctx.invocation.id },
       BACKGROUND_CONTEXT,
     );
     const { status, reason } = await submission.wait(BACKGROUND_CONTEXT);
@@ -178,7 +178,7 @@ const emptyModels = createModels();
 
 export async function chat(ctx: restate.ActorContext, input: string | Turn) {
   const turn = turnOf(input);
-  attempted(ctx.request.id, turn);
+  attempted(ctx.invocation.id, turn);
   const { text, ...options } = turn;
   return answer(ctx, text, options);
 }
@@ -200,7 +200,7 @@ export const slow = restate.actor({
     release: async (_ctx: restate.ActorContext, key: string) => release(key),
     history,
     twice: async (ctx: restate.ActorContext) => {
-      const tool = ctx.rpc(slowTool, ctx.key, { idempotencyKey: `${ctx.request.id}:twice` });
+      const tool = ctx.rpc(slowTool, ctx.key, { idempotencyKey: `${ctx.invocation.id}:twice` });
       return [await tool.nap(0.2), await tool.nap(0.4)];
     },
   },

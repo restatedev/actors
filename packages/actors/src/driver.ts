@@ -19,22 +19,22 @@
 //
 // Restate shuts an attempt down by closing the request body, after its
 // inactivity timeout; the VM answers with `ShutdownMessage` at once. From then
-// on every action throws, pending promises reject with the reason, the stop
-// signal and `request.attemptCompletedSignal` abort, and Restate decides what
+// on every action throws, pending promises reject with the reason,
+// `cancelSignal` and `abortSignal` abort, and Restate decides what
 // follows: it suspends the invocation if a result is outstanding, and starts
 // a new attempt at once otherwise. After the attempt's last message Restate
 // closes its side first, and the response closes after it (`whenClosable`). A
 // process going away ends its attempts with an unasked `ShutdownMessage`
 // (`goAway`).
 //
-// Heartbeats keep Restate from shutting the attempt down while a keep-alive
-// scope is open (see stop.ts). One timer serves them and outlives a run of
-// scopes, so the per-statement database keep-alive does not arm and clear a
-// timer each time. It re-arms only while a scope is open, and beats only after
-// a full interval with nothing written: silence never reaches twice that.
+// Heartbeats keep Restate from shutting the attempt down while `ctx.working`
+// or a database call runs (see stop.ts). One timer serves them and outlives a
+// run of calls, so the per-statement database keep-alive does not arm and clear
+// a timer each time. It re-arms only while `stop.alive > 0`, and beats only
+// after a full interval with nothing written: silence never reaches twice that.
 import { AsyncLocalStorage } from 'node:async_hooks';
 import * as restate from '@restatedev/restate-sdk';
-import type { ActorRequest } from './actor.ts';
+import type { ViewInvocation } from './actor.ts';
 import { Stop } from './stop.ts';
 import {
   invalidInput,
@@ -150,12 +150,10 @@ interface Waiting {
   spared: boolean;
 }
 
-/** What the attempt is of: the target it was invoked on, and how it handles cancellation. */
+/** What the attempt is of: the target it was invoked on, and its inactivity timeout. */
 export interface AttemptOptions {
   service: string;
   handler: string;
-  /** The handler stops its own work on the stop signal (see stop.ts). */
-  explicitCancellation?: boolean;
   /**
    * Restate's inactivity timeout for this handler, in milliseconds, as the
    * handler, its actor or the endpoint's default service options set it:
@@ -183,8 +181,7 @@ export class AttemptDriver {
   private readonly calls = new Map<number, Call>();
   /** Issuing the cancellations of the calls; the handler's end waits for it. */
   private cancelling: Promise<void> | undefined;
-  private cancellationIn = false;
-  /** The one cancellation, stop signal and keep-alive scopes of this attempt: see stop.ts. */
+  /** The cancellation state, `cancelSignal` and keep-alive count of this attempt (stop.ts). */
   readonly stop = new Stop(() => this.startHeartbeats());
   private heartbeats: ReturnType<typeof setTimeout> | undefined;
   /** The heartbeat interval, read once as the attempt starts (see {@link heartbeatMs}). */
@@ -192,7 +189,7 @@ export class AttemptDriver {
   /** Any write restarts Restate's inactivity timer. */
   private wroteAt = performance.now();
   private readonly aborter = new AbortController();
-  /** The request's `attemptCompletedSignal`: aborts with what ended the attempt. */
+  /** The invocation's `abortSignal`: aborts with what ended the attempt. */
   readonly completed: AbortSignal = this.aborter.signal;
   /** Read once: taking the input copies the body across the addon. */
   private theInput: VmInput | undefined;
@@ -344,7 +341,7 @@ export class AttemptDriver {
       this.inputClosed &&
       !this.wentAway &&
       !this.finished &&
-      !this.cancellationIn &&
+      !this.stop.cancelled &&
       !this.closedUnread &&
       this.stop.alive === 0 &&
       this.waiting.size === 0 &&
@@ -357,8 +354,8 @@ export class AttemptDriver {
     // would keep this driver and the VM alive through the addon.
     this.vm.endStateWaits();
     this.vm.clearScheduler();
-    // After `ended` is set, so nothing the stopping work does is stored. Before the request's signal, so a call
-    // its listeners make is not failed by an owed cancellation.
+    // After `ended` is set, so nothing the stopping work does is stored. `cancelSignal`
+    // fires before `abortSignal`, so listeners see the end first (S-12).
     this.stop.end(reason);
     this.aborter.abort(reason);
   }
@@ -397,16 +394,11 @@ export class AttemptDriver {
 
   /** Restate cancelled the invocation: cancel the calls in flight and reject pending results (see stop.ts). */
   private cancelled(): void {
-    if (this.cancellationIn) return;
-    this.cancellationIn = true;
-    if (this.options.explicitCancellation) {
-      this.stop.cancel({ signalOnly: true });
-      return;
-    }
+    if (this.stop.cancelled || this.ended !== undefined) return;
     // Database waits in the addon are left to finish: Restate answers them promptly, and failing
     // the result of a commit's group already sent would report a landed commit as cancelled.
     // `serveActor` holds the handler's end until the cancellations are issued.
-    this.cancelling = quiet(this.cancelPreviousCalls().then(() => undefined));
+    this.cancelling = quiet(this.cancelPreviousCalls());
     const failure = new restate.CancelledError();
     // Deleting the current entry during iteration is safe, and rejection
     // handlers run in a later microtask, so nothing is added meanwhile.
@@ -417,7 +409,7 @@ export class AttemptDriver {
       this.waiting.delete(handle);
       waiting.reject(failure);
     }
-    this.stop.cancel({ failedAnAwait: failedAResult });
+    this.stop.cancel(failedAResult);
   }
 
   get cancellingCalls(): Promise<void> | undefined {
@@ -428,8 +420,7 @@ export class AttemptDriver {
    * Cancel the calls that have not answered. A call whose id has not arrived
    * is waited for: an uncancelled callee would run on with nothing waiting.
    */
-  private async cancelPreviousCalls(): Promise<string[]> {
-    const cancelled: string[] = [];
+  private async cancelPreviousCalls(): Promise<void> {
     // A snapshot: a call made while this loop awaits is not one this cancellation set out to stop.
     for (const call of Array.from(this.calls.values())) {
       if (call.done || call.cancelled) continue;
@@ -442,9 +433,7 @@ export class AttemptDriver {
       if (call.done || call.cancelled) continue;
       call.cancelled = true;
       this.cancel(id);
-      cancelled.push(id);
     }
-    return cancelled;
   }
 
   // --- Actions
@@ -477,14 +466,6 @@ export class AttemptDriver {
   }
 
   /**
-   * Whether an owed cancellation fails a wait on Restate before it is made
-   * (see stop.ts): once made, nothing would cancel what it started.
-   */
-  private owed(): boolean {
-    return this.ended === undefined && this.stop.take();
-  }
-
-  /**
    * A fire-and-forget action. An ended attempt drops it, and a retry makes it
    * again; an invalid input throws, for user code to catch.
    */
@@ -493,27 +474,18 @@ export class AttemptDriver {
     try {
       this.act(act);
     } catch (error) {
-      if (error instanceof InvalidInput) throw error;
-      // Otherwise the attempt ended meanwhile.
+      if (this.ended === undefined) throw error;
     }
   }
 
   /**
-   * A wait on Restate that takes a cancellation as a call's result does (a
-   * signal read), and its promise: an owed cancellation fails it before it is
-   * made, and a cancellation rejects it while it waits.
+   * An action whose result the handler awaits, and its promise. With
+   * `cancellable`, a pending cancellation rejects before issuing and an
+   * arriving cancellation rejects while waiting (S-18, S-19); otherwise it is
+   * spared (S-20).
    */
-  private issue(act: (vm: Vm) => number): Promise<unknown> {
-    if (this.owed()) return quiet(Promise.reject(new restate.CancelledError()));
-    return this.ask(act, { cancellable: true });
-  }
-
-  /**
-   * An action whose result the handler awaits, and its promise. Unless
-   * `cancellable`, a cancellation neither fails it before it is made nor
-   * rejects it while it waits: the session's own waits (S-20).
-   */
-  private ask(act: (vm: Vm) => number, { cancellable = false } = {}): Promise<unknown> {
+  private ask(act: (vm: Vm) => number, cancellable = false): Promise<unknown> {
+    if (cancellable && this.stop.take()) return quiet(Promise.reject(new restate.CancelledError()));
     let handle: number;
     try {
       handle = this.act(act);
@@ -551,28 +523,16 @@ export class AttemptDriver {
     idempotencyKey?: string;
     headers?: { key: string; value: string }[];
   }): { result: Promise<Uint8Array | null>; invocationId: Promise<string> } {
-    // An owed cancellation fails the call before it is made: once made, the
+    // A pending cancellation fails the call before it is made: once made, the
     // callee would run and nothing would cancel it.
-    if (this.owed()) {
+    if (this.stop.take()) {
       const cancelled = quiet(Promise.reject(new restate.CancelledError()));
       return { result: cancelled, invocationId: cancelled };
     }
+    const { input, ...to } = target;
     let handles: { invocationId: number; result: number };
     try {
-      handles = this.act((vm) =>
-        vm.call(
-          {
-            service: target.service,
-            handler: target.handler,
-            key: target.key,
-            idempotencyKey: target.idempotencyKey,
-            headers: target.headers,
-          },
-          target.input,
-          undefined,
-          this.optionsOf(`${target.service}/${target.handler}`),
-        ),
-      );
+      handles = this.act((vm) => vm.call(to, input, undefined, this.optionsOf(`${to.service}/${to.handler}`)));
     } catch (error) {
       const rejected = quiet(Promise.reject(error instanceof Error ? error : new Error(String(error))));
       return { result: rejected, invocationId: rejected };
@@ -595,28 +555,8 @@ export class AttemptDriver {
     idempotencyKey?: string;
     headers?: { key: string; value: string }[];
   }): void {
-    if (this.ended !== undefined) return;
-    try {
-      this.act((vm) =>
-        vm.send(
-          {
-            service: target.service,
-            handler: target.handler,
-            key: target.key,
-            idempotencyKey: target.idempotencyKey,
-            headers: target.headers,
-          },
-          target.input,
-          target.delay,
-          this.optionsOf(`${target.service}/${target.handler}`),
-        ),
-      );
-    } catch (error) {
-      // An ended attempt drops the send; the next attempt sends it again.
-      // Any other error is the caller's (an invalid input, a bad delay) and throws, as on the SDK context.
-      if (this.ended !== undefined) return;
-      throw error;
-    }
+    const { input, delay, ...to } = target;
+    this.tell((vm) => vm.send(to, input, delay, this.optionsOf(`${to.service}/${to.handler}`)));
   }
 
   cancel(invocationId: string): void {
@@ -665,7 +605,7 @@ export class AttemptDriver {
       );
     }
     return quiet(
-      this.issue((vm) => vm.signalRead(name, index, this.optionsOf(`${name}#${index}`))).then(
+      this.ask((vm) => vm.signalRead(name, index, this.optionsOf(`${name}#${index}`)), true).then(
         (value) => (value as Uint8Array | undefined) ?? new Uint8Array(),
       ),
     );
@@ -785,8 +725,9 @@ export class AttemptDriver {
     return this.input().input;
   }
 
-  /** The invocation's request, as `ctx.request`. */
-  request(attemptHeaders: ReadonlyMap<string, string | string[] | undefined> = new Map()): ActorRequest {
+  /** The invocation's metadata and signals, as `ctx.invocation` (shared by handlers and views). */
+  invocation(attemptHeaders: ReadonlyMap<string, string | string[] | undefined> = new Map()): ViewInvocation {
+    if (this.vm.isCancelled()) this.cancelled();
     const input = this.input();
     const target = {
       service: this.options.service,
@@ -799,18 +740,18 @@ export class AttemptDriver {
       },
     };
     return {
-      target,
       id: input.invocationId,
+      target,
+      attempt: input.attempt,
       headers: new Map(input.headers.map(({ key, value }) => [key, value])),
       attemptHeaders,
       body: input.input,
-      extraArgs: [],
       idempotencyKey: input.idempotencyKey,
       scope: input.scope,
       limitKey: input.limitKey,
-      attempt: input.attempt,
-      attemptCompletedSignal: this.completed,
-    } as unknown as ActorRequest;
+      abortSignal: this.completed,
+      cancelSignal: this.stop.signal,
+    };
   }
 
   endSuccess(output: Uint8Array): void {

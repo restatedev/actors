@@ -80,7 +80,7 @@ A key's database holds up to 10 GiB ([limits](../reference/configuration.md#limi
 | --------------------------------------- | ----------------------------------------------------- | --------------------------------------------------- |
 | the key, `ctx.key`                      | the conversation, its database and its queue          | routing a user's request to their conversation      |
 | an ingress `idempotency-key`            | one invocation, however often the client sends it     | a client's retries of one request                   |
-| the invocation id, `ctx.request.id`     | one invocation, every attempt of it                   | cancelling, attaching; the default request id       |
+| the invocation id, `ctx.invocation.id`  | one invocation, every attempt of it                   | cancelling, attaching; the default request id       |
 | the request id, `ask`'s `requestId`     | one turn, whichever invocation asks it                | a message the client may send twice                 |
 | the tool call id                        | one tool call, kept when pi or LangGraph run it again | a tool's idempotency key, with `ctx.key`            |
 | an id of the effect (an order, a grant) | the work in the world                                 | the callee's own record that the work was done once |

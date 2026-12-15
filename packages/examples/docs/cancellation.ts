@@ -1,7 +1,7 @@
 /**
  * docs/actors/cancellation.md: a handler that records its cancellation, a
- * view that cancels it (a Stop button), and a handler that decides itself how
- * a cancellation ends it.
+ * view that cancels it (a Stop button), and a handler that stops its own work
+ * on `ctx.invocation.cancelSignal` and returns a partial result.
  *
  *   node docs/cancellation.ts
  *   curl localhost:8080/shop/alice/checkout/send --json '20'    # Restate answers with the invocation's id
@@ -28,16 +28,16 @@ async function polish(word: string) {
 // #region compensate
 async function checkout(ctx: restate.ActorContext, amount: number) {
   // The checkout's row, under its invocation id: the Stop view cancels only a checkout it finds without a receipt.
-  await ctx.db.execute('INSERT OR IGNORE INTO checkouts (id) VALUES (?)', [ctx.request.id]);
+  await ctx.db.execute('INSERT OR IGNORE INTO checkouts (id) VALUES (?)', [ctx.invocation.id]);
   try {
-    const options = { idempotencyKey: `${ctx.request.id}:charge` };
+    const options = { idempotencyKey: `${ctx.invocation.id}:charge` };
     const receipt = await ctx.rpc(payments, options).charge(amount);
-    await ctx.db.execute('UPDATE checkouts SET receipt = ? WHERE id = ?', [receipt, ctx.request.id]);
+    await ctx.db.execute('UPDATE checkouts SET receipt = ? WHERE id = ?', [receipt, ctx.invocation.id]);
     return receipt;
   } catch (error) {
     if (!(error instanceof restate.CancelledError)) throw error;
-    // The cancellation reached the handler once. The calls after it work.
-    await ctx.db.execute('INSERT OR IGNORE INTO cancelled (id) VALUES (?)', [ctx.request.id]);
+    // A cancellation never fails ctx.db, and calls after that one rejection work.
+    await ctx.db.execute('INSERT OR IGNORE INTO cancelled (id) VALUES (?)', [ctx.invocation.id]);
     throw error;
   }
 }
@@ -53,23 +53,20 @@ async function stop(ctx: restate.ViewContext, invocationId: string) {
 }
 // #endregion
 
-// #region explicit
-const draft = {
-  // A cancellation only aborts the stop signal: the handler decides how it ends.
-  explicitCancellation: true,
-  handler: async (ctx: restate.ActorContext, text: string) => {
-    const words: string[] = [];
-    await ctx.stoppable(async (signal) => {
-      for (const word of text.split(' ')) {
-        if (signal.aborted) break;
-        words.push(await polish(word));
-      }
-    });
-    const done = words.join(' ');
-    await ctx.db.execute('INSERT OR IGNORE INTO drafts (id, text) VALUES (?, ?)', [ctx.request.id, done]);
-    return done;
-  },
-};
+// #region partial
+async function draft(ctx: restate.ActorContext, text: string) {
+  const words: string[] = [];
+  await ctx.working(async () => {
+    for (const word of text.split(' ')) {
+      if (ctx.invocation.cancelSignal.aborted) break;
+      words.push(await polish(word));
+    }
+  });
+  const done = words.join(' ');
+  // ctx.db succeeds after a cancellation; returning answers with the partial draft.
+  await ctx.db.execute('INSERT OR IGNORE INTO drafts (id, text) VALUES (?, ?)', [ctx.invocation.id, done]);
+  return done;
+}
 // #endregion
 
 const shop = restate.actor({

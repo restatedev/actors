@@ -46,7 +46,7 @@ const echo = (ctx: restate.ActorContext) => ctx.rpc({ service: 'TxCallee', key: 
 
 /** The first attempt waits for a signal that never comes, so it suspends: a cancel then wakes the next, cancelled from its start. */
 const suspendFirst = async (ctx: restate.ActorContext) => {
-  if (ctx.request.attempt === 1) await ctx.invocation.signal('never').readAt(0);
+  if (ctx.invocation.attempt === 1) await ctx.invocation.signal('never').readAt(0);
 };
 
 const store = restate.actor({
@@ -70,13 +70,14 @@ const store = restate.actor({
       const statement = await said(() => ctx.db.execute("INSERT INTO rows (body) VALUES ('after')"));
       return [inBody, tx, statement].join(',');
     },
-    /** After a suspended first attempt: two transactions, one after the other, then a statement. */
+    /** After a suspended first attempt: two transactions, a statement, then a call. */
     two: async (ctx: restate.ActorContext) => {
       await suspendFirst(ctx);
       const first = await said(() => insertAndSend(ctx.db, `${ctx.key}-first`));
       const second = await said(() => insertAndSend(ctx.db, `${ctx.key}-second`));
       const statement = await said(() => ctx.db.execute("INSERT INTO rows (body) VALUES ('after')"));
-      return [first, second, statement].join(',');
+      const echoed = await said(() => echo(ctx));
+      return [first, second, statement, echoed].join(',');
     },
     /** A transaction whose body writes, works outside Restate (if asked), and throws. */
     throws: async (ctx: restate.ActorContext, work: boolean) => {
@@ -158,32 +159,31 @@ describe.skipIf(skip)('a transaction under a cancellation either committed or di
     expect(await mailed(id)).toEqual(['TxMail/body2-tx/notify']);
   });
 
-  it('[S-19][S-21] 3: a carried cancellation refuses the transaction before it begins; the next one commits', async () => {
+  it('[S-19][S-20][S-21] 3: a carried cancellation never fails ctx.db transactions; the next ctx.rpc takes it', async () => {
     const id = await send('TxStore/carried/two');
     await until('the suspension', async () => (await outcomes(id)).includes('suspended'));
     await admin(id, 'cancel');
-    expect(await attach(id)).toMatchObject({ status: 200, body: 'CancelledError,ok,ok' });
-    expect(await rows('carried')).toEqual(['carried-second', 'after']);
-    expect(await mailed(id)).toEqual(['TxMail/carried-second/notify']);
+    expect(await attach(id)).toMatchObject({ status: 200, body: 'ok,ok,ok,CancelledError' });
+    expect(await rows('carried')).toEqual(['carried-first', 'carried-second', 'after']);
+    expect(await mailed(id)).toEqual(['TxMail/carried-first/notify', 'TxMail/carried-second/notify']);
   });
 
-  it('5: a body that throws, with the signal arriving during it: no row, no send, and one CancelledError after it', async () => {
+  it('[S-19][S-20] 5: a body that throws, with the signal arriving during it: rolls back, ctx.db after it succeeds, and the next ctx.rpc gets CancelledError', async () => {
     const id = await send('TxStore/throws/throws', true);
     await until('the body working outside Restate', () => isWaiting('throws/throws'));
     await admin(id, 'cancel');
     await new Promise((resolve) => setTimeout(resolve, 300));
     open('throws/throws');
-    // The body's own error, then the cancellation at the next await.
-    expect(await attach(id)).toMatchObject({ status: 200, body: 'Error,CancelledError,ok' });
-    expect(await rows('throws')).toEqual([]);
+    expect(await attach(id)).toMatchObject({ status: 200, body: 'Error,ok,CancelledError' });
+    expect(await rows('throws')).toEqual(['after']);
     expect(await mailed(id)).toEqual([]);
   });
 
-  it('[S-19] 5b: a body that throws, with the signal carried into it: refused before it begins, and nothing else fails', async () => {
+  it('[S-19][S-20] 5b: a body that throws, with the signal carried into it: runs and rolls back, ctx.db after it succeeds, and the next ctx.rpc gets CancelledError', async () => {
     const id = await send('TxStore/throws2/throws', false);
     await until('the suspension', async () => (await outcomes(id)).includes('suspended'));
     await admin(id, 'cancel');
-    expect(await attach(id)).toMatchObject({ status: 200, body: 'CancelledError,ok,ok' });
+    expect(await attach(id)).toMatchObject({ status: 200, body: 'Error,ok,CancelledError' });
     expect(await rows('throws2')).toEqual(['after']);
     expect(await mailed(id)).toEqual([]);
   });

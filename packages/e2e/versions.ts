@@ -64,7 +64,7 @@ function services(version: 'v1' | 'v2') {
       add,
       /** Hold the key for `ms` (a call to the helper), then add the note. */
       hold: async (ctx, { id, text, ms }: { id: string; text: string; ms: number }) => {
-        await ctx.rpc(helper, { idempotencyKey: `${ctx.request.id}:wait` }).wait(ms);
+        await ctx.rpc(helper, { idempotencyKey: `${ctx.invocation.id}:wait` }).wait(ms);
         return add(ctx, { id, text });
       },
     },

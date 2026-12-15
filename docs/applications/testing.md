@@ -16,7 +16,7 @@ export const points = restate.actor({
   schema: ['CREATE TABLE awards (id TEXT PRIMARY KEY, points INTEGER NOT NULL)'],
   handlers: {
     award: async (ctx, amount: number) => {
-      await ctx.db.execute('INSERT OR IGNORE INTO awards (id, points) VALUES (?, ?)', [ctx.request.id, amount]);
+      await ctx.db.execute('INSERT OR IGNORE INTO awards (id, points) VALUES (?, ?)', [ctx.invocation.id, amount]);
       const row = await ctx.db.get<{ total: number }>('SELECT sum(points) AS total FROM awards');
       return row?.total ?? 0;
     },
@@ -25,7 +25,7 @@ export const points = restate.actor({
 ```
 
 `invoke` of `@restatedev/actors/internal` runs one attempt of a handler or view over a host you give it: the key,
-the request, a `Stop` (the attempt's cancellation and keep-alive), the actor's state as a `Store`, and what calls,
+the invocation, a `Stop` (the attempt's cancellation and keep-alive), the actor's state as a `Store`, and what calls,
 sends and cancellations do. This host keeps the state in a `Map`:
 
 <!-- from: packages/examples/docs/testing.test.ts#imports -->
@@ -48,12 +48,24 @@ function attempt(state: Map<string, Uint8Array>, id: string, key = 'alice'): Att
     clear: (name) => void state.delete(name),
     sync: async () => {},
   };
-  const signal = new AbortController().signal;
-  const request = { id, target: { service: points.name, key }, attempt: 1, attemptCompletedSignal: signal };
+  const stop = new Stop();
+  const invocation = {
+    id,
+    target: { service: points.name, handler: 'award', key, toString: () => `${points.name}/${key}/award` },
+    attempt: 1,
+    headers: new Map(),
+    attemptHeaders: new Map(),
+    body: new Uint8Array(),
+    idempotencyKey: undefined,
+    scope: undefined,
+    limitKey: undefined,
+    abortSignal: new AbortController().signal,
+    cancelSignal: stop.signal,
+  } satisfies restate.ViewInvocation;
   return {
     key,
-    request: request as unknown as restate.ActorRequest,
-    stop: new Stop(),
+    invocation,
+    stop,
     store,
     call: () => {
       throw new Error('this test makes no calls');

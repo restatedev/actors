@@ -11,7 +11,7 @@ A turn is one `ask`: it stores the message and runs the framework until it
 answers it, then returns the answer's text.
 
 - **Named by a request id.** The message is stored under the `requestId`
-  given to `ask(..., { requestId })`, by default `ctx.request.id`, which is the
+  given to `ask(..., { requestId })`, by default `ctx.invocation.id`, which is the
   same on every attempt of the invocation. A retried attempt finds the message
   and waits for its run instead of storing it again; that is why a turn needs
   an id at all. pi submits the message under that id; LangGraph gives it to the
@@ -55,9 +55,9 @@ const assistant = restate.actor({
   handlers: {
     chat: async (ctx, message: string) => {
       // Under the invocation id, the same on every attempt: a retry finds the row, and a view sees it at once.
-      await ctx.db.execute('INSERT OR IGNORE INTO turns (id, message) VALUES (?, ?)', [ctx.request.id, message]);
+      await ctx.db.execute('INSERT OR IGNORE INTO turns (id, message) VALUES (?, ?)', [ctx.invocation.id, message]);
       const answer = await ask(ctx, options, message);
-      await ctx.db.execute('UPDATE turns SET answer = ? WHERE id = ?', [answer, ctx.request.id]);
+      await ctx.db.execute('UPDATE turns SET answer = ? WHERE id = ?', [answer, ctx.invocation.id]);
       return answer;
     },
   },
@@ -91,8 +91,9 @@ was stored is not requested again. A model request or a tool call that was cut o
 caller gets `[409] Cancelled`. The history holds the message with no answer, and the next message's first model
 request holds it before the new one.
 
-- A cancellation that arrives once `ask` has returned waits for the handler's next `ctx.db` call or `ctx.rpc`, which
-  fails with it. A handler that makes none (or catches that failure) returns, and the caller gets the answer.
+- A cancellation that arrives once `ask` has returned aborts `ctx.invocation.cancelSignal` and rejects the handler's
+  next `ctx.rpc` or signal read (`ctx.db` calls still succeed). A handler that returns answers, and one that throws ends
+  cancelled.
 - A tool that ignores the framework's abort signal runs on ([tools](tools.md#stopping)).
 - A cancellation of an invocation suspended on a tool's call ends the turn, but that call is not cancelled
   ([cancellation](../actors/cancellation.md#a-cancellation-of-a-suspended-invocation)).
@@ -104,8 +105,8 @@ provider's message, which can echo what the request carried, is on the model req
 
 **Left unfinished** by an invocation that was killed and never retried: in pi and OpenCode the next message finishes
 it; LangGraph answers its open tool calls with an error message (the row "A turn a killed invocation left" below). A
-cancelled turn is not resumed; in pi and OpenCode, if an earlier `ctx.db` or `ctx.rpc` call in the handler took the
-cancellation instead of `ask`, the next message finishes that run first ([stopping a turn](#stopping-a-turn)).
+cancelled turn is not resumed unless an earlier `ctx.rpc` or signal read in the handler failed before `ask` ran
+([stopping a turn](#stopping-a-turn)).
 
 ## Stopping a turn
 
@@ -130,21 +131,20 @@ sequenceDiagram
 ```
 
 - The caller learns the id by sending `chat` with Restate's `/send`, which answers with it, or from the `turns` view.
-  `stop` takes it as the `chat` handler sees it, `ctx.request.id`
+  `stop` takes it as the `chat` handler sees it, `ctx.invocation.id`
   ([cancellation](../actors/cancellation.md#example)).
 - `ctx.cancel` cancels any invocation it is given: `stop` first checks that the id is a turn of its key with no answer
   yet. Check who may stop which key in your backend too ([clients](../applications/clients.md)).
-- Keep `ask` first in the handler when a turn may be cancelled while suspended. `chat` above runs its `INSERT` first:
-  the next attempt's `INSERT` takes the owed cancellation, `ask` never runs, and in pi and OpenCode the next message
-  finishes the stopped run first ([limits](limits.md#pi)). To list turns without that, record them from your backend
-  when `/send` answers.
+- Keep `ask` ahead of any `ctx.rpc` or signal read when a turn may be cancelled while suspended: `ctx.db` calls (such as
+  `chat`'s `INSERT` above) never fail on cancellation, so `ask` still runs and aborts the left run, whereas an earlier
+  `ctx.rpc` rejects and prevents `ask` from running ([limits](limits.md#pi)).
 - A cancellation may arrive as the turn commits its answer. Tell the outcome from the invocation (`attach`), not from
   the request to stop.
 - A kill ends the invocation at once, without a cancellation: the turn is left unfinished ([how a turn ends](#how-a-turn-ends)).
 
 ## Where the frameworks differ
 
-Tools in a turn (their ids, `ctx.suspendable`, a throw): [tools](tools.md#where-the-frameworks-differ).
+Tools in a turn (their ids, keep-alive, suspension, a throw): [tools](tools.md#where-the-frameworks-differ).
 
 |                                 | pi                                                                                                                                                                  | LangGraph                                                                          | OpenCode                                                                                                                |
 | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |

@@ -1,6 +1,6 @@
 // The keep-alive service of test/slow.ts, offline: while its slow model
-// works, the attempt has a `ctx.stoppable` scope open with the keep-alive
-// helper, and none without it (NO_KEEPALIVE=1). Against a real Restate server
+// works, the attempt has a `ctx.working` scope open through `ask`'s model
+// keep-alive, and none without it (NO_KEEPALIVE=1). Against a real Restate server
 // that is the difference between one request and a request made again. Each
 // turn is one model request, which the record that `asked` returns lists;
 // the scripted model ends at once when its request's signal aborts. A turn

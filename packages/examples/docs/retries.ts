@@ -17,7 +17,7 @@ const rewards = restate.service({
 // #region award
 async function award(ctx: restate.ActorContext, points: number) {
   // The same on every attempt of this invocation, and different in the next invocation.
-  const id = ctx.request.id;
+  const id = ctx.invocation.id;
   await ctx.db.execute('INSERT OR IGNORE INTO awards (id, points) VALUES (?, ?)', [id, points]);
   const row = await ctx.db.get<{ total: number }>('SELECT coalesce(sum(points), 0) AS total FROM awards');
   return row?.total ?? 0;
@@ -27,8 +27,8 @@ async function award(ctx: restate.ActorContext, points: number) {
 // #region redeem
 async function redeem(ctx: restate.ActorContext, reward: string) {
   // A retry makes the call again. With this key, it reaches the first attempt's call and gets its result.
-  const code = await ctx.rpc(rewards, { idempotencyKey: `${ctx.request.id}:issue` }).issue(reward);
-  await ctx.db.execute('INSERT OR IGNORE INTO redeemed (id, code) VALUES (?, ?)', [ctx.request.id, code]);
+  const code = await ctx.rpc(rewards, { idempotencyKey: `${ctx.invocation.id}:issue` }).issue(reward);
+  await ctx.db.execute('INSERT OR IGNORE INTO redeemed (id, code) VALUES (?, ?)', [ctx.invocation.id, code]);
   return code;
 }
 // #endregion

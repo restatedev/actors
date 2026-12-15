@@ -108,15 +108,13 @@ const graphTools = [
   tool(
     async (_args, config) => {
       const ctx = actorContext(config);
-      return ctx.suspendable(() =>
-        ctx.rpc<string>({
-          service: 'GraphSpanHeld',
-          key: ctx.key,
-          handler: 'wait',
-          input: null,
-          idempotencyKey: `${ctx.key}:${config.toolCall!.id}`,
-        }),
-      );
+      return ctx.rpc<string>({
+        service: 'GraphSpanHeld',
+        key: ctx.key,
+        handler: 'wait',
+        input: null,
+        idempotencyKey: `${ctx.key}:${config.toolCall!.id}`,
+      });
     },
     { name: 'wait', description: 'Waits for an answer.', schema: bySku },
   ),

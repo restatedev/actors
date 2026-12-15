@@ -85,8 +85,8 @@ export interface AttemptOptions {
  * which runs the handler and ends the attempt's session as an actor's
  * handler does. Each attempt is a database of its own in this process (a
  * namespace of its own), so that one a crash abandoned does not share the
- * page cache. Its `stop` counts the scopes of `ctx.working` and
- * `ctx.stoppable` that keep the attempt alive (`stop.alive`).
+ * page cache. Its `stop` counts the `ctx.working` scopes that keep the attempt
+ * alive (`stop.alive`).
  */
 export function sqlAttempt({
   map,
@@ -106,9 +106,9 @@ export function sqlAttempt({
     onRequest();
     if (fence.closed) throw new Error('fenced');
   };
-  // The request's `attemptCompletedSignal`: aborted when the attempt ends, however it ends.
+  // The invocation's `abortSignal`: aborted when the attempt ends, however it ends.
   const attemptCompleted = new AbortController();
-  // The stop signal of `ctx.stoppable`, the cancellation owed and the scopes, by the driver's rules (`src/stop.ts`).
+  // The invocation's `cancelSignal`, cancellation state and keep-alive count (`src/stop.ts`).
   const stop = new Stop();
   const ended = (reason: Error = new AttemptShutDown()) => {
     stop.end(reason);
@@ -140,14 +140,29 @@ export function sqlAttempt({
       await onAwait();
     },
   };
+  const target: restate.InvocationTarget = {
+    service,
+    handler: 'h',
+    key,
+    toString() {
+      return `${this.service}/${this.key}/${this.handler}`;
+    },
+  };
   const host: AttemptHost = {
     key,
-    request: {
+    invocation: {
       id,
-      target: { service, key },
+      target,
       attempt: 1,
-      attemptCompletedSignal: attemptCompleted.signal,
-    } as unknown as restate.ActorRequest,
+      headers: new Map(),
+      attemptHeaders: new Map(),
+      body: new Uint8Array(),
+      idempotencyKey: undefined,
+      scope: undefined,
+      limitKey: undefined,
+      abortSignal: attemptCompleted.signal,
+      cancelSignal: stop.signal,
+    },
     stop,
     store,
     call: () => {
@@ -176,15 +191,13 @@ export function sqlAttempt({
     /** `handler`'s result, once its session ended, as an actor's handler ends (`withAttempt`). */
     end: <T>(handler: () => Promise<T>) => withAttempt(handler, attempt, stop).finally(() => ended()),
     /**
-     * Restate cancels the invocation, as the driver takes it in: the stop
-     * signal aborts with the `CancelledError`, and the cancellation is owed
-     * to the work in a `stoppable` scope, or else to the handler's next call
-     * of its database; with `failedAnAwait`, the caller failed an await of
-     * the handler's with it (a call in flight, as the driver fails it), and
-     * nothing is owed.
+     * Restate cancels the invocation, as the driver takes it in: `cancelSignal`
+     * aborts with `CancelledError`, and if no wait on Restate was rejected
+     * (`failedAnAwait: false`), the next `ctx.rpc` or signal read rejects before
+     * issuing anything.
      */
-    cancel: ({ failedAnAwait = false }: { failedAnAwait?: boolean } = {}) => stop.cancel({ failedAnAwait }),
-    /** The attempt ends, as when Restate fences or suspends it: the stop signal aborts with `AttemptShutDown`. */
+    cancel: (failedAnAwait = false) => stop.cancel(failedAnAwait),
+    /** The attempt ends, as when Restate fences or suspends it: `cancelSignal` then `abortSignal` abort with `AttemptShutDown`. */
     abort: () => ended(),
   };
 }
@@ -240,15 +253,31 @@ export function fakeHost({
   /** The answer to each call. */
   answer?: (call: Made) => unknown;
 }): AttemptHost {
+  const stop = new Stop();
+  const target: restate.InvocationTarget = {
+    service,
+    handler: 'h',
+    key,
+    toString() {
+      return `${this.service}/${this.key}/${this.handler}`;
+    },
+  };
   return {
     key,
-    request: {
+    invocation: {
       id,
-      target: { service, key, handler: 'h' },
+      target,
       attempt: 1,
-      attemptCompletedSignal: new AbortController().signal,
-    } as unknown as restate.ActorRequest,
-    stop: new Stop(),
+      headers: new Map(),
+      attemptHeaders: new Map(),
+      body: new Uint8Array(),
+      idempotencyKey: undefined,
+      scope: undefined,
+      limitKey: undefined,
+      abortSignal: new AbortController().signal,
+      cancelSignal: stop.signal,
+    },
+    stop,
     store: memoryStore(map),
     call: (c) => {
       const call = made(c);

@@ -11,7 +11,7 @@ const counter = restate.actor({
   schema: ['CREATE TABLE adds (id TEXT PRIMARY KEY, n INTEGER NOT NULL)'],
   handlers: {
     add: async (ctx, by: number) => {
-      await ctx.db.execute('INSERT OR IGNORE INTO adds (id, n) VALUES (?, ?)', [ctx.request.id, by]);
+      await ctx.db.execute('INSERT OR IGNORE INTO adds (id, n) VALUES (?, ?)', [ctx.invocation.id, by]);
     },
   },
 });

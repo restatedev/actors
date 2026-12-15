@@ -12,8 +12,9 @@
 // the service's tool actor (`napper`), which takes SLOW_TOOL_SECONDS, and
 // the model's next request answers the tool's result. Any other message is
 // answered directly. With SLOW_TOOL_SUSPENDS=1 beside it, the tool awaits
-// its call in `ctx.suspendable` (`napping`): it only waits on Restate, and
-// its scope stops keeping the attempt alive meanwhile.
+// its call directly outside `ctx.working` (`napping`), so nothing keeps the
+// attempt alive and the invocation suspends; otherwise it wraps the call in
+// `ctx.working` to hold the process.
 //
 // With SLOW_WORK_SECONDS set instead, the tool calls nothing: it works for so
 // long itself (`work`), and ends at once if the signal its framework hands it
@@ -149,13 +150,14 @@ export const slowSeconds = () => Number(process.env.SLOW_SECONDS ?? 75);
 export const slowToolSeconds = (): number | undefined =>
   process.env.SLOW_TOOL_SECONDS === undefined ? undefined : Number(process.env.SLOW_TOOL_SECONDS);
 
-/** Whether the tool awaits its call in `ctx.suspendable`: SLOW_TOOL_SUSPENDS=1. */
+/** Whether the tool lets its call suspend (awaits outside `ctx.working`): SLOW_TOOL_SUSPENDS=1. */
 export const slowToolSuspends = () => process.env.SLOW_TOOL_SUSPENDS === '1';
 
 /**
- * How the tool's call is made, beside SLOW_TOOL_SECONDS: awaited in
- * `ctx.suspendable` (`suspends`), and with `aroundSeconds` of the tool's own
- * work before the call and after it, for a test.
+ * How the tool's call is made, beside SLOW_TOOL_SECONDS: awaited outside
+ * `ctx.working` so it can suspend (`suspends`), or inside `ctx.working` to hold
+ * the process; and with `aroundSeconds` of the tool's own work (in `ctx.working`)
+ * before the call and after it, for a test.
  */
 export interface Napping {
   suspends?: boolean;
@@ -163,8 +165,8 @@ export interface Napping {
 }
 
 /**
- * The tool's call `nap()`, made as `how` says, its own work (if any) taking
- * the tool's `signal`: the call's answer.
+ * The tool's call `nap()`, made as `how` says, its own work (if any) in
+ * `ctx.working` taking the tool's `signal`: the call's answer.
  */
 export async function napping(
   ctx: restate.ActorContext,
@@ -172,9 +174,9 @@ export async function napping(
   { suspends = false, aroundSeconds }: Napping,
   signal?: AbortSignal,
 ): Promise<string> {
-  if (aroundSeconds !== undefined) await work(aroundSeconds, signal);
-  const napped = suspends ? await ctx.suspendable(nap) : await nap();
-  if (aroundSeconds !== undefined) await work(aroundSeconds, signal);
+  if (aroundSeconds !== undefined) await ctx.working(() => work(aroundSeconds, signal));
+  const napped = suspends ? await nap() : await ctx.working(nap);
+  if (aroundSeconds !== undefined) await ctx.working(() => work(aroundSeconds, signal));
   return napped;
 }
 
@@ -195,16 +197,17 @@ export const NAP = 'Waits a while.';
 
 /**
  * The tool actor of a service, `<service>Tool`: its handler `nap` waits
- * `seconds`, stoppable, so that a cancellation of its invocation ends it at
- * once, as cancelled.
+ * `seconds` in `ctx.working` with `ctx.invocation.cancelSignal`, so that a
+ * cancellation of its invocation ends it at once, as cancelled.
  */
 export const napper = <P extends string>(name: P) =>
   restate.actor({
     name,
     handlers: {
       nap: async (ctx, seconds: number) => {
-        await ctx.stoppable(
-          (signal) =>
+        const signal = ctx.invocation.cancelSignal;
+        await ctx.working(
+          () =>
             new Promise<void>((resolve, reject) => {
               const timer = setTimeout(resolve, seconds * 1000);
               const abort = () => {
