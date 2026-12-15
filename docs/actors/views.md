@@ -60,7 +60,7 @@ sequenceDiagram
     DB-->>V: 2: line 2 is not in the snapshot
 ```
 
-- A handler is registered as an exclusive handler of its actor, a view as a shared one. Restate runs one
+- A handler is registered with Restate as an exclusive handler, a view as a shared one. Restate runs one
   handler per key at a time, and views beside it.
 - A view reads one snapshot: the database as committed when its invocation started. Every read of the view sees the
   same snapshot, whatever the handlers commit meanwhile. To see newer commits, call the view again: a view that polls

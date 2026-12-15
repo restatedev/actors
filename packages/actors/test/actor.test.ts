@@ -163,7 +163,7 @@ test('[S-29] calls: typed, with options with the target; and literal', async () 
   ]);
 });
 
-test('an object or workflow needs its key, a service has none', async () => {
+test('an actor, object or workflow needs its key, a service has none', async () => {
   const pricing = restate.service({
     name: 'pricing',
     handlers: { quote: async (_ctx: restate.Context, sku: string) => sku.length },
@@ -178,7 +178,7 @@ test('an object or workflow needs its key, a service has none', async () => {
   await assert.rejects(
     invoke(wrong, 'noKey', fakeHost({ map: new Map(), service: 'wrong' })),
     (error: Error) =>
-      error instanceof restate.TerminalError && /account is an object: call it with its key/.test(error.message),
+      error instanceof restate.TerminalError && /account takes a key: call it with its key/.test(error.message),
   );
   await assert.rejects(
     invoke(wrong, 'key', fakeHost({ map: new Map(), service: 'wrong' })),

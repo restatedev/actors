@@ -15,7 +15,7 @@ import {
   type PendingWrite,
   type SerializerProtocol,
 } from '@langchain/langgraph-checkpoint';
-import type { Database, DatabaseReader, ActorContext, SqlValue } from '@restatedev/actors';
+import type { ActorContext, Database, DatabaseReader, SqlValue } from '@restatedev/actors';
 
 /** Key under `config.configurable` carrying the run's `ActorContext` (invisible to JSON/Object.entries/metadata). */
 export const CONTEXT = Symbol.for('@restatedev/agents/langgraph/context');

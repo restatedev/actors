@@ -3,8 +3,8 @@
 ![An actor: calls to a key wait in a queue in front of it while one handler at a time holds the key and reads and writes that key's SQL database](docs/images/actor.svg)
 
 An _actor_ runs your code on [Restate](https://restate.dev) with a queue in front of it and a database inside
-it, one of each for every key (`alice`, `bob`, …). It is an actor in the virtual-actor sense: every key has one,
-there is no create or destroy, and Restate runs it when a call arrives.
+it, one of each for every key (`alice`, `bob`, …). It is an actor in the virtual-actor sense: every key is an
+instance of it, there is no create or destroy, and Restate runs it when a call arrives.
 
 - **Sequential.** Calls to a key's handlers wait in a queue and run one at a time.
 - **Exclusive.** A handler holds its key for the whole call, so nothing else writes to that key while it runs. Views

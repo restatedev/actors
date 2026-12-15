@@ -1,8 +1,8 @@
 // oxlint-disable eslint/no-underscore-dangle -- the SDK's names, in its definitions
 
 // Calls and sends from an actor handler: `ctx.rpc`, `ctx.send` and
-// `tx.send`. A target is a definition (with its key for an object or a
-// workflow), or a literal for a target known only at run time. Options go with
+// `tx.send`. A target is a definition (with its key for an actor, an object or
+// a workflow), or a literal for a target known only at run time. Options go with
 // the target: client methods take only their input.
 import type * as restate from '@restatedev/restate-sdk';
 import { serde, TerminalError } from '@restatedev/restate-sdk';
@@ -38,14 +38,14 @@ export interface SendOptions extends CallOptions {
 /** A target known only at run time: untyped, and JSON unless serdes are given. */
 export interface Target {
   service: string;
-  /** The key of an object or a workflow. */
+  /** The key of an actor, an object or a workflow. */
   key?: string;
   handler: string;
   input?: unknown;
   inputSerde?: Serde<unknown>;
 }
 
-/** A service, virtual object or workflow definition. */
+/** A service, actor, virtual object or workflow definition. */
 type Definition = { name: string };
 
 /** Marks a {@link remote} handle, which {@link served} refuses. */
@@ -106,10 +106,10 @@ export type SendClient<D> = {
 };
 
 /**
- * Calls: `ctx.rpc(service)` or `ctx.rpc(object, key)` for a typed client, with
+ * Calls: `ctx.rpc(service)` or `ctx.rpc(actor, key)` for a typed client, with
  * call options last; or `ctx.rpc({ service, key, handler, input })` for a
- * target known only at run time. A typed client of an object or workflow
- * needs a key, and one of a service takes none; otherwise it throws. A
+ * target known only at run time. A typed client of an actor, object or
+ * workflow needs a key, and one of a service takes none; otherwise it throws. A
  * literal target names no kind, so the caller decides whether to give `key`.
  */
 export interface Rpc {
@@ -139,9 +139,7 @@ function clientOf(args: unknown[]): { def: Defined; key: string | undefined; opt
   const options = ((typeof second === 'string' ? third : second) ?? {}) as SendOptions;
   const keyed = def._kind !== 'service';
   if (keyed && key === undefined) {
-    throw new TerminalError(
-      `${def.name} is ${def._kind === 'workflow' ? 'a workflow' : 'an object'}: call it with its key`,
-    );
+    throw new TerminalError(`${def.name} takes a key: call it with its key`);
   }
   if (!keyed && key !== undefined) throw new TerminalError(`${def.name} is a service: call it without a key`);
   return { def, key, options };

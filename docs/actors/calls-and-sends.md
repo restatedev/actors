@@ -108,8 +108,8 @@ sequenceDiagram
 
 ## Options
 
-- `ctx.rpc(service, options?)`, `ctx.rpc(object, key, options?)`: a typed client. An object or a workflow without a
-  key, or a service with one, throws a `TerminalError`.
+- `ctx.rpc(service, options?)`, `ctx.rpc(actor, key, options?)`: a typed client. An actor, an object or a workflow
+  without a key, or a service with one, throws a `TerminalError`.
 - `ctx.rpc({ service, key, handler, input, inputSerde, outputSerde, idempotencyKey, headers })`: a call to a target known
   only at run time. `ctx.send` takes the same shapes.
 - Call options: `idempotencyKey`, `headers`. Send options add `delay`, in milliseconds or a `Duration`.
