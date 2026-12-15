@@ -25,8 +25,8 @@ declare module 'vitest' {
 }
 
 // The runtime's actors image, which its "Build Docker image" workflow builds from
-// its `1.8.2-sessions` branch: no released server has the explicit recovery protocol yet.
-const IMAGE = process.env.RESTATE_IMAGE ?? 'ghcr.io/restatedev/restate:1.8.2-sessions';
+// its `1.8.2-actors` branch: no released server has the explicit recovery protocol yet.
+const IMAGE = process.env.RESTATE_IMAGE ?? 'ghcr.io/restatedev/restate:1.8.2-actors';
 const INACTIVITY_MS = 3000;
 
 /** base58, as a `publickeyv1_` key is encoded: a leading zero byte is a `1`. */

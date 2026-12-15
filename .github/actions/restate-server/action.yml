@@ -1,6 +1,6 @@
 # The Restate runtime the tests run against: the one that serves the explicit
 # recovery protocol, which no release has yet: the image
-# ghcr.io/restatedev/restate:1.8.2-sessions, at whatever build the tag names
+# ghcr.io/restatedev/restate:1.8.2-actors, at whatever build the tag names
 # when the run pulls it.
 #
 # Leaves the image pulled, RESTATE_IMAGE naming it (the vitest e2e tests start
@@ -14,7 +14,7 @@ runs:
   steps:
     - shell: bash
       env:
-        IMAGE: ghcr.io/restatedev/restate:1.8.2-sessions
+        IMAGE: ghcr.io/restatedev/restate:1.8.2-actors
       run: |
         docker pull "$IMAGE"
         id=$(docker create "$IMAGE")

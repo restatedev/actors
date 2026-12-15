@@ -4,7 +4,7 @@
 // does.
 import { type ChildProcess, spawn, type SpawnOptions } from 'node:child_process';
 
-const IMAGE = 'ghcr.io/restatedev/restate:1.8.2-sessions';
+const IMAGE = 'ghcr.io/restatedev/restate:1.8.2-actors';
 
 /** Why there is no server to start: what to set, and how to get the binary. */
 const unset = `RESTATE_SERVER is not set. The suites start a restate-server with the explicit recovery protocol, which no

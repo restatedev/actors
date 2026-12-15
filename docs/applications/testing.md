@@ -114,7 +114,7 @@ its image for actors ([getting started](../start/first-actor.md#run-it)):
 ```sh
 node notes.ts
 docker run --rm -p 8080:8080 -p 9070:9070 --add-host=host.docker.internal:host-gateway \
-  ghcr.io/restatedev/restate:1.8.2-sessions
+  ghcr.io/restatedev/restate:1.8.2-actors
 npx @restatedev/restate -y deployments register http://host.docker.internal:9080
 curl localhost:8080/notes/alice/add --json '"Buy milk"'
 ```

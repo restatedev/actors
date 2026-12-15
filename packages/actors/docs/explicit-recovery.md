@@ -8,7 +8,7 @@ handles whose results come back as notifications. shared-core implements it as
 @restatedev/actors runs an attempt on it, and the decisions behind that.
 
 The protocol needs a Restate that serves it: no release does yet, and the
-image `ghcr.io/restatedev/restate:1.8.2-sessions` does.
+image `ghcr.io/restatedev/restate:1.8.2-actors` does.
 
 [sdk-shared-core#125]: https://github.com/restatedev/sdk-shared-core/pull/125
 

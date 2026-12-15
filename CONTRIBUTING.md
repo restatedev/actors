@@ -24,7 +24,7 @@ what each test covers, and what is left.
 ## Tests against a real Restate server
 
 The `e2e` scripts that need a Restate server start one themselves: the binary in `RESTATE_SERVER`, which must serve the
-explicit recovery protocol. Take the `restate-server` of `ghcr.io/restatedev/restate:1.8.2-sessions`; a
+explicit recovery protocol. Take the `restate-server` of `ghcr.io/restatedev/restate:1.8.2-actors`; a
 script started without `RESTATE_SERVER` says how ([`restate-server.ts`](packages/e2e/restate-server.ts)). CI takes the
 same tag ([`.github/actions/restate-server`](.github/actions/restate-server/action.yml)). That
 binary is built for Linux (x64 or arm64, glibc 2.39 or later), so these scripts run on Linux only; on macOS, run them
