@@ -3,7 +3,7 @@
 // handler ends. Also transactions and their sends (`tx.send`), which commit
 // with them: on the VM, inside the commit's atomic group.
 import type * as restate from '@restatedev/restate-sdk';
-import { CancelledError, serde, TerminalError } from '@restatedev/restate-sdk';
+import { serde, TerminalError } from '@restatedev/restate-sdk';
 import { millisOrDurationToMillis } from '@restatedev/restate-sdk-core';
 import {
   open,
@@ -139,20 +139,16 @@ function handlerError(error: unknown): unknown {
   return terminal;
 }
 
-function forHandler<T>(call: Promise<T>): Promise<T> {
-  return call.catch((error: unknown) => {
-    throw handlerError(error);
-  });
-}
-
-/** {@link forHandler} for a call that may answer synchronously (only this package sees that). */
-function forHandlerNow<T>(call: T | Promise<T>): T | Promise<T> {
-  return call instanceof Promise ? forHandler(call) : call;
-}
-
-/** The SQL of a transaction body over `tx`, failing as {@link forHandler} does. */
+/** The SQL of a transaction body over `tx`, mapping `SqlError` to `TerminalError`. */
 function forBody(tx: ConnectionTransaction): DatabaseWriter {
-  return sqlOver((sql, params) => forHandlerNow(tx.queryColumnsNow(sql, params)), handlerError);
+  return sqlOver((sql, params) => {
+    const result = tx.queryColumnsNow(sql, params);
+    return result instanceof Promise
+      ? result.catch((error: unknown) => {
+          throw handlerError(error);
+        })
+      : result;
+  }, handlerError);
 }
 
 /**
@@ -327,8 +323,8 @@ class Session {
 
   /**
    * Whether the attempt ended while the session was open: a call from then on is refused here ({@link refuse}),
-   * whatever runs first as the attempt ends, the addon's close or an abort listener of the handler (of the stop
-   * signal too, which aborts first).
+   * whatever runs first as the attempt ends, the addon's close or an abort listener of the handler (of
+   * `cancelSignal` too, which aborts first).
    */
   get closed(): boolean {
     return this.endsIt && this.over() !== undefined;
@@ -399,13 +395,13 @@ export class Attempt {
     const base = sqlOver((sql, params) => {
       // A statement's commit is inside the span it is called in, as a transaction's is (see `commitSends`).
       const parentSpan = host.driver?.currentSpan;
-      return this.askedNow(() => this.callNow((db) => db.queryColumnsNow(sql, params, parentSpan)));
+      return this.callNow((db) => db.queryColumnsNow(sql, params, parentSpan));
     }, handlerError);
     this.db = {
       ...base,
-      transaction: (body) => this.asked(() => this.transaction(body)),
+      transaction: (body) => this.transaction(body),
     };
-    ensuring(this.db, (schemas) => this.asked(() => this.call((db) => this.ensureSchemas(db, schemas))));
+    ensuring(this.db, (schemas) => this.call((db) => this.ensureSchemas(db, schemas)));
     ATTEMPT.on(this.db, root ?? this);
   }
 
@@ -414,7 +410,7 @@ export class Attempt {
    * database, or on the key's database `name`: for `__query` (query.ts).
    */
   async queryColumns(sql: string, params?: SqlParam[], name?: string): Promise<SqlQueryResult> {
-    if (name === undefined) return this.askedNow(() => this.callNow((db) => db.queryColumnsNow(sql, params)));
+    if (name === undefined) return this.callNow((db) => db.queryColumnsNow(sql, params));
     if (!DATABASE_NAME.test(name)) {
       throw new TerminalError(`${JSON.stringify(name)} is not a database name`, { errorCode: 400 });
     }
@@ -429,23 +425,6 @@ export class Attempt {
     if (other === undefined)
       this.databases.set(name, (other = new Attempt(this.host, this.view, this.config, name, this)));
     return other.db;
-  }
-
-  /**
-   * Fail with an owed cancellation before anything runs (see stop.ts). Only
-   * handler calls pass here: failing the session's own work (the open, the
-   * actor's schema, the save) would deliver the cancellation to nobody, or
-   * report a committed transaction as cancelled.
-   */
-  private asked<T>(call: () => Promise<T>): Promise<T> {
-    if (this.host.stop.take()) return Promise.reject(new CancelledError());
-    return call();
-  }
-
-  /** {@link asked} for a call that may answer synchronously ({@link callNow}). */
-  private askedNow<T>(call: () => T | Promise<T>): T | Promise<T> {
-    if (this.host.stop.take()) return Promise.reject(new CancelledError());
-    return call();
   }
 
   /**
@@ -578,21 +557,21 @@ export class Attempt {
   private open(): Session {
     // A view applies schema steps only in its session, so a new session lacks them.
     this.ensured.clear();
-    const ended = this.host.request.attemptCompletedSignal;
+    const ended = this.host.invocation.abortSignal;
     const holder: { session?: Session } = {};
     const refused = () => (holder.session?.closed ? holder.session.refuse() : undefined);
     return (holder.session = new Session(this.start(refused), ended, this.over));
   }
 
-  /** The error the attempt ended with, once it ended: from the stop signal's end on (S-12). */
+  /** The error the attempt ended with, once it ended: from `cancelSignal`'s end on (S-12). */
   private readonly over = (): Error | undefined => {
-    const ended = this.host.request.attemptCompletedSignal;
+    const ended = this.host.invocation.abortSignal;
     return this.host.stop.over ?? (ended.aborted ? (ended.reason as Error) : undefined);
   };
 
   private async start(refused: () => Error | undefined): Promise<Connection> {
     const { host, view } = this;
-    const ended = host.request.attemptCompletedSignal;
+    const ended = host.invocation.abortSignal;
     // An attempt that is over opens no session, nor goes on opening one: the call fails as the attempt ended.
     const stopIfOver = () => {
       const over = this.over();
@@ -600,14 +579,18 @@ export class Attempt {
     };
     stopIfOver();
     // Escaped so that no key reads as another key's database (a name has no `/`).
-    const key = `${host.request.target.service}/${encodeURIComponent(host.key)}`;
+    const key = `${host.invocation.target.service}/${encodeURIComponent(host.key)}`;
     const namespace = this.name === undefined ? key : `${key}/${this.name}`;
     // With a VM, the addon reads and writes the state itself, and no store call crosses into JavaScript.
-    const keepAlive = <T>(fn: () => T | Promise<T>) => host.stop.keepAlive(fn);
     let db: Connection;
     if (host.vm !== undefined) {
       try {
-        db = await openOnVm(namespace, host.vm, { name: this.name, reader: view, keepAlive, refused });
+        db = await openOnVm(namespace, host.vm, {
+          name: this.name,
+          reader: view,
+          keepAlive: (fn) => host.stop.working(fn),
+          refused,
+        });
       } catch (error) {
         // The VM refuses the open of an attempt that is over: it fails as the attempt ended.
         throw ended.aborted ? (ended.reason as Error) : error;
@@ -619,8 +602,9 @@ export class Attempt {
       // A write in a view fails instead of vanishing with the attempt.
       if (view) await db.execute('PRAGMA query_only = 1');
       // Also in a view, which never stores the steps: a key never written reads as empty tables.
-      const own = this.ownSchema();
-      if (own) await this.ensureSchemas(db, [own]);
+      if (this.name === undefined && this.config.schema !== undefined) {
+        await this.ensureSchemas(db, [this.config.schema]);
+      }
       stopIfOver();
     } catch (error) {
       await db.close();
@@ -667,11 +651,6 @@ export class Attempt {
       await db.close().catch(() => {});
       throw error;
     }
-  }
-
-  /** The actor's schema. The key's other databases do not get it. */
-  private ownSchema(): Schema | undefined {
-    return this.name === undefined ? this.config.schema : undefined;
   }
 
   /** Apply the steps of `schemas` that the database lacks, each schema once per session. */

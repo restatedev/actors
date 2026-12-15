@@ -114,7 +114,9 @@ const nap = tool(
   async (_input, config) => {
     const ctx = actorContext(config);
     const { toolSeconds, workSeconds, heeds, how } = runs.get(ctx)!;
-    if (workSeconds !== undefined) return work(workSeconds, heeds ? config.signal : undefined, ctx.key);
+    if (workSeconds !== undefined) {
+      return ctx.working(() => work(workSeconds, heeds ? config.signal : undefined, ctx.key));
+    }
     if (!config.toolCall?.id) throw new Error('a tool call without an id');
     const idempotencyKey = `${ctx.key}:${config.toolCall.id}`;
     return napping(
@@ -186,7 +188,7 @@ const roles: Record<string, string> = { human: 'user', ai: 'assistant', tool: 't
 
 export async function chat(ctx: restate.ActorContext, input: string | Turn) {
   const turn = turnOf(input);
-  attempted(ctx.request.id, turn);
+  attempted(ctx.invocation.id, turn);
   const { text, ...options } = turn;
   return answer(ctx, text, options);
 }

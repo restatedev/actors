@@ -29,15 +29,16 @@ function isCancelled(signal?: AbortSignal): boolean {
   return Boolean(signal?.aborted && signal.reason instanceof restate.CancelledError);
 }
 
-/** Observes OpenCode hooks and events to record `model <provider>/<id>` and `tool <name>` spans. */
+/** Observes OpenCode hooks and events to record `model <provider>/<id>` and `tool <name>` spans and keep each alive. */
 export class SpanTracker {
   readonly #ctx: restate.ActorContext;
-  readonly #signal: AbortSignal | undefined;
+  readonly #signal: AbortSignal;
   readonly #open = new Map<string, (failure?: string) => void>();
+  readonly #working = new Set<Promise<void>>();
   #onEmpty: (() => void) | undefined;
   #closed = false;
 
-  constructor(ctx: restate.ActorContext, signal?: AbortSignal) {
+  constructor(ctx: restate.ActorContext, signal: AbortSignal = ctx.invocation.cancelSignal) {
     this.#ctx = ctx;
     this.#signal = signal;
   }
@@ -46,7 +47,9 @@ export class SpanTracker {
     if (this.#closed || this.#open.has(key)) return;
     const settled = Promise.withResolvers<void>();
     this.#open.set(key, (failure) => (failure === undefined ? settled.resolve() : settled.reject(new Error(failure))));
-    this.#ctx.span(name, () => settled.promise).catch(() => undefined);
+    const kept = this.#ctx.working(() => this.#ctx.span(name, () => settled.promise)).catch(() => undefined);
+    this.#working.add(kept);
+    void kept.finally(() => this.#working.delete(kept));
   }
 
   #finish(key: string, failure?: string) {
@@ -132,7 +135,7 @@ export class SpanTracker {
     const loop = this.#drain(events);
     return async () => {
       // Allow already-buffered final events (e.g. session.step.ended) to drain before aborting the stream.
-      if (this.#open.size > 0 && !isCancelled(this.#signal) && !this.#ctx.request.attemptCompletedSignal.aborted) {
+      if (this.#open.size > 0 && !isCancelled(this.#signal) && !this.#ctx.invocation.abortSignal.aborted) {
         await new Promise<void>((resolve) => {
           const timer = setTimeout(() => {
             this.#onEmpty = undefined;
@@ -164,17 +167,19 @@ export class SpanTracker {
     return { id: 'restate.spans', setup: (opencode) => this.#setup(opencode) };
   }
 
-  close() {
+  async close() {
     this.#closed = true;
     if (isCancelled(this.#signal)) {
       this.#finishAll(ABORTED);
+      await Promise.all(this.#working);
       return;
     }
-    if (this.#ctx.request.attemptCompletedSignal.aborted) {
+    if (this.#ctx.invocation.abortSignal.aborted) {
       // Attempt ended: leave spans without an end in this attempt's record.
       this.#open.clear();
       return;
     }
     this.#finishAll('not ended');
+    await Promise.all(this.#working);
   }
 }

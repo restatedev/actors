@@ -57,7 +57,7 @@ const wallet = restate.actor({
     },
 
     claim: async (ctx, name: string) => {
-      const options = { idempotencyKey: `${ctx.request.id}:claim` };
+      const options = { idempotencyKey: `${ctx.invocation.id}:claim` };
       const owner = await ctx.rpc(handle, name, options).claim(ctx.key);
       if (owner !== ctx.key) throw new restate.TerminalError(`@${name} belongs to ${owner}`);
       return `${ctx.key} is now @${name}`;

@@ -6,6 +6,24 @@ long time, one that waits and lets the invocation suspend, one that waits for
 a person's decision, and one that stops when the turn is cancelled. The same
 tool is shown in pi, LangGraph and OpenCode, and a table says where they differ.
 
+## What the integration keeps alive
+
+| Framework     | Kept alive by the integration      | Left to the tool's author                                                                        |
+| ------------- | ---------------------------------- | ------------------------------------------------------------------------------------------------ |
+| pi, LangGraph | each model request                 | slow work of the tool's own goes in `ctx.working`; a plain `ctx.rpc` lets the invocation suspend |
+| OpenCode      | each model step, and each tool run | nothing                                                                                          |
+
+In pi and LangGraph, a tool that does slow work of its own (a `fetch`, computation, a timer) without `ctx.working` gets
+its attempt restarted after Restate's inactivity timeout. Wrap slow work in `ctx.working` and pass the tool's abort
+signal:
+
+```ts
+const page = await ctx.working(() => fetch(target, { signal }));
+const text = await page.text();
+```
+
+A plain `ctx.rpc` outside `ctx.working` lets the invocation suspend while the callee runs, holding no process.
+
 ## Calling another service
 
 A retried attempt runs from its first line, so a tool call can run again.
@@ -30,7 +48,7 @@ export const books = restate.actor({
     transfer: async (ctx, move: { from: number; to: number; amount: number }) => {
       // The request id is the same on every attempt, so a retry finds this row.
       await ctx.db.execute('INSERT OR IGNORE INTO moves VALUES (?, ?, ?, ?)', [
-        ctx.request.id,
+        ctx.invocation.id,
         move.from,
         move.to,
         move.amount,
@@ -61,7 +79,7 @@ const transfer = (ctx: restate.ActorContext) =>
     execute: async (move, { callId }) => {
       // The actor's key and the call id: the same in every invocation that runs or resumes this call.
       const idempotencyKey = `${ctx.key}:${callId}`;
-      const moved = await ctx.suspendable(() => ctx.rpc(books, 'main', { idempotencyKey }).transfer(move));
+      const moved = await ctx.rpc(books, 'main', { idempotencyKey }).transfer(move);
       return { output: [{ type: 'text', text: moved }] };
     },
   });
@@ -79,7 +97,7 @@ const transfer = tool(
     if (!config.toolCall?.id) throw new Error('a tool call without an id');
     // The actor's key and the call id: the same in every invocation that runs or resumes this call.
     const idempotencyKey = `${ctx.key}:${config.toolCall.id}`;
-    return ctx.suspendable(() => ctx.rpc(books, 'main', { idempotencyKey }).transfer(move));
+    return ctx.rpc(books, 'main', { idempotencyKey }).transfer(move);
   },
   {
     name: 'transfer',
@@ -89,9 +107,9 @@ const transfer = tool(
 );
 ```
 
-OpenCode: after a crash or suspension, OpenCode marks a cut-off tool call as
+OpenCode: after a crash, OpenCode marks a cut-off tool call as
 interrupted and asks the model again; if the model calls the tool again, it gets
-a new call id. Key the call by `ctx.request.id`, the tool name, and the explicit
+a new call id. Key the call by `ctx.invocation.id`, the tool name, and the explicit
 fields that identify the effect (not `JSON.stringify` of raw model input):
 
 <!-- from: packages/examples/docs/opencode-teller.ts#tool -->
@@ -110,7 +128,7 @@ const transfer = (ctx: restate.ActorContext): Plugin.Plugin => ({
         options: { codemode: false },
         execute: async (move) => {
           // Key by the invocation, tool name, and explicit effect fields: OpenCode gives a resumed call a new id.
-          const idempotencyKey = `${ctx.request.id}:transfer:${move.from}:${move.to}:${move.amount}`;
+          const idempotencyKey = `${ctx.invocation.id}:transfer:${move.from}:${move.to}:${move.amount}`;
           const moved = await ctx.rpc(books, 'main', { idempotencyKey }).transfer(move);
           return { content: moved };
         },
@@ -128,14 +146,12 @@ model sends needs an idempotency check of its own at the callee.
 
 ## Long work
 
-A tool that works for minutes needs nothing written: in pi, LangGraph and OpenCode,
-`ask` runs the whole turn inside one `ctx.stoppable` scope, which keeps the
-attempt alive
-([long work](../actors/long-work.md#what-keeps-an-attempt-alive)). Hand the
-framework's signal to the work, so a cancellation stops it. If a tool's own
-long work may run at the same time as a sibling tool waiting in
-`ctx.suspendable`, wrap the long work in `ctx.working` so the paused turn scope
-does not stop keeping it alive.
+In pi and LangGraph, `ask` keeps each model request alive, not the tool's body.
+Wrap slow work of a tool's own in `ctx.working` so Restate does not restart the
+attempt at the inactivity timeout
+([long work](../actors/long-work.md#what-keeps-an-attempt-alive)), and hand the
+framework's signal to the work so a cancellation stops it. In OpenCode, the
+integration keeps each model step and each tool run alive itself.
 
 The model picks the URL, so these tools fetch only from the hosts they name
 (`HOSTS`, beside them in the file).
@@ -143,33 +159,41 @@ The model picks the URL, so these tools fetch only from the hosts they name
 <!-- from: packages/examples/docs/tools-work.ts#pi -->
 
 ```ts
-const piReadPage = defineTool({
-  name: 'read_page',
-  description: 'Read a web page.',
-  parameters: obj({ url: str() }),
-  replay: 'safe',
-  execute: async ({ url }, _api, context) => {
-    const target = URL.parse(url);
-    if (target?.protocol !== 'https:' || !HOSTS.has(target.hostname)) {
-      return { isError: true, output: [{ type: 'text', text: `Only https pages of ${[...HOSTS].join(', ')}.` }] };
-    }
-    const page = await fetch(target, { signal: context.abortSignal, redirect: 'error' });
-    return { output: [{ type: 'text', text: (await page.text()).slice(0, LIMIT) }] };
-  },
-});
+const piReadPage = (ctx: restate.ActorContext) =>
+  defineTool({
+    name: 'read_page',
+    description: 'Read a web page.',
+    parameters: obj({ url: str() }),
+    replay: 'safe',
+    execute: async ({ url }, _api, context) => {
+      const target = URL.parse(url);
+      if (target?.protocol !== 'https:' || !HOSTS.has(target.hostname)) {
+        return { isError: true, output: [{ type: 'text', text: `Only https pages of ${[...HOSTS].join(', ')}.` }] };
+      }
+      // Keep the attempt alive while the tool does slow work of its own.
+      const text = await ctx.working(async () => {
+        const page = await fetch(target, { signal: context.abortSignal, redirect: 'error' });
+        return (await page.text()).slice(0, LIMIT);
+      });
+      return { output: [{ type: 'text', text }] };
+    },
+  });
 ```
 
 <!-- from: packages/examples/docs/tools-work.ts#langgraph -->
 
 ```ts
 const langGraphReadPage = tool(
-  async ({ url }, { signal }) => {
+  async ({ url }, config) => {
     const target = URL.parse(url);
     if (target?.protocol !== 'https:' || !HOSTS.has(target.hostname)) {
       return `Only https pages of ${[...HOSTS].join(', ')}.`;
     }
-    const page = await fetch(target, { signal, redirect: 'error' });
-    return (await page.text()).slice(0, LIMIT);
+    // Keep the attempt alive while the tool does slow work of its own.
+    return actorContext(config).working(async () => {
+      const page = await fetch(target, { signal: config.signal, redirect: 'error' });
+      return (await page.text()).slice(0, LIMIT);
+    });
   },
   { name: 'read_page', description: 'Read a web page.', schema: z.object({ url: z.string() }) },
 );
@@ -193,6 +217,7 @@ const openCodeReadPage: Plugin.Plugin = {
           if (target?.protocol !== 'https:' || !HOSTS.has(target.hostname)) {
             return { content: `Only https pages of ${[...HOSTS].join(', ')}.` };
           }
+          // OpenCode keeps each tool run alive itself.
           const page = await fetch(target, { signal, redirect: 'error' });
           return { content: (await page.text()).slice(0, LIMIT) };
         },
@@ -205,31 +230,25 @@ const openCodeReadPage: Plugin.Plugin = {
 
 ## Waiting on another service
 
-A tool whose call to another service takes long holds the process while it
-waits, kept alive. Await the call in `ctx.suspendable` instead, as the
-`transfer` tool above does: if nothing else keeps the attempt alive (no other
-scope open, no database call waiting), the invocation suspends on the call,
-holding no process ([long work](../actors/long-work.md#what-suspends)). When
-the call answers:
+In pi and LangGraph, a tool that awaits a plain `ctx.rpc` outside `ctx.working`
+(as `transfer` above does) lets Restate suspend the invocation if the call takes
+longer than the inactivity timeout, holding no process
+([long work](../actors/long-work.md#what-suspends)). When the call answers:
 
 - the next attempt resumes the turn and runs the tool call again under the
   same call id; the keyed call gets the callee's result;
 - the model is not asked again for the reply that called the tool;
-- what the tool did before its `ctx.suspendable` is done again.
+- what the tool did before its `ctx.rpc` is done again.
 
-Because `ask` wraps the whole turn in one `ctx.stoppable` scope in all three
-frameworks, `ctx.suspendable` pauses that scope, and another tool running
-beside a suspending tool is not kept alive in its own work unless it wraps that
-work in `ctx.working`.
+To hold the process instead (for example so a cancellation reaches the callee
+while it waits), wrap the `ctx.rpc` in `ctx.working`.
 
-In OpenCode, when a suspended call answers, `SessionRestart` marks the cut-off
-tool call as interrupted, adds a synthetic restart notice, and makes one model
-request after the resume. Whether the model then calls the tool again is the
-model's choice: when it does, the keyed call gets the callee's result; when it
-does not (observed with `gpt-6-sol`), the turn ends with an answer that does not
-know the tool's result, although the effect already happened. Prefer awaiting
-the call directly (as `opencode-teller.ts` does) to hold the process instead,
-unless an answer that may not know the tool's result is acceptable.
+In OpenCode, the integration keeps every tool run alive, so a tool awaiting
+`ctx.rpc` holds the process rather than suspending. After a crash, `SessionRestart`
+marks the cut-off tool call as interrupted, adds a synthetic restart notice, and
+makes one model request: whether the model calls the tool again (reaching the
+callee by its key) or answers without knowing the tool's result is the model's
+choice.
 
 A cancellation of a suspended invocation ends the turn, but the call it was
 suspended on is not cancelled and runs to its end ([limits](limits.md)).
@@ -259,9 +278,9 @@ export const approvals = restate.workflow({
 });
 ```
 
-The tool awaits `decision` in `ctx.suspendable`, so the turn suspends until
-the person decides, holding no process; the resumed turn makes the same
-keyed call and gets the decision:
+The tool awaits `decision` directly (outside `ctx.working`), so the turn
+suspends until the person decides, holding no process; the resumed turn makes
+the same keyed call and gets the decision:
 
 <!-- from: packages/examples/docs/tools-approval.ts#tool -->
 
@@ -275,7 +294,7 @@ export const requestApproval = (ctx: restate.ActorContext) =>
     execute: async (request, { callId }) => {
       // One approval per tool call: the same key in every invocation that runs or resumes this call.
       const key = `${ctx.key}:${callId}`;
-      const decision = await ctx.suspendable(() => ctx.rpc(approvals, key, { idempotencyKey: key }).decision(request));
+      const decision = await ctx.rpc(approvals, key, { idempotencyKey: key }).decision(request);
       return { output: [{ type: 'text', text: decision }] };
     },
   });
@@ -294,7 +313,7 @@ sequenceDiagram
     participant W as approvals/alice:c1
     participant P as the supervisor
     participant A2 as turn, attempt 2
-    A1->>W: ctx.suspendable: decision(request)
+    A1->>W: ctx.rpc: decision(request)
     Note over A1: the invocation suspends, holding no process
     P->>W: decide "approved"
     W-->>A2: the decision starts the next attempt
@@ -310,8 +329,8 @@ sequenceDiagram
   it before acting.
 - A workflow fits a decision that outlives the turn and that others look up by its key. A signal to the invocation
   ([signals](../actors/signals.md)) fits events that belong to one invocation and end with it.
-- In OpenCode, the resumed turn asks the model again, which may answer without calling `request_approval` again
-  ([waiting on another service](#waiting-on-another-service)).
+- In OpenCode, tool runs are kept alive and do not suspend; after a crash, the resumed turn asks the model again,
+  which may answer without calling `request_approval` again ([waiting on another service](#waiting-on-another-service)).
 
 ## Stopping
 
@@ -348,15 +367,16 @@ model, ends the tool's span with the error, and continues the run.
 
 ## Where the frameworks differ
 
-In all three, `ask` keeps the whole turn alive, and each tool call is a span `tool <name>`, with what the tool does
+In all three, each tool call is a span `tool <name>`, with what the tool does
 beside it. A call cut off by a crash: [turns](turns.md#where-the-frameworks-differ).
 
-|                    | pi                                                                 | LangGraph                                                         | OpenCode                                                                                                                              |
-| ------------------ | ------------------------------------------------------------------ | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| The call id        | `callId` of the second argument                                    | `toolCall.id` of the second argument                              | new id if the model retries on resume; key by invocation, tool name and explicit effect fields                                        |
-| The tool's `ctx`   | built per invocation and passed in `options.tools`                 | `actorContext(config)` from the second argument                   | `plugins: (ctx) => [...]`                                                                                                             |
-| `ctx.suspendable`  | pauses the turn's scope; put concurrent long work in `ctx.working` | pauses the run's scope; put concurrent long work in `ctx.working` | pauses scope; resume asks the model again (may answer without re-calling); prefer awaiting directly; sibling work needs `ctx.working` |
-| A tool that throws | an error result the model sees, a `TerminalError` included         | `ToolNode`'s error message the model sees                         | an error result the model sees                                                                                                        |
+|                    | pi                                                         | LangGraph                                               | OpenCode                                                                                       |
+| ------------------ | ---------------------------------------------------------- | ------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| Kept alive         | each model request; put slow tool work in `ctx.working`    | each model request; put slow tool work in `ctx.working` | each model step and each tool run                                                              |
+| Suspension         | plain `ctx.rpc` outside `ctx.working` suspends             | plain `ctx.rpc` outside `ctx.working` suspends          | tool runs stay alive; no suspension during tool runs                                           |
+| The call id        | `callId` of the second argument                            | `toolCall.id` of the second argument                    | new id if the model retries on resume; key by invocation, tool name and explicit effect fields |
+| The tool's `ctx`   | built per invocation and passed in `options.tools`         | `actorContext(config)` from the second argument         | `plugins: (ctx) => [...]`                                                                      |
+| A tool that throws | an error result the model sees, a `TerminalError` included | `ToolNode`'s error message the model sees               | an error result the model sees                                                                 |
 
 ## Exactly
 
@@ -371,6 +391,6 @@ beside it. A call cut off by a crash: [turns](turns.md#where-the-frameworks-diff
   the author's.
 - [A-9](../semantics.md#restate): a workflow's `run` cannot be called again
   by key.
-- [S-25 to S-28](../semantics.md#suspension),
-  [S-29](../semantics.md#calls-and-sends-across-attempts): `ctx.suspendable`
+- [S-25, S-27, S-28](../semantics.md#suspension),
+  [S-29](../semantics.md#calls-and-sends-across-attempts): suspension
   and keyed calls.

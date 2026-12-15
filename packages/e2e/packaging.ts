@@ -175,7 +175,7 @@ const points = restate.actor({
   schema: ['CREATE TABLE awards (id TEXT PRIMARY KEY, points INTEGER NOT NULL)'],
   handlers: {
     award: async (ctx, amount: number) => {
-      await ctx.db.execute('INSERT OR IGNORE INTO awards (id, points) VALUES (?, ?)', [ctx.request.id, amount]);
+      await ctx.db.execute('INSERT OR IGNORE INTO awards (id, points) VALUES (?, ?)', [ctx.invocation.id, amount]);
       const row = await ctx.db.get<{ total: number }>('SELECT sum(points) AS total FROM awards');
       return row?.total ?? 0;
     },
@@ -189,12 +189,19 @@ function attempt(state: Map<string, Uint8Array>, id: string, key = 'alice'): Att
     clear: (name) => void state.delete(name),
     sync: async () => {},
   };
+  const stop = new Stop();
   const signal = new AbortController().signal;
-  const request = { id, target: { service: points.name, key }, attempt: 1, attemptCompletedSignal: signal };
+  const invocation = {
+    id,
+    target: { service: points.name, key },
+    attempt: 1,
+    abortSignal: signal,
+    cancelSignal: stop.signal,
+  };
   return {
     key,
-    request: request as unknown as restate.ActorRequest,
-    stop: new Stop(),
+    invocation: invocation as unknown as restate.ViewInvocation,
+    stop,
     store,
     call: () => {
       throw new Error('this test makes no calls');
@@ -303,8 +310,8 @@ const app = new StateGraph(MessagesAnnotation)
 export const teller = restate.actor({
   name: 'teller',
   handlers: {
-    chat: (ctx, message: string) => ask(ctx, app, message, { requestId: ctx.request.id }),
-    custom: (ctx) => ctx.stoppable((signal) => app.invoke({ messages: [] }, runConfig(ctx, { signal }))),
+    chat: (ctx, message: string) => ask(ctx, app, message, { requestId: ctx.invocation.id }),
+    custom: (ctx) => ctx.working(() => app.invoke({ messages: [] }, runConfig(ctx))),
   },
   views: {
     history: async (ctx) => (await messages(ctx.db)).map((m) => m.getType()),
@@ -367,7 +374,7 @@ const double = (ctx: restate.ActorContext): Plugin.Plugin => ({
         description: 'Doubles a number.',
         input: z.object({ n: z.number() }),
         options: { codemode: false },
-        execute: async ({ n }) => ({ content: \`\${2 * n} (\${ctx.request.id})\` }),
+        execute: async ({ n }) => ({ content: \`\${2 * n} (\${ctx.invocation.id})\` }),
       });
     });
     return () => reg.dispose();
@@ -384,7 +391,7 @@ const options: OpenCodeOptions = {
 export const teller = restate.actor({
   name: 'opencode_teller',
   handlers: {
-    chat: (ctx, message: string) => ask(ctx, options, message, { requestId: ctx.request.id }),
+    chat: (ctx, message: string) => ask(ctx, options, message, { requestId: ctx.invocation.id }),
     history: async (ctx) => (await messages(ctx, options)).map((m) => m.type),
   },
 });

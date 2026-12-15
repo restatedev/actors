@@ -1,9 +1,10 @@
-// Spans and real-server suspension of an OpenCode turn in Restate's attempt record.
+// Spans and real-server restart recovery of an OpenCode turn in Restate's attempt record.
 import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { APICallError } from '@ai-sdk/provider';
 import type { Plugin } from '@opencode/plugin';
 import * as restate from '@restatedev/actors';
+import { goAway } from '@restatedev/actors/internal';
 import { ask, messages, type OpenCodeOptions } from '@restatedev/agents/opencode';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
@@ -49,7 +50,9 @@ function toolsOf(ctx: restate.ActorContext): Plugin.Plugin {
         add('lookup', 'Looks up stock.', async ({ sku }) => {
           await sleep(250);
           return {
-            content: await ctx.rpc(spanStock, 'main', { idempotencyKey: `${ctx.request.id}:lookup:${sku}` }).count(sku),
+            content: await ctx
+              .rpc(spanStock, 'main', { idempotencyKey: `${ctx.invocation.id}:lookup:${sku}` })
+              .count(sku),
           };
         });
         add('note', 'Notes a product.', async ({ sku }) => {
@@ -60,16 +63,14 @@ function toolsOf(ctx: restate.ActorContext): Plugin.Plugin {
         add('broken', 'Always fails.', async () => {
           throw new Error('the tool broke');
         });
-        add('wait', 'Waits for an awakeable in ctx.suspendable.', async ({ sku }) => ({
-          content: await ctx.suspendable(() =>
-            ctx.rpc<string>({
-              service: 'OpenCodeSpanHeld',
-              key: ctx.key,
-              handler: 'wait',
-              input: null,
-              idempotencyKey: `${ctx.request.id}:wait:${sku}`,
-            }),
-          ),
+        add('wait', 'Waits for an awakeable.', async ({ sku }) => ({
+          content: await ctx.rpc<string>({
+            service: 'OpenCodeSpanHeld',
+            key: ctx.key,
+            handler: 'wait',
+            input: null,
+            idempotencyKey: `${ctx.invocation.id}:wait:${sku}`,
+          }),
         }));
       });
       return () => reg.dispose();
@@ -82,6 +83,7 @@ const toolCall = (name: string) => ({ call: { id: `call_${randomUUID()}`, name, 
 const openCodeSpans = restate.actor({
   name: 'OpenCodeSpans',
   schema: ['CREATE TABLE notes (sku TEXT NOT NULL)'],
+  options: { inactivityTimeout: 3_000 },
   handlers: {
     chat: async (ctx: restate.ActorContext, message: string) => {
       script.response = 'streams';
@@ -200,13 +202,14 @@ describe.skipIf(skip)("the spans of an OpenCode turn in Restate's record, agains
     expect(shown[0]!.failure).toContain(FAILS);
   }, 30_000);
 
-  it('[T-47][U-9][U-10] a tool awaiting ctx.suspendable lets Restate suspend the turn; attempt 1 leaves spans open and attempt 2 resumes with a restart notice', async () => {
+  it('[T-47][U-9][U-10] an attempt ended mid-tool leaves attempt 1 spans open and attempt 2 resumes with a restart notice', async () => {
     const id = await send('OpenCodeSpans/wait/chat', 'wait');
-    await until('the suspension', async () => (await outcomes(id)).includes('suspended'));
     await until('the awakeable of OpenCodeSpanHeld/wait', () => held.has('OpenCodeSpanHeld/wait'));
+    expect(goAway()).toBeGreaterThanOrEqual(1);
+    await until('the restart', async () => (await outcomes(id)).includes('restarted'));
     await resolveAwakeable(held.get('OpenCodeSpanHeld/wait')!, 'answered');
     expect(await attach(id)).toMatchObject({ status: 200, body: 'answered after 2 tool results' });
-    expect(await outcomes(id)).toEqual(['suspended', 'returned']);
+    expect(await outcomes(id)).toEqual(['restarted', 'returned']);
     const { shown, nested, late } = await spansOf(id);
     expect(shown.map((s) => [s.attempt, s.name, s.ended])).toEqual([
       [1, 'model scripted/scripted', 'open'],

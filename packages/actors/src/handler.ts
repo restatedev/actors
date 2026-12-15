@@ -10,7 +10,7 @@ import { millisOrDurationToMillis, type Duration } from '@restatedev/restate-sdk
 import { AttemptDriver, AttemptFailed, AttemptShutDown, quiet } from './driver.ts';
 import type { AttemptHost } from './host.ts';
 import { type Invocation, type Log, silent } from './log.ts';
-import { handlerEntry, invoke, type ActorRequest } from './actor.ts';
+import { handlerEntry, invoke, type ViewInvocation } from './actor.ts';
 import { refusedStatus, Vm, type VmHeader } from './vm.ts';
 
 /** The content type of the explicit recovery protocol's invocations, version 1. */
@@ -47,7 +47,7 @@ function vmHeaders(headers: Readonly<Record<string, string | string[] | undefine
  * would do so without end.
  */
 export const UNKEPT =
-  "Restate ended the attempt after hearing nothing from it for its inactivity timeout, and runs the handler again from its first line: nothing kept the attempt alive. Work of the handler's own (a timer, a fetch) keeps it alive in ctx.working or ctx.stoppable; a wait on Restate inside them goes in ctx.suspendable";
+  "Restate ended the attempt after hearing nothing from it for its inactivity timeout, and runs the handler again from its first line: nothing kept the attempt alive. Work of the handler's own (a timer, a fetch) keeps it alive in ctx.working; await a wait on Restate outside it to let the invocation suspend";
 
 /** The attempts this process is serving, with what closes each one's response: a SIGTERM ends them (`goAway`). */
 const live = new Map<AttemptDriver, () => void>();
@@ -113,7 +113,6 @@ export async function serveActor(
   const driver = new AttemptDriver(vm, (chunk) => stream.write(chunk), {
     service: definition.name,
     handler: name,
-    explicitCancellation: entry.explicit,
     inactivityTimeoutMs: entry.inactivityTimeoutMs,
   });
   // The database's store acts on the VM from the runtime's thread, in the
@@ -169,12 +168,12 @@ export async function serveActor(
     // either: a terminal failure ends the invocation, where a retryable one
     // would have Restate send the same bytes forever. The SDK's own handler
     // does the same for input its journal codec cannot decode.
-    const request = driver.request(new Map(Object.entries(stream.headers)));
-    invocation = { id: request.id, service: definition.name, handler: name };
+    const inv = driver.invocation(new Map(Object.entries(stream.headers)));
+    invocation = { id: inv.id, service: definition.name, handler: name };
     if (!entry.view) {
       const restarted = invocation;
       // As the attempt ends, which may be long before the function settles. A view has no scope to keep it alive.
-      request.attemptCompletedSignal.addEventListener(
+      inv.abortSignal.addEventListener(
         'abort',
         () => {
           if (bodyEnded && driver.endedUnkept) log('warn', UNKEPT, restarted);
@@ -186,7 +185,7 @@ export async function serveActor(
     // The hooks' handler interceptors wrap all of it, as the SDK's do.
     await intercepted(
       entry.hooks,
-      request,
+      inv,
     )(async () => {
       let input: unknown;
       try {
@@ -196,7 +195,7 @@ export async function serveActor(
           errorCode: 400,
         });
       }
-      output = entry.outputSerde.serialize(await invoke(definition, name, hostOf(driver, request, vm), input, entry));
+      output = entry.outputSerde.serialize(await invoke(definition, name, hostOf(driver, inv, vm), input, entry));
     });
     // A cancellation that arrived while the handler ran is still cancelling
     // its calls: they go out before the attempt ends, or not at all.
@@ -245,8 +244,13 @@ const IS_PROCESSING = Symbol.for('@restatedev/restate-sdk/hooks.isProcessing');
  */
 function intercepted(
   hooks: readonly restate.HooksProvider[],
-  request: ActorRequest,
+  invocation: ViewInvocation,
 ): (run: () => Promise<void>) => Promise<void> {
+  const request = {
+    ...invocation,
+    extraArgs: [],
+    attemptCompletedSignal: invocation.abortSignal,
+  } as unknown as restate.Request;
   const interceptors = hooks.flatMap((provider) => {
     const context = { request };
     Object.defineProperty(context, IS_PROCESSING, { value: () => true, enumerable: false });
@@ -254,7 +258,7 @@ function intercepted(
     return handler === undefined ? [] : [handler];
   });
   if (interceptors.length === 0) return (run) => run();
-  const signal = request.attemptCompletedSignal;
+  const signal = invocation.abortSignal;
   const ended = new Promise<never>((_, reject) => {
     if (signal.aborted) reject(signal.reason);
     else signal.addEventListener('abort', () => reject(signal.reason), { once: true });
@@ -321,10 +325,10 @@ function endWith(
 }
 
 /** The attempt over `driver`, as an actor handler sees it (actor.ts). */
-function hostOf(driver: AttemptDriver, request: ActorRequest, vm: Vm): AttemptHost {
+function hostOf(driver: AttemptDriver, invocation: ViewInvocation, vm: Vm): AttemptHost {
   return {
     key: driver.key,
-    request,
+    invocation,
     stop: driver.stop,
     // The addon reads and writes the actor's state on the VM (see `openOnVm`).
     vm,

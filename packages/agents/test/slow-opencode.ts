@@ -17,13 +17,10 @@ import {
   holdAfterAsk,
   NAP,
   napper,
-  type Napping,
-  napping,
   release,
   slowAnswer,
   slowSeconds,
   slowToolSeconds,
-  slowToolSuspends,
   slowWorkSeconds,
   type Turn,
   turnOf,
@@ -38,7 +35,6 @@ function tools(
   workSeconds: number | undefined,
   heeds: boolean,
   readsSignal: boolean,
-  how: Napping,
 ): Plugin.Plugin {
   return {
     id: 'slow.tools',
@@ -55,13 +51,12 @@ function tools(
             const signal = readsSignal ? toolCtx.signal : undefined;
             const call = () =>
               ctx
-                .rpc(slowOpenCodeTool, ctx.key, { idempotencyKey: `${ctx.request.id}:nap:${input.for}` })
+                .rpc(slowOpenCodeTool, ctx.key, { idempotencyKey: `${ctx.invocation.id}:nap:${input.for}` })
                 .nap(toolSeconds);
+            // OpenCode keeps every tool run alive itself: no ctx.working needed here.
             return {
               content:
-                workSeconds !== undefined
-                  ? await work(workSeconds, heeds ? signal : undefined, ctx.key)
-                  : await napping(ctx, call, how, signal),
+                workSeconds !== undefined ? await work(workSeconds, heeds ? signal : undefined, ctx.key) : await call(),
             };
           },
         });
@@ -98,8 +93,6 @@ export async function answer(
     readsSignal = true,
     response = 'waits',
     fails = false,
-    suspends = slowToolSuspends(),
-    aroundSeconds,
     partial,
     holds = false,
     again,
@@ -118,7 +111,7 @@ export async function answer(
     again?: string;
     requestId?: string;
     againId?: string;
-  } & Napping = {},
+  } = {},
 ) {
   script.response = partial === undefined ? response : 'streams';
   script.lead = partial;
@@ -144,7 +137,7 @@ export async function answer(
   };
   const options: OpenCodeOptions = {
     ...baseOptions,
-    plugins: [scriptedPlugin, tools(ctx, toolSeconds, workSeconds, heeds, readsSignal, { suspends, aroundSeconds })],
+    plugins: [scriptedPlugin, tools(ctx, toolSeconds, workSeconds, heeds, readsSignal)],
   };
   const reply = await ask(ctx, options, message, { requestId });
   if (holds) await holdAfterAsk(ctx);
@@ -158,7 +151,7 @@ function textOfMessage(m: OpenCodeMessage): string {
 
 export async function chat(ctx: restate.ActorContext, input: string | Turn) {
   const turn = turnOf(input);
-  attempted(ctx.request.id, turn);
+  attempted(ctx.invocation.id, turn);
   const { text, ...options } = turn;
   return answer(ctx, text, options);
 }

@@ -131,18 +131,18 @@ describe('a tool that ignores its signal, cancelled while it works', () => {
 });
 
 describe('LangGraph, two tool calls of one reply', () => {
-  it('[U-7] share the run scope while they work, and a cancellation stops both', async () => {
+  it('[U-7] each tool keeps its own work alive in ctx.working, and a cancellation stops both', async () => {
     const from = asked.length;
     const o = actorOf(slowLangGraph, async () => undefined);
     const first = o.run('inv1', (ctx) => langgraph(ctx, 'First', { seconds: 0.05, workSeconds: 30, naps: 2 }));
     await until(() => worked(from).length === 2, 'both tools’ work');
-    expect(o.open()).toBe(1);
+    expect(o.open()).toBe(2);
     const cancelled = performance.now();
     first.cancel();
     await expect(first.result).rejects.toBeInstanceOf(restate.CancelledError);
     await until(() => worked(from).every((w) => w.how !== undefined), 'both works’ ends', 1_000);
     expect(worked(from).map((w) => w.how)).toEqual(['aborted', 'aborted']);
     for (const w of worked(from)) expect(w.ended! - cancelled).toBeLessThan(1_000);
-    await until(() => o.open() === 0, 'the scope closed', 1_000);
+    await until(() => o.open() === 0, 'the scopes closed', 1_000);
   }, 20_000);
 });

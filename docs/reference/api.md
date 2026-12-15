@@ -20,26 +20,40 @@ Re-exports `@restatedev/restate-sdk` (including `service`, `object`, `workflow`,
 
 ### `ActorContext` (exclusive handlers) & `ViewContext` (concurrent views)
 
-| Member                                 | Handler              | View | Signature / Behavior                                                                                                                                          |
-| -------------------------------------- | -------------------- | ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ctx.key`                              | Yes                  | Yes  | `readonly string` — the actor's key.                                                                                                                          |
-| `ctx.request`                          | Yes                  | Yes  | `restate.Request & { readonly attempt: number }` — stable `id`, 1-based `attempt`, `attemptCompletedSignal`, headers.                                         |
-| `ctx.db.query<T>(sql, params?)`        | Yes                  | Yes  | `Promise<T[]>` — array of named row objects (duplicate column names fail with `SqlError`).                                                                    |
-| `ctx.db.get<T>(sql, params?)`          | Yes                  | Yes  | `Promise<T \| undefined>` — first row or `undefined`.                                                                                                         |
-| `ctx.db.values(sql, params?)`          | Yes                  | Yes  | `Promise<SqlValue[][]>` — positional row arrays.                                                                                                              |
-| `ctx.db.execute(sql, params?)`         | Yes                  | No   | `Promise<void>` — standalone autocommitting statement.                                                                                                        |
-| `ctx.db.transaction<T>(body)`          | Yes                  | No   | `Promise<T>` — atomic SQL transaction receiving `tx: Transaction` (adds `tx.send`).                                                                           |
-| `ctx.rpc(...)`                         | Yes                  | Yes  | Typed `ctx.rpc(def, [key,] opts?).method(in)` or literal `ctx.rpc({ service, key?, handler, input?, idempotencyKey?, headers?, inputSerde?, outputSerde? })`. |
-| `ctx.send(...)`                        | Yes                  | No   | A one-way send, made at once (`SendOptions` adds `delay?: Duration \| number`).                                                                               |
-| `tx.send(...)`                         | Inside `transaction` | No   | A send made with the transaction's commit, never if it rolls back.                                                                                            |
-| `ctx.cancel(invocationId)`             | Yes                  | Yes  | `void` — request cancellation of an invocation by ID (malformed ID throws `TerminalError` 400).                                                               |
-| `ctx.working(fn)`                      | Yes                  | No   | `<T>(fn: () => T \| Promise<T>) => Promise<T>` — keeps the attempt alive while `fn` runs.                                                                     |
-| `ctx.stoppable(fn)`                    | Yes                  | No   | `<T>(fn: (signal: AbortSignal) => T \| Promise<T>) => Promise<T>` — keeps it alive; the signal aborts at a cancellation or the attempt's end.                 |
-| `ctx.suspendable(fn)`                  | Yes                  | No   | `<T>(fn: () => T \| Promise<T>) => Promise<T>` — pauses the scopes around it, so the invocation can suspend.                                                  |
-| `ctx.span(name, fn)`                   | Yes                  | No   | `<T>(name: string, fn: () => Promise<T>) => Promise<T>` — a span in Restate's UI, with what `fn` does under it.                                               |
-| `ctx.invocation.storage`               | Yes                  | No   | `{ get<T>(k), set(k, v), clear(k), keys() }` — JSON values of this invocation, kept across its attempts.                                                      |
-| `ctx.invocation.signal<T>(name)`       | Yes                  | No   | `{ readAt(index: number): Promise<T> }` — the signal's `index`th value.                                                                                       |
-| `ctx.invocationOf(id).signal<T>(name)` | Yes                  | No   | `{ resolve(payload?: T): Promise<void>, reject(reason: string \| TerminalError): Promise<void> }`.                                                            |
+| Member                                 | Handler              | View                   | Signature / Behavior                                                                                                                                          |
+| -------------------------------------- | -------------------- | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ctx.key`                              | Yes                  | Yes                    | `readonly string` — the actor's key.                                                                                                                          |
+| `ctx.invocation`                       | Yes (`Invocation`)   | Yes (`ViewInvocation`) | Metadata, lifetime signals, and (handlers only) invocation storage and signals (table below).                                                                 |
+| `ctx.db.query<T>(sql, params?)`        | Yes                  | Yes                    | `Promise<T[]>` — array of named row objects (duplicate column names fail with `SqlError`).                                                                    |
+| `ctx.db.get<T>(sql, params?)`          | Yes                  | Yes                    | `Promise<T \| undefined>` — first row or `undefined`.                                                                                                         |
+| `ctx.db.values(sql, params?)`          | Yes                  | Yes                    | `Promise<SqlValue[][]>` — positional row arrays.                                                                                                              |
+| `ctx.db.execute(sql, params?)`         | Yes                  | No                     | `Promise<void>` — standalone autocommitting statement.                                                                                                        |
+| `ctx.db.transaction<T>(body)`          | Yes                  | No                     | `Promise<T>` — atomic SQL transaction receiving `tx: Transaction` (adds `tx.send`).                                                                           |
+| `ctx.rpc(...)`                         | Yes                  | Yes                    | Typed `ctx.rpc(def, [key,] opts?).method(in)` or literal `ctx.rpc({ service, key?, handler, input?, idempotencyKey?, headers?, inputSerde?, outputSerde? })`. |
+| `ctx.send(...)`                        | Yes                  | No                     | A one-way send, made at once (`SendOptions` adds `delay?: Duration \| number`).                                                                               |
+| `tx.send(...)`                         | Inside `transaction` | No                     | A send made with the transaction's commit, never if it rolls back.                                                                                            |
+| `ctx.cancel(invocationId)`             | Yes                  | Yes                    | `void` — request cancellation of an invocation by ID (malformed ID throws `TerminalError` 400).                                                               |
+| `ctx.working(fn)`                      | Yes                  | No                     | `<T>(fn: () => T \| Promise<T>) => Promise<T>` — keeps the attempt alive while `fn` runs, whatever `fn` waits for; settles as `fn` does.                      |
+| `ctx.span(name, fn)`                   | Yes                  | No                     | `<T>(name: string, fn: () => Promise<T>) => Promise<T>` — a span in Restate's UI, with what `fn` does under it.                                               |
+| `ctx.invocationOf(id).signal<T>(name)` | Yes                  | No                     | `{ resolve(payload?: T): Promise<void>, reject(reason: string \| TerminalError): Promise<void> }`.                                                            |
+
+### `ctx.invocation` (`ViewInvocation` / `Invocation`)
+
+| Field            | Handler | View | Type & meaning                                                                                            |
+| ---------------- | ------- | ---- | --------------------------------------------------------------------------------------------------------- |
+| `id`             | Yes     | Yes  | `string` — Restate's invocation id, identical across every attempt of the invocation.                     |
+| `target`         | Yes     | Yes  | `InvocationTarget` — `{ service, handler, key?, toString() }` naming the target called.                   |
+| `attempt`        | Yes     | Yes  | `number` — 1-based attempt counter (`1`, `2`, `3`, …).                                                    |
+| `headers`        | Yes     | Yes  | `ReadonlyMap<string, string>` — headers submitted with the invocation.                                    |
+| `attemptHeaders` | Yes     | Yes  | `ReadonlyMap<string, string>` — Restate's per-attempt headers (such as trace context).                    |
+| `body`           | Yes     | Yes  | `Uint8Array` — raw input bytes before deserialization.                                                    |
+| `idempotencyKey` | Yes     | Yes  | `string \| undefined` — idempotency key the invocation was submitted with, if any.                        |
+| `scope`          | Yes     | Yes  | `string \| undefined` — invocation scope, if any.                                                         |
+| `limitKey`       | Yes     | Yes  | `string \| undefined` — concurrency limit key, if any.                                                    |
+| `abortSignal`    | Yes     | Yes  | `AbortSignal` — aborts when this attempt ends, with the error that ended it.                              |
+| `cancelSignal`   | Yes     | Yes  | `AbortSignal` — aborts once: with `CancelledError` on cancellation, or with what ended the attempt first. |
+| `storage`        | Yes     | No   | `InvocationStorage` — `{ get<T>(k), set(k, v), clear(k), keys() }` JSON values kept across attempts.      |
+| `signal(name)`   | Yes     | No   | `<T>(name: string) => InvocationSignal<T>` — `{ readAt(index) }` to read signals sent to this invocation. |
 
 ### Selected `@restatedev/actors/internal` exports (tests & integrations)
 
@@ -48,7 +62,7 @@ Re-exports `@restatedev/restate-sdk` (including `service`, `object`, `workflow`,
 | `database(ctx.db, name)`                                           | Another database of the key, beside `ctx.db` ([the database](../actors/database.md#a-database-beside-ctxdb)).  |
 | `invoke(def, handler, host, input?)`                               | Run one attempt of a handler or view, without Restate ([testing](../applications/testing.md#without-restate)). |
 | `Stop`, `AttemptHost`, `Store`, `AttemptDriver`, `AttemptShutDown` | What a test's attempt is built from.                                                                           |
-| `Schema`, `ensureSchemas`, `openScope`, `locateScopes`, `HEAD_KEY` | Schemas and scopes, for the integrations.                                                                      |
+| `Schema`, `ensureSchemas`, `HEAD_KEY`                              | Schemas and state head key, for the integrations.                                                              |
 
 ## `@restatedev/agents`
 
@@ -56,7 +70,7 @@ Re-exports `@restatedev/restate-sdk` (including `service`, `object`, `workflow`,
 
 | Export            | Signature                                                                                            | Purpose                                                               |
 | ----------------- | ---------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
-| `ask`             | `(ctx, options: PiOptions, message: string, askOptions?: { requestId?: string }) => Promise<string>` | Run or resume a durable pi turn inside `ctx.stoppable`.               |
+| `ask`             | `(ctx, options: PiOptions, message: string, askOptions?: { requestId?: string }) => Promise<string>` | Run or resume a durable pi turn, keeping model requests alive.        |
 | `messages`        | `(ctx, options: PiOptions) => Promise<readonly Message[]>`                                           | Read native pi root messages (exclusive handler only).                |
 | `openStorage`     | `(db: Database, prefix = 'restate_pi_') => Promise<SqliteStorage>`                                   | Open pi's SQLite storage directly (e.g., to call `root.configure`).   |
 | `SqlDatabase`     | `class SqlDatabase implements SqliteDatabase`                                                        | Adapter bridging `restate.Database` to pi-durable's `SqliteDatabase`. |
@@ -65,13 +79,13 @@ Re-exports `@restatedev/restate-sdk` (including `service`, `object`, `workflow`,
 
 ### `@restatedev/agents/langgraph`
 
-| Export               | Signature                                                                                           | Purpose                                                                                             |
-| -------------------- | --------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| `SqlCheckpointSaver` | `new SqlCheckpointSaver(db?: Database \| DatabaseReader, serde?)`                                   | LangGraph checkpointer (`getTuple`, `list`, `put`, `putWrites`, `deleteThread`) backed by `ctx.db`. |
-| `ask`                | `(ctx, app, message: string, options?: { requestId?: string; thread?: string }) => Promise<string>` | Run or resume a compiled LangGraph app inside `ctx.stoppable`.                                      |
-| `messages`           | `(db: Database \| DatabaseReader, thread = 'main') => Promise<BaseMessage[]>`                       | Read latest checkpoint's `messages` channel (safe in **both handlers and views**).                  |
-| `runConfig`          | `(ctx, options?: { thread?: string; signal?: AbortSignal }) => RunnableConfig`                      | Build a `durability: 'sync'` config carrying `ctx`, `thread_id`, `signal`, and `SpanHandler`.       |
-| `actorContext`       | `(config?) => ActorContext`                                                                         | Retrieve `ctx` inside tools/nodes; throws immediately if `config.signal?.aborted`.                  |
+| Export               | Signature                                                                                           | Purpose                                                                                                                |
+| -------------------- | --------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `SqlCheckpointSaver` | `new SqlCheckpointSaver(db?: Database \| DatabaseReader, serde?)`                                   | LangGraph checkpointer (`getTuple`, `list`, `put`, `putWrites`, `deleteThread`) backed by `ctx.db`.                    |
+| `ask`                | `(ctx, app, message: string, options?: { requestId?: string; thread?: string }) => Promise<string>` | Run or resume a compiled LangGraph app, keeping model requests alive.                                                  |
+| `messages`           | `(db: Database \| DatabaseReader, thread = 'main') => Promise<BaseMessage[]>`                       | Read latest checkpoint's `messages` channel (safe in **both handlers and views**).                                     |
+| `runConfig`          | `(ctx, options?: { thread?: string; signal?: AbortSignal }) => RunnableConfig`                      | Build a `durability: 'sync'` config carrying `ctx`, `thread_id`, `signal` (default `cancelSignal`), and `SpanHandler`. |
+| `actorContext`       | `(config?) => ActorContext`                                                                         | Retrieve `ctx` inside tools/nodes; throws immediately if `config.signal?.aborted`.                                     |
 
 ### `@restatedev/agents/opencode`
 

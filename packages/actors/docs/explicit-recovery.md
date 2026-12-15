@@ -31,11 +31,11 @@ handle, and the driver settles the action's promise with it. There is no
 - `src/driver.ts` (`AttemptDriver`) moves the attempt along: the input pump
   hands the VM each chunk, and a tick, scheduled after every call into the VM,
   writes its output and settles the promises of the actions that completed.
-  It owns the attempt's `Stop` (`src/stop.ts`): the stop signal, the one
-  cancellation the handler is owed, and the scopes that keep the attempt
-  alive.
+  It owns the attempt's `Stop` (`src/stop.ts`): `cancelSignal`, whether a
+  cancellation arrived (and whether it still waits for the next `ctx.rpc` or
+  signal read), and the keep-alive count.
 - `src/host.ts` (`AttemptHost`) is the one interface an attempt runs on: its
-  key, its request, its `Stop`, its VM, and `call`, `send` and `cancel`. The
+  key, its invocation, its `Stop`, its VM, and `call`, `send` and `cancel`. The
   driver provides it (`hostOf` in `handler.ts`); a test provides its own over
   an in-memory store (`test/support.ts`).
 - `src/actor.ts` (`invoke`) builds the handler's context and its database
@@ -194,26 +194,23 @@ napi, `None` is **`null`**, not `undefined`, and `endpoint.ts` checks for
 made for the run and asserts that a signed invocation runs and answers: a test that only checks a
 refusal would pass against a deployment that refuses everything.
 
-### 6. A heartbeat inside `ctx.working` and `ctx.stoppable` and during the database's own waits, and only there
+### 6. A heartbeat inside `ctx.working` and during the database's own waits, and only there
 
 The VM has no runs, and Restate shuts an attempt down whenever its inactivity
 timeout passes with nothing heard. That is the default: the attempt suspends
 on what it waits for (or, waiting for nothing, starts again at once), and a
 wait of days holds no process. Work of the handler's own that must not be cut
-off, such as a model's request, says so with `ctx.working(fn)` or
-`ctx.stoppable(fn)`.
+off, such as a model's request, says so with `ctx.working(fn)`.
 
-Each of those opens a scope (`Stop.open`); `Stop.alive` counts the scopes
-that keep the attempt alive. The database's own calls that wait count too
-(`Stop.keepAlive`), as a count and not a scope: nothing finds or pauses them.
-The driver has one timer. When the count goes from 0 to 1 it beats at once if
-the attempt has been silent for a whole interval (most of Restate's timeout
-may be gone), and arms the timer if it is not armed. When the timer fires, it
-lets go if the attempt ended or nothing counts; otherwise it beats if the
-attempt has been silent for a whole interval, and waits out the rest of the
-interval if not. So a heartbeat is sent when the attempt has been silent for
-an interval while a scope is open, whatever the attempt waits for, and the
-silence never reaches twice the interval.
+`Stop.working` increments `Stop.alive` while `fn` runs (and the database's own
+waits use the same `Stop.working`). Nothing pauses it. The driver has one timer.
+When the count goes from 0 to 1 it beats at once if the attempt has been silent
+for a whole interval (most of Restate's timeout may be gone), and arms the timer
+if it is not armed. When the timer fires, it lets go if the attempt ended or
+nothing counts; otherwise it beats if the attempt has been silent for a whole
+interval, and waits out the rest of the interval if not. So a heartbeat is sent
+when the attempt has been silent for an interval while `ctx.working` or a
+database wait is active, and the silence never reaches twice the interval.
 
 The interval is a third of the handler's `inactivityTimeout`, else of its
 actor's, else of the endpoint's default service options', else of a minute
@@ -224,20 +221,9 @@ override.
 `e2e/explicit-recovery.ts` runs with a 3-second timeout and a 750 ms interval;
 `e2e/test/semantics.test.ts` declares the server's 3 seconds on its actor.
 
-A scope may contain a wait on Restate: a framework's tool, kept alive for its
-whole length, that calls another service. `ctx.suspendable(fn)` pauses the
-scopes that enclose the call while `fn` runs, and they count again when it
-settles. So an attempt whose every open scope is paused is silent, and Restate
-may suspend it on the call, while one with other work beside it stays alive. A
-scope opened inside `fn` counts as ever. The enclosing scopes are found by an
-`AsyncLocalStorage` that each scope's work runs in or, for a scope a framework
-opens apart from the work it keeps alive (a framework's callbacks, around a
-tool's function), by a locator the integration registers (`locateScopes`).
-Where neither finds one, nothing is paused. A scope opened `pinned`
-(`openScope(ctx, { pinned: true })`) is never paused: for an integration that
-holds one scope for a whole turn, its tools included, because its framework
-cannot pick up a suspended tool call. Pausing changes only the count: a paused
-`stoppable` scope still takes a cancellation and gets its signal.
+A wait on Restate that should let the invocation suspend is awaited outside
+`ctx.working`; inside `ctx.working`, the attempt stays alive for as long as the
+wait takes.
 
 When Restate shuts an attempt down, the VM answers with `ShutdownMessage` at
 once, the number of notifications the driver had taken, and Restate decides
@@ -254,55 +240,33 @@ the reserved handle 1, which the tick takes; a cancellation that came before
 the attempt is a flag of its start (`isCancelled()`). What follows is this
 package's choice.
 
-- **The stop signal.** `ctx.stoppable(fn)` hands `fn` the attempt's stop
-  signal, which aborts once: with the `CancelledError` at a cancellation, or
-  with the error that ended the attempt if that comes first. After a
-  cancellation, the attempt's end is signalled by
-  `ctx.request.attemptCompletedSignal`. The signal is the only way work that
-  awaits nothing of Restate, such as a model's streamed request, learns of a
-  cancellation.
-- **`explicitCancellation: true`.** The signal aborts, and nothing else
-  happens: nothing the handler awaits fails, no call is cancelled, nothing is
-  owed, and the handler's end is its own.
-- **Otherwise**, the calls the attempt made that have not answered are
-  cancelled, and every wait on Restate still pending (a call's result, a
-  signal read) rejects with the SDK's `CancelledError`. A call's invocation id still settles, since cancelling
-  the call needs it; a call whose id has not arrived is waited for, and
-  `serveActor` ends the attempt only once those cancellations are issued.
-- **The cancellation's state** is one of none, owed and delivered. It is
-  delivered at once if a pending result was rejected, or if a `stoppable`
-  scope is open; otherwise it is owed. An owed cancellation is taken by the
-  handler's next `ctx.db` call (`Attempt.asked`, `session.ts`) or its next
-  `ctx.rpc` or other wait on Restate (`AttemptDriver.call`,
-  `AttemptDriver.issue`), which fails with it before anything is written or
-  sent. `ctx.send` never takes it. A `stoppable` scope that opens
-  while it is owed takes it: a framework that stops on the signal writes how
-  it stopped (a turn's end, an aborted reply), and failing that write would
-  lose the stop. An attempt that ends with a cancellation still owed drops
-  it; the next attempt learns of the cancellation from the VM.
-- **A retry of a cancelled invocation** learns of it before the handler
-  starts, and its first call fails all the same
-  (`e2e/test/transaction-cancel.test.ts`, "3: a carried cancellation refuses
-  the transaction before it begins").
-- **The handler's end.** Once the cancellation has been delivered, whichever
-  way, a handler that then fails ends the invocation as cancelled, whatever
-  it fails with; one that returns answers it. Frameworks wrap the failure
-  their stop leaves in errors of their own, so the handler's error cannot be
-  what decides it. `withAttempt` (`actor.ts`) decides it when the handler's
-  function settles. A handler that returned, and whose database then failed
-  to save, ends with that failure.
-- **The database's waits are not failed.** They are in the addon (a state
-  read, the result of a commit's group), and Restate answers them promptly.
-  The store cannot tell which of its waits the handler is owed: the open, the
-  actor's schema and the save all go through the same `issue_and_wait` as a
-  handler's statement, and a cancellation taken by one of them would be
-  delivered to nobody, or report a committed transaction as cancelled. So
-  the cancellation is taken only where the handler calls `ctx.db`, before
-  the call issues anything: a `ctx.db` call that fails with `CancelledError`
-  did nothing, and one already under way runs to its end. The addon has no
-  cancellation state. A store wait that never comes, on a connection that
-  stays up, would hold a cancellation back; the attempt's end fails them
-  (`end_state_waits`).
+- **The two signals.** `ctx.invocation.cancelSignal` aborts once: with a
+  `CancelledError` at a cancellation, or with the error that ended the attempt
+  if that comes first (before `ctx.invocation.abortSignal`). Cancellation alone
+  does not fire `ctx.invocation.abortSignal`.
+- **No `explicitCancellation`.** The option is refused when the actor is
+  defined or bound.
+- **Pending waits and calls.** The calls the attempt made that have not
+  answered are cancelled, and every wait on Restate still pending (a call's
+  result, a signal read) rejects with the SDK's `CancelledError`. A call's
+  invocation id still settles, since cancelling the call needs it; a call whose
+  id has not arrived is waited for, and `serveActor` ends the attempt only once
+  those cancellations are issued.
+- **If none was pending**, `Stop.take()` remains armed for the next `ctx.rpc`
+  or signal read (`AttemptDriver.call`, `AttemptDriver.ask`), which rejects
+  with `CancelledError` before issuing anything; later calls work. `ctx.send`,
+  `ctx.cancel`, `tx.send`, and `ctx.db` never fail on cancellation.
+- **A retry of a cancelled invocation** learns of it before the handler starts:
+  `cancelSignal` is aborted from the start, `ctx.db` works, and its first
+  `ctx.rpc` or signal read rejects before issuing anything.
+- **The handler's end.** Once cancellation has arrived at the attempt
+  (`Stop.cancelled`), a handler (or view) that rejects ends the invocation with
+  `CancelledError` (409) without retry, whatever it threw; one that returns
+  answers with its value. `withAttempt` (`actor.ts`) decides this when the
+  function settles. A handler that returned, and whose database then failed to
+  save, ends with that failure.
+- **The database never consults cancellation.** Its waits in the addon are
+  failed only by the attempt's end (`end_state_waits`), never by cancellation.
 
 The calls cancelled are the ones this attempt made and knows. A cancellation
 that reaches a fresh attempt, after a call outlived the inactivity timeout and
@@ -381,11 +345,11 @@ Run the suites on Node 24, which this repository requires.
   `NodeEndpoint.prototype`, so a server built with `endpoint().http2Handler()`
   is on the VM, and `serve` delegates to the SDK.
 - **`RESTATE_ACTORS_HEARTBEAT`** (milliseconds), see 6 above.
-- **`ctx.span`** and **`ctx.request.attempt`**: a span of Restate's UI around
-  a handler's work, and the attempt's number.
-- **`ctx.invocation`**: the invocation's own storage, and the signals it
-  received, read by index; `ctx.invocationOf(id)` sends another invocation a
-  signal ([signals](../../../docs/actors/signals.md)).
+- **`ctx.span`** and **`ctx.invocation`**: a span of Restate's UI around a
+  handler's work, and one object for the invocation's id, target, attempt,
+  headers, body, `abortSignal`, `cancelSignal`, storage, and signals;
+  `ctx.invocationOf(id)` sends another invocation a signal
+  ([signals](../../../docs/actors/signals.md)).
 
 ## What differs from the SDK's path, beyond the VM
 
@@ -396,11 +360,10 @@ Run the suites on Node 24, which this repository requires.
 - **A failed attempt logs one warning locally**, with its invocation and the
   error's name and message (`handler.ts`), and an attempt that suspends logs
   nothing, whatever the function throws after it.
-- **Heartbeats only inside `ctx.working` and `ctx.stoppable`, and while a
-  database call waits** (`Stop.keepAlive`), whatever is outstanding,
-  including a call nobody awaits, and not while every open scope is paused
-  by a `ctx.suspendable` and no database call waits. Outside them, a shutdown is the default:
-  Restate starts a new attempt when a call answers, or at once if none is
-  outstanding, so work of the handler's own that outlasts the timeout without
-  a scope is done again by every attempt (see 6), and each such attempt logs
-  a warning that says so as it ends (`AttemptDriver.endedUnkept`).
+- **Heartbeats only inside `ctx.working` and while a database call waits**
+  (`Stop.working`), whatever is outstanding, including a call nobody awaits.
+  Outside them, a shutdown is the default: Restate starts a new attempt when a
+  call answers, or at once if none is outstanding, so work of the handler's own
+  that outlasts the timeout without `ctx.working` is done again by every attempt
+  (see 6), and each such attempt logs a warning that says so as it ends
+  (`AttemptDriver.endedUnkept`).

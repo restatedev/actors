@@ -47,7 +47,7 @@ await endpoint.listen(9081);
   `@restatedev/actors` imports. An endpoint from another copy (a CommonJS one, or a second copy of the package) fails
   the handler with a terminal error that says so. Import `restate` from `@restatedev/actors` alone.
 - A handler that Restate runs again every inactivity timeout (a minute by default), each time logging the warning
-  below, waits with nothing keeping it alive: put the wait in `ctx.working` or `ctx.stoppable`, and see the heartbeat
+  below, waits with nothing keeping it alive: put the wait in `ctx.working`, and see the heartbeat
   [below](#environment-variables).
 - A view that fails with "is gone" now and then held its snapshot while the handlers made two more checkpoints: keep
   views short ([views](../actors/views.md)).

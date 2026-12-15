@@ -108,7 +108,7 @@ export const account = restate.actor({
     /** The statement read twice, `ms` apart: the same both times. */
     slowStatement: async (ctx, ms: number): Promise<[Statement, Statement]> => {
       const before = await statement(ctx.db);
-      await ctx.rpc(clock, { idempotencyKey: `${ctx.request.id}:wait` }).wait(ms);
+      await ctx.rpc(clock, { idempotencyKey: `${ctx.invocation.id}:wait` }).wait(ms);
       return [before, await statement(ctx.db)];
     },
   },

@@ -39,19 +39,19 @@ const inbox = restate.actor({
     keeps: async (ctx: restate.ActorContext) => {
       const { storage } = ctx.invocation;
       const seen = (await storage.get<string[]>('seen')) ?? [];
-      storage.set('seen', [...seen, `attempt ${ctx.request.attempt}`]);
-      if (ctx.request.attempt === 1) throw new Error('once more');
-      if (ctx.request.attempt === 2) await ctx.invocation.signal('go').readAt(0);
+      storage.set('seen', [...seen, `attempt ${ctx.invocation.attempt}`]);
+      if (ctx.invocation.attempt === 1) throw new Error('once more');
+      if (ctx.invocation.attempt === 2) await ctx.invocation.signal('go').readAt(0);
       return seen;
     },
     /** Sets `a` and `b`, then clears `a`; attempt 1 notes what it then finds, and fails. */
     tidies: async (ctx: restate.ActorContext) => {
       const { storage } = ctx.invocation;
-      if (ctx.request.attempt === 1) {
+      if (ctx.invocation.attempt === 1) {
         storage.set('a', 1);
         storage.set('b', 2);
         storage.clear('a');
-        tidied.set(ctx.request.id, { keys: await storage.keys(), a: await storage.get('a') });
+        tidied.set(ctx.invocation.id, { keys: await storage.keys(), a: await storage.get('a') });
         throw new Error('once more');
       }
       return { keys: await storage.keys(), a: await storage.get('a'), b: await storage.get('b') };
@@ -64,7 +64,7 @@ const inbox = restate.actor({
     /** Sends `item` to `target`, then waits at a gate the test holds. */
     sendsThenWaits: async (ctx: restate.ActorContext, target: string) => {
       await ctx.invocationOf(target).signal('item').resolve('applied');
-      await ctx.working(() => gate(`sends/${ctx.request.id}`));
+      await ctx.working(() => gate(`sends/${ctx.invocation.id}`));
     },
     /** Sends `item` to `target`, from a transaction that then rolls back; what the transaction wrote. */
     sendsInTransaction: async (ctx: restate.ActorContext, target: string) => {
@@ -79,13 +79,14 @@ const inbox = restate.actor({
     },
     /** Sends `item` to `target` on every attempt; attempt 1 then fails. */
     sendsOnEachAttempt: async (ctx: restate.ActorContext, target: string) => {
-      await ctx.invocationOf(target).signal('item').resolve(`from attempt ${ctx.request.attempt}`);
-      if (ctx.request.attempt === 1) throw new Error('once more');
+      await ctx.invocationOf(target).signal('item').resolve(`from attempt ${ctx.invocation.attempt}`);
+      if (ctx.invocation.attempt === 1) throw new Error('once more');
     },
     /** Marks its start, waits until the invocation is cancelled, then sends `item` to `target` and answers. */
     sendsCancelled: async (ctx: restate.ActorContext, target: string) => {
-      reading.add(ctx.request.id);
-      await ctx.stoppable((stop) => new Promise((resolve) => stop.addEventListener('abort', resolve)));
+      reading.add(ctx.invocation.id);
+      const stop = ctx.invocation.cancelSignal;
+      await ctx.working(() => new Promise((resolve) => stop.addEventListener('abort', resolve)));
       await ctx.invocationOf(target).signal('item').resolve('after the cancellation');
       return 'sent';
     },
@@ -93,18 +94,18 @@ const inbox = restate.actor({
     peek: async (ctx: restate.ActorContext) => ctx.invocation.storage.get('seen'),
     /** Waits at a gate the test holds, then reads `item` 0 and 1, marking the second read once made. */
     takes: async (ctx: restate.ActorContext) => {
-      await ctx.working(() => gate(`takes/${ctx.request.id}`));
+      await ctx.working(() => gate(`takes/${ctx.invocation.id}`));
       const items = ctx.invocation.signal<string>('item');
       const first = await items.readAt(0);
       const second = items.readAt(1);
-      reading.add(ctx.request.id);
+      reading.add(ctx.invocation.id);
       return [first, await second];
     },
     /** Reads `item` 0 and 1; attempt 1 stores what it read and fails. */
     rereads: async (ctx: restate.ActorContext) => {
       const items = ctx.invocation.signal<string>('item');
       const read = [await items.readAt(0), await items.readAt(1)];
-      if (ctx.request.attempt === 1) {
+      if (ctx.invocation.attempt === 1) {
         ctx.invocation.storage.set('read', read);
         throw new Error('once more');
       }
@@ -115,8 +116,8 @@ const inbox = restate.actor({
       const steps = ctx.invocation.signal<string>('step');
       for (let i = (await ctx.invocation.storage.get<number>('position')) ?? 0; i < count; i++) {
         const step = await steps.readAt(i);
-        await ctx.db.execute('INSERT INTO acts VALUES (?, ?, ?)', [i, step, ctx.request.attempt]);
-        if (ctx.request.attempt === 1 && i === 1) await ctx.working(() => gate(`handles/${ctx.request.id}`));
+        await ctx.db.execute('INSERT INTO acts VALUES (?, ?, ?)', [i, step, ctx.invocation.attempt]);
+        if (ctx.invocation.attempt === 1 && i === 1) await ctx.working(() => gate(`handles/${ctx.invocation.id}`));
         ctx.invocation.storage.set('position', i + 1);
       }
       return ctx.db.query('SELECT idx, step, attempt FROM acts ORDER BY rowid');

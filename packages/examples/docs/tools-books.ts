@@ -15,7 +15,7 @@ export const books = restate.actor({
     transfer: async (ctx, move: { from: number; to: number; amount: number }) => {
       // The request id is the same on every attempt, so a retry finds this row.
       await ctx.db.execute('INSERT OR IGNORE INTO moves VALUES (?, ?, ?, ?)', [
-        ctx.request.id,
+        ctx.invocation.id,
         move.from,
         move.to,
         move.amount,

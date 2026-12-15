@@ -124,6 +124,11 @@ export function attempt(
     ...base.host,
     ...(options.spans === undefined ? {} : { driver: recordingSpans(options.spans, options.events) }),
     call: (c) => {
+      if (base.stop.take()) {
+        const rejected = Promise.reject(new restate.CancelledError());
+        rejected.catch(() => {});
+        return Object.assign(rejected, { invocationId: rejected });
+      }
       // The call's invocation, as the SDK names it.
       const id = `inv_${c.service}_${c.key ?? ''}`;
       const result = new Promise((resolve, reject) => {
@@ -172,7 +177,7 @@ export function attempt(
       const calls = [...inFlight];
       inFlight.clear();
       for (const call of calls) call.fail(new restate.CancelledError());
-      base.cancel({ failedAnAwait: calls.length > 0 });
+      base.cancel(calls.length > 0);
     },
   };
 }
@@ -208,12 +213,11 @@ export function bankDyingIn(bank: { readonly name: string }, dying: number[]) {
  * An actor `actor` at key `k`, its state living across attempts.
  * `run` is an attempt of a handler; `kill` ends it as Restate's shutdown of
  * an attempt does: what it stored stays, it stores nothing more (its fence
- * closes), its stop signal and `attemptCompletedSignal` abort with the
+ * closes), its `cancelSignal` and `abortSignal` abort with the
  * attempt's end, and so its SQL session closes, as a real attempt's does; its
  * function runs on until it settles. `cancel` cancels its invocation,
  * as Restate does. `read` is a view, in an attempt of its own, which it hands its own count of scopes.
- * `open` is how many scopes keep the latest attempt alive (`ctx.working`, `ctx.stoppable`, the integrations'
- * hooks), but those a `ctx.suspendable` stops.
+ * `open` is how many `ctx.working` scopes keep the latest attempt alive.
  */
 export function actorOf(
   actor: { readonly name: string },
@@ -240,7 +244,7 @@ export function actorOf(
         /** Where each span's start and end are recorded, in order; with `spans` only. */
         events?: string[];
         /**
-         * The attempt starts with a cancellation owed, as a retry of an invocation Restate cancelled between two
+         * The attempt starts with a cancellation already known, as a retry of an invocation Restate cancelled between two
          * attempts, or while it was suspended, does (the driver takes it from the VM before the handler starts).
          */
         cancelled?: boolean;

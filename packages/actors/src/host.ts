@@ -2,15 +2,15 @@
 import type * as restate from '@restatedev/restate-sdk';
 import type { Store } from './database.ts';
 import type { AttemptDriver } from './driver.ts';
-import type { ActorRequest } from './actor.ts';
+import type { ViewInvocation } from './actor.ts';
 import type { Stop } from './stop.ts';
 import type { Vm } from './vm.ts';
 
 /** What one attempt runs on: the driver over its VM (handler.ts), or a test's fake (test/support.ts). */
 export interface AttemptHost {
   readonly key: string;
-  /** Its `attemptCompletedSignal` aborts, with the error that ended it, when the attempt ends. */
-  readonly request: ActorRequest;
+  /** The invocation's metadata and signals (`abortSignal` aborts when the attempt ends). */
+  readonly invocation: ViewInvocation;
   /** See stop.ts. */
   readonly stop: Stop;
   /** The addon reads and writes the actor's state on it. A test gives `store` instead. */

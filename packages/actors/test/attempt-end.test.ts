@@ -1,11 +1,11 @@
 // The database of an attempt once the attempt has ended, without a Restate
 // server: a call made from then on does not run and nothing it would write is
 // stored (S-13, S-14), however the call comes after the end: in a transaction
-// body that outlived it, in an abort listener of the stop signal (which the
-// end aborts before `attemptCompletedSignal`, S-12), during the session's own
+// body that outlived it, in an abort listener of `cancelSignal` (which the
+// end aborts before `abortSignal`, S-12), during the session's own
 // open, or as the handler's session is saved. Each attempt is `sqlAttempt`'s:
-// its `abort` ends it as the driver does (the stop signal, then the request's
-// signal), and the next attempt over the same state reads what was stored.
+// its `abort` ends it as the driver does (`cancelSignal`, then `abortSignal`),
+// and the next attempt over the same state reads what was stored.
 // What reaches the addon (`NativeSession`) is watched by wrapping every session `addon.open` returns.
 import { randomUUID } from 'node:crypto';
 import * as restate from '@restatedev/actors';
@@ -123,7 +123,7 @@ describe('the database once the attempt has ended', () => {
         first.ctx.db.transaction(async (tx) => {
           await tx.execute("INSERT INTO t VALUES ('before the end')");
           inBody.resolve();
-          await aborted(first.ctx.request.attemptCompletedSignal);
+          await aborted(first.ctx.invocation.abortSignal);
           statement = await said(() => tx.execute("INSERT INTO t VALUES ('after the end')"));
           return 'returned';
         }),
@@ -158,7 +158,7 @@ describe('the database once the attempt has ended', () => {
         first.ctx.db.transaction(async (tx) => {
           await tx.execute("INSERT INTO t VALUES ('before the end')");
           inBody.resolve();
-          await aborted(first.ctx.request.attemptCompletedSignal);
+          await aborted(first.ctx.invocation.abortSignal);
           return 'returned';
         }),
       );
@@ -175,7 +175,7 @@ describe('the database once the attempt has ended', () => {
     expect(await stored(map, actor)).toEqual([]);
   });
 
-  it('[S-14] a call made in an abort listener of the stop signal at the end does not run: the stop signal aborts before the request’s signal', async () => {
+  it('[S-14] a call made in an abort listener of cancelSignal at the end does not run: cancelSignal aborts before abortSignal', async () => {
     const actor = actorOf();
     const map = new Map<string, Uint8Array>();
     let over = false;
@@ -187,7 +187,8 @@ describe('the database once the attempt has ended', () => {
     const listening = Promise.withResolvers<void>();
     const outcome = first.end(async () => {
       await first.db.values('SELECT 1');
-      await first.ctx.stoppable(async (signal) => {
+      const signal = first.ctx.invocation.cancelSignal;
+      await first.ctx.working(async () => {
         signal.addEventListener(
           'abort',
           () => {
@@ -226,7 +227,7 @@ describe('the database once the attempt has ended', () => {
         const n = `${Math.floor(k / 20)}+${k % 20}`;
         over = false;
         const first = sqlAttempt({ map, actor, shared: view, id: `open-${n}` });
-        first.ctx.request.attemptCompletedSignal.addEventListener('abort', () => (over = true));
+        first.ctx.invocation.abortSignal.addEventListener('abort', () => (over = true));
         first.stop.signal.addEventListener('abort', () => (over = true));
         let call: Promise<string> | undefined;
         const outcome = first.end(() => (call = said(() => first.db.values('SELECT 1'))));

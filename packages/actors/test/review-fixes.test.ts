@@ -236,13 +236,15 @@ describe('SES-1 & SES-3: driver cleanup and inSpan rejecting with null/undefined
       clearScheduler: () => void schedulerCleared++,
     };
     const driver = new AttemptDriver(fakeVm as unknown as Vm, () => {}, { service: 'S', handler: 'h' });
-    const scope = driver.stop.open();
+    const hold = Promise.withResolvers<void>();
+    const working = driver.stop.working(() => hold.promise);
     expect(driver.over).toBeUndefined();
     driver.dispose();
     expect(driver.over).toBeInstanceOf(AttemptShutDown);
     expect(waitsEnded).toBe(1);
     expect(schedulerCleared).toBe(1);
-    scope.release();
+    hold.resolve();
+    void working;
   });
 
   it('inSpan() still closes the span and rethrows original value when fn rejects with null or undefined', async () => {
@@ -321,7 +323,7 @@ describe('Prior H12: HTTP/2 safety and goAway error isolation', () => {
       handlers: {
         wait: async (ctx) => {
           await new Promise<void>((resolve) => {
-            ctx.request.attemptCompletedSignal.addEventListener('abort', () => resolve(), { once: true });
+            ctx.invocation.abortSignal.addEventListener('abort', () => resolve(), { once: true });
           });
           return 'done';
         },

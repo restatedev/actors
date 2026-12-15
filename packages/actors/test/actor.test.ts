@@ -20,7 +20,7 @@ const account = restate.actor({
     },
     transfer: (ctx, { to, amount }: { to: string; amount: number }) =>
       ctx.db.transaction(async (tx) => {
-        const id = ctx.request.id;
+        const id = ctx.invocation.id;
         if ((await tx.get('SELECT 1 FROM entries WHERE id = ?', [id])) === undefined) {
           if ((await balanceOf(tx)) < amount) throw new restate.TerminalError('Insufficient funds');
           await tx.execute('INSERT INTO entries (id, amount) VALUES (?, ?)', [id, -amount]);
@@ -86,38 +86,53 @@ test('a send takes its options with the target, and a no-input handler none', as
   ]);
 });
 
-test('[S-5] a context has the key, the request, the database, calls, cancel, working, stoppable, suspendable, span and invocation; a view no sends, working, span or invocation, and reads only', async () => {
+test('[S-5] a context has key, invocation, db, rpc, send, cancel, working, span and invocationOf; a view has key, invocation (without storage or signal), db (reads only), rpc and cancel', async () => {
   const map = new Map<string, Uint8Array>();
   assert.deepEqual(await invoke(account, 'contexts', fakeHost({ map, service: 'account' })), [
     'cancel',
     'db',
+    'invocation',
     'key',
-    'request',
     'rpc',
   ]);
   const seen = restate.actor({
     name: 'seen',
-    handlers: { keys: async (ctx) => ({ ctx: Object.keys(ctx).toSorted(), db: Object.keys(ctx.db).toSorted() }) },
-    views: { db: async (ctx) => Object.keys(ctx.db).toSorted() },
+    handlers: {
+      keys: async (ctx) => ({
+        ctx: Object.keys(ctx).toSorted(),
+        invocation: Object.keys(ctx.invocation).toSorted(),
+        db: Object.keys(ctx.db).toSorted(),
+      }),
+    },
+    views: {
+      viewKeys: async (ctx) => ({
+        invocation: Object.keys(ctx.invocation).toSorted(),
+        db: Object.keys(ctx.db).toSorted(),
+      }),
+    },
   });
+  const sharedInvocationKeys = [
+    'abortSignal',
+    'attempt',
+    'attemptHeaders',
+    'body',
+    'cancelSignal',
+    'headers',
+    'id',
+    'idempotencyKey',
+    'limitKey',
+    'scope',
+    'target',
+  ];
   assert.deepEqual(await invoke(seen, 'keys', fakeHost({ map, service: 'seen' })), {
-    ctx: [
-      'cancel',
-      'db',
-      'invocation',
-      'invocationOf',
-      'key',
-      'request',
-      'rpc',
-      'send',
-      'span',
-      'stoppable',
-      'suspendable',
-      'working',
-    ],
+    ctx: ['cancel', 'db', 'invocation', 'invocationOf', 'key', 'rpc', 'send', 'span', 'working'],
+    invocation: [...sharedInvocationKeys, 'signal', 'storage'].toSorted(),
     db: ['execute', 'get', 'query', 'transaction', 'values'],
   });
-  assert.deepEqual(await invoke(seen, 'db', fakeHost({ map, service: 'seen' })), ['get', 'query', 'values']);
+  assert.deepEqual(await invoke(seen, 'viewKeys', fakeHost({ map, service: 'seen' })), {
+    invocation: sharedInvocationKeys,
+    db: ['get', 'query', 'values'],
+  });
 });
 
 test("a handler's context is frozen", () => {
@@ -142,7 +157,7 @@ test('[S-29] calls: typed, with options with the target; and literal', async () 
     name: 'caller',
     handlers: {
       call: async (ctx) => {
-        const balance = await ctx.rpc(account, 'bob', { idempotencyKey: `${ctx.request.id}:balance` }).balance();
+        const balance = await ctx.rpc(account, 'bob', { idempotencyKey: `${ctx.invocation.id}:balance` }).balance();
         const literal = await ctx.rpc<number>({ service: 'account', key: 'bob', handler: 'balance' });
         return [balance, literal];
       },
@@ -221,6 +236,17 @@ test('types: contexts are inferred, clients typed by the definition', () => {
     handlers: {
       plain: async (ctx, text: string) => {
         expectTypeOf(ctx).toEqualTypeOf<restate.ActorContext>();
+        expectTypeOf(ctx.invocation).toEqualTypeOf<restate.Invocation>();
+        // @ts-expect-error ctx.request is removed
+        void ctx.request;
+        // @ts-expect-error ctx.stoppable is removed
+        void ctx.stoppable;
+        // @ts-expect-error ctx.suspendable is removed
+        void ctx.suspendable;
+        // @ts-expect-error extraArgs is not on ctx.invocation
+        void ctx.invocation.extraArgs;
+        // @ts-expect-error attemptCompletedSignal is not on ctx.invocation
+        void ctx.invocation.attemptCompletedSignal;
         expectTypeOf(ctx.rpc(account, 'k').deposit).toEqualTypeOf<
           (input: { id: string; amount: number }) => Promise<number>
         >();
@@ -244,13 +270,22 @@ test('types: contexts are inferred, clients typed by the definition', () => {
     views: {
       read: async (ctx) => {
         expectTypeOf(ctx).toEqualTypeOf<restate.ViewContext>();
+        expectTypeOf(ctx.invocation).toEqualTypeOf<restate.ViewInvocation>();
         expectTypeOf(ctx.db).toEqualTypeOf<restate.DatabaseReader>();
         // @ts-expect-error a view has no sends
         void ctx.send;
         // @ts-expect-error nor writes
         void ctx.db.execute;
-        // @ts-expect-error nor an invocation of its own
-        void ctx.invocation;
+        // @ts-expect-error nor request
+        void ctx.request;
+        // @ts-expect-error nor working
+        void ctx.working;
+        // @ts-expect-error nor invocation storage
+        void ctx.invocation.storage;
+        // @ts-expect-error nor invocation signal
+        void ctx.invocation.signal;
+        // @ts-expect-error nor invocationOf
+        void ctx.invocationOf;
       },
     },
   });

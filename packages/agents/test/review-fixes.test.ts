@@ -112,22 +112,22 @@ describe('LangGraph fixes (AG-1, M-AG1, M-AG2, M-AG3, L-AG1)', () => {
     const inDirect = Promise.withResolvers<void>();
     const run2 = actor2.run(
       'inv2',
-      (ctx) =>
-        ctx.stoppable(async (signal) => {
-          const cfg = runConfig(ctx, { signal });
-          const cb = cfg.callbacks[0] as unknown as {
-            handleLLMStart: (...a: unknown[]) => void;
-            close: () => void;
-          };
-          cb.handleLLMStart({ id: ['TestLLM'] }, [], 'r2', undefined, undefined, undefined, {
-            ls_provider: 'direct',
-            ls_model_name: 'm2',
-          });
-          inDirect.resolve();
-          await new Promise<never>((_res, rej) => {
-            signal.addEventListener('abort', () => rej(signal.reason), { once: true });
-          });
-        }),
+      async (ctx) => {
+        const signal = ctx.invocation.cancelSignal;
+        const cfg = runConfig(ctx, { signal });
+        const cb = cfg.callbacks[0] as unknown as {
+          handleLLMStart: (...a: unknown[]) => void;
+          close: () => void;
+        };
+        cb.handleLLMStart({ id: ['TestLLM'] }, [], 'r2', undefined, undefined, undefined, {
+          ls_provider: 'direct',
+          ls_model_name: 'm2',
+        });
+        inDirect.resolve();
+        await new Promise<never>((_res, rej) => {
+          signal.addEventListener('abort', () => rej(signal.reason), { once: true });
+        });
+      },
       { spans: spans2 },
     );
     await inDirect.promise;
@@ -372,7 +372,7 @@ describe('OpenCode fixes (AG-2, AG-3, AG-4, AG-5, C1, M-AG5)', () => {
           emit({ type: 'session.step.ended', data: { sessionID: 'ses_1', assistantMessageID: 'm2' } });
         }, 5);
         await teardown?.();
-        tracker.close();
+        await tracker.close();
       },
       { spans },
     ).result;
@@ -491,7 +491,7 @@ describe('OpenCode fixes (AG-2, AG-3, AG-4, AG-5, C1, M-AG5)', () => {
 });
 
 describe('pi fixes (AG-6, AG-7, M-AG4)', () => {
-  it('AG-6: already-ended attempt fails without opening pi storage, and stubborn tool cancellation respects attemptCompletedSignal', async () => {
+  it('AG-6: already-ended attempt fails without opening pi storage, and stubborn tool cancellation respects abortSignal', async () => {
     const models = createModels();
     models.setProvider(fakeProvider('teller', 'teller', () => callTools([['stubborn', {}]])));
 

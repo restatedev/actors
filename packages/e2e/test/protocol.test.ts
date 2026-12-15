@@ -42,15 +42,15 @@ const ledger = restate.actor({
         await tx.execute('INSERT INTO entries (body) VALUES (?)', [body]);
         tx.send({ service: 'Mailer', key: ctx.key, handler: 'notify', input: body });
       });
-      return ctx.request.attempt;
+      return ctx.invocation.attempt;
     },
     /** A transaction that only sends, then a retryable failure on attempt 1: attempt 2 runs the transaction again. */
     onlySendsRetried: async (ctx: restate.ActorContext) => {
       await ctx.db.transaction(async (tx) => {
-        tx.send({ service: 'Mailer', key: ctx.key, handler: 'notify', input: `bare ${ctx.request.attempt}` });
+        tx.send({ service: 'Mailer', key: ctx.key, handler: 'notify', input: `bare ${ctx.invocation.attempt}` });
       });
-      if (ctx.request.attempt === 1) throw new Error('once more');
-      return ctx.request.attempt;
+      if (ctx.invocation.attempt === 1) throw new Error('once more');
+      return ctx.invocation.attempt;
     },
     /** A transaction that only sends: its commit writes nothing. */
     onlySends: async (ctx: restate.ActorContext) => {
@@ -66,22 +66,22 @@ const ledger = restate.actor({
         key: ctx.key,
         handler: 'charge',
         input: 'card',
-        idempotencyKey: `${ctx.request.id}/charge`,
+        idempotencyKey: `${ctx.invocation.id}/charge`,
       });
-      return `${answer} on attempt ${ctx.request.attempt}`;
+      return `${answer} on attempt ${ctx.invocation.attempt}`;
     },
     /** Commits a row once, whichever attempt it is on; the first waits outside Restate, on the test. */
     once: async (ctx: restate.ActorContext) => {
       const done = await ctx.db.get('SELECT 1 FROM entries WHERE body = ?', ['once']);
       if (done === undefined) await ctx.db.execute("INSERT INTO entries (body) VALUES ('once')");
-      if (ctx.request.attempt === 1) await gate(`once/${ctx.key}`);
-      return ctx.request.attempt;
+      if (ctx.invocation.attempt === 1) await gate(`once/${ctx.key}`);
+      return ctx.invocation.attempt;
     },
     /** Waits for the signal `approval`, then commits what it carried. */
     approve: async (ctx: restate.ActorContext) => {
       const approval = await ctx.invocation.signal<string>('approval').readAt(0);
       await ctx.db.execute('INSERT INTO entries (body) VALUES (?)', [`approval:${approval}`]);
-      return `${approval} on attempt ${ctx.request.attempt}`;
+      return `${approval} on attempt ${ctx.invocation.attempt}`;
     },
     /** Signals `approval` to another invocation, and waits until Restate applied it. */
     notify: async (ctx: restate.ActorContext, target: string) => {
@@ -163,8 +163,13 @@ const ledger = restate.actor({
   views: {
     entries: async (ctx: restate.ViewContext) =>
       (await ctx.db.query<{ body: string }>('SELECT body FROM entries ORDER BY id')).map((r) => r.body),
-    /** Whether it has an invocation of its own. */
-    invocation: async (ctx: restate.ViewContext) => 'invocation' in ctx,
+    /** What a view's ctx.invocation carries: id and signals, no storage or signal(). */
+    invocation: async (ctx: restate.ViewContext) => ({
+      hasId: typeof ctx.invocation.id === 'string' && ctx.invocation.id.length > 0,
+      hasStorage: 'storage' in ctx.invocation,
+      hasSignal: 'signal' in ctx.invocation,
+      hasInvocationOf: 'invocationOf' in ctx,
+    }),
   },
 });
 
@@ -344,8 +349,13 @@ describe.skipIf(skip)('actors on the explicit recovery protocol, against a Resta
     }
   });
 
-  it('[S-5] a view has no invocation of its own: it neither reads nor sends signals', async () => {
-    expect((await call('Ledger/v/invocation')).body).toBe(false);
+  it('[S-5] a view has ctx.invocation metadata and signals, but no storage, signal() or invocationOf', async () => {
+    expect((await call('Ledger/v/invocation')).body).toEqual({
+      hasId: true,
+      hasStorage: false,
+      hasSignal: false,
+      hasInvocationOf: false,
+    });
   });
 
   it('[S-18][S-23][A-7][A-8] a cancellation cancels the call under way and fails its await', async () => {

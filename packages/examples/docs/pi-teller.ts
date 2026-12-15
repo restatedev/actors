@@ -34,7 +34,7 @@ const transfer = (ctx: restate.ActorContext) =>
     execute: async (move, { callId }) => {
       // The actor's key and the call id: the same in every invocation that runs or resumes this call.
       const idempotencyKey = `${ctx.key}:${callId}`;
-      const moved = await ctx.suspendable(() => ctx.rpc(books, 'main', { idempotencyKey }).transfer(move));
+      const moved = await ctx.rpc(books, 'main', { idempotencyKey }).transfer(move);
       return { output: [{ type: 'text', text: moved }] };
     },
   });
@@ -60,7 +60,7 @@ const teller = restate.actor({
       const options = pi(ctx);
       const answer = await ask(ctx, options, message);
       const check = await ask(ctx, options, 'In one line: which accounts and amounts did you just move?', {
-        requestId: `${ctx.request.id}:check`,
+        requestId: `${ctx.invocation.id}:check`,
       });
       return { answer, check };
     },

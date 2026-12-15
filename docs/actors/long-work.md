@@ -1,78 +1,51 @@
 # Long work
 
-Restate shuts down an attempt it has heard nothing from for its inactivity timeout, a minute by default. This page shows
-how to keep an attempt alive through work of your own that takes longer (`ctx.working`, `ctx.stoppable`), and how to let
-it suspend on a wait for Restate inside that work (`ctx.suspendable`).
+Restate shuts down an attempt it hears nothing from for its inactivity timeout (a minute by default). Wrap long work of
+your own in `ctx.working(fn)` to keep the attempt alive; await waits on Restate outside it so the invocation can
+suspend.
 
 ## Example
 
-Work that takes no signal runs in `ctx.working`:
+Pass `ctx.invocation.cancelSignal` to work in `ctx.working` so a cancellation or attempt end can stop it:
 
 <!-- from: packages/examples/docs/long-work.ts#working -->
 
 ```ts
 async function summarize(ctx: restate.ActorContext, text: string) {
-  // Kept alive while it runs. It gets no signal, and runs to its end.
-  const summary = await ctx.working(() => slowSummary(text));
-  await ctx.db.execute('INSERT OR IGNORE INTO summaries (id, text) VALUES (?, ?)', [ctx.request.id, summary]);
+  // Kept alive while it runs, and aborted at a cancellation or when the attempt ends.
+  const summary = await ctx.working(() => slowSummary(text, ctx.invocation.cancelSignal));
+  await ctx.db.execute('INSERT OR IGNORE INTO summaries (id, text) VALUES (?, ?)', [ctx.invocation.id, summary]);
   return summary;
 }
 ```
 
-Work that takes a signal, such as a model's request, runs in `ctx.stoppable`, which hands it the stop signal:
+Await a long wait on Restate outside `ctx.working` to let the invocation suspend:
 
-<!-- from: packages/examples/docs/long-work.ts#stoppable -->
-
-```ts
-async function ask(ctx: restate.ActorContext, prompt: string) {
-  // Kept alive, and aborted at a cancellation or when the attempt ends.
-  return ctx.stoppable(async (signal) => {
-    const response = await fetch('https://model.example/v1/answer', { method: 'POST', body: prompt, signal });
-    return response.text();
-  });
-}
-```
-
-A wait on Restate inside such work goes in `ctx.suspendable`:
-
-<!-- from: packages/examples/docs/long-work.ts#suspendable -->
+<!-- from: packages/examples/docs/long-work.ts#suspend -->
 
 ```ts
 async function order(ctx: restate.ActorContext, prompt: string) {
-  return ctx.stoppable(async (signal) => {
-    // Work of its own: kept alive, and stopped by the signal.
-    const draft = await slowSummary(prompt, signal);
-    // Only a wait on Restate: the invocation may suspend on it.
-    const options = { idempotencyKey: `${ctx.request.id}:place` };
-    return ctx.suspendable(() => ctx.rpc(shop, options).place(draft));
-  });
+  // Work of its own: kept alive in ctx.working, stopped by cancelSignal.
+  const draft = await ctx.working(() => slowSummary(prompt, ctx.invocation.cancelSignal));
+  // Awaited outside ctx.working: Restate may suspend the invocation while shop.place runs.
+  const options = { idempotencyKey: `${ctx.invocation.id}:place` };
+  return ctx.rpc(shop, options).place(draft);
 }
 ```
 
 ## What keeps an attempt alive
 
-- The attempt counts its open scopes (`ctx.working`, `ctx.stoppable`) that no `ctx.suspendable` pauses, and the
-  database calls that wait for Restate.
-- While the count is above zero, the attempt sends Restate a heartbeat whenever it has written nothing for a whole
-  interval: `RESTATE_ACTORS_HEARTBEAT` in milliseconds if set; else a third of the handler's `inactivityTimeout`,
-  else of its actor's, else of the endpoint's default service options', else of a minute (20 seconds). It is never
-  silent for twice the interval. A timeout set only on the server is not seen: there, set `RESTATE_ACTORS_HEARTBEAT`
-  below half of it.
-- While the count is zero, nothing keeps the attempt alive: not a pending `ctx.rpc`, a timer, a promise or JavaScript
-  work.
-- A handler that waits that way for longer than the inactivity timeout, on a timer or work of its own with no call
-  outstanding, never ends: Restate shuts the attempt down at the timeout and starts the next at once, which runs the
-  handler from its first line and waits again, without end, and the invocation stays running. The process logs a
-  warning as each such attempt ends: "Restate ended the attempt after hearing nothing from it for its inactivity
-  timeout, and runs the handler again from its first line: nothing kept the attempt alive. …". On the invocation's
-  page, the timeline shows it: a run of attempts marked "Restarted", each ended after the inactivity timeout and the
-  next started at once, none with an error. Put such work in `ctx.working` or `ctx.stoppable`.
-- The warning is logged only when the attempt waited on nothing of Restate's: an attempt that suspends on a call or a
-  signal logs nothing, and neither does one the process ends (a SIGTERM), a cancelled, killed or paused one, or one a
-  scope keeps alive. A scope whose heartbeats are too slow for a timeout set only on the server is restarted
-  without the warning.
-- A `ctx.rpc` awaited inside a scope that counts holds the process for as long as the call takes. Wrap it in
-  `ctx.suspendable` to let the invocation suspend instead.
+- **Kept alive:** open `ctx.working` calls and database calls waiting on Restate. While any runs, the attempt sends a
+  heartbeat whenever it has been silent for a whole interval (`RESTATE_ACTORS_HEARTBEAT` ms if set; else a third of the
+  handler's, actor's, or endpoint's `inactivityTimeout`, or 20 s). A server-only timeout is not seen — set
+  `RESTATE_ACTORS_HEARTBEAT` below half of it.
+- **Not kept alive:** a pending `ctx.rpc`, a signal read, a timer, a promise, or JavaScript work.
+- **`ctx.working(fn)`** passes `fn` no argument, settles as `fn` does, is never paused, and adds no cancellation
+  behaviour of its own.
+- **Calls inside vs outside `ctx.working`:** inside `ctx.working`, a `ctx.rpc` holds the process for as long as it
+  takes; outside it, the invocation can suspend.
+- **Unkept work:** waiting past the inactivity timeout on a timer or work of your own with no Restate wait outstanding
+  restarts the handler from line 1 and logs a warning each time. Put such work in `ctx.working`.
 
 ## What suspends
 
@@ -81,8 +54,8 @@ sequenceDiagram
     participant R as Restate
     participant A1 as attempt 1
     participant A2 as attempt 2
-    A1->>R: heartbeats while slowSummary runs in ctx.stoppable
-    A1->>R: call shop.place, in ctx.suspendable: no scope counts
+    A1->>R: heartbeats while slowSummary runs in ctx.working
+    A1->>R: call shop.place, outside ctx.working
     Note over A1,R: nothing written for the inactivity timeout
     R--xA1: shut down: the invocation suspends on the call
     Note over R: no process is held
@@ -92,50 +65,23 @@ sequenceDiagram
     R-->>A2: the first call's result
 ```
 
-- When Restate shuts an attempt down, the invocation suspends if the attempt waits for something (a call's result,
-  awaited or not). The next attempt starts when that arrives, or when the invocation is
-  cancelled ([cancellation](cancellation.md#a-cancellation-of-a-suspended-invocation)).
-- With nothing to wait for, the next attempt starts at once.
-- A suspended invocation still holds its key: the key's next handler invocation waits until it ends. Views run, and so
-  do other keys and services, such as the one that answers the call.
-- The attempt that resumes runs from the first line. What ran before the `ctx.suspendable` runs again, and the call
-  inside it needs an idempotency key to reach the same invocation.
-- After its attempt ended, the function runs on until it settles, and nothing it does reaches Restate: `ctx.rpc`
-  rejects, `ctx.send` and `ctx.cancel` are dropped, its result is ignored. The stop signal aborts with the end's error,
-  and so does `ctx.request.attemptCompletedSignal`.
-- Known limit: after a handler's result is written, both signals abort with `AttemptShutDown`, an error that names a
-  shutdown.
-
-## Options
-
-| Call                  | Keeps the attempt alive                            | Stops the work                                     |
-| --------------------- | -------------------------------------------------- | -------------------------------------------------- |
-| `ctx.working(fn)`     | while `fn` runs                                    | no: `fn` runs to its end                           |
-| `ctx.stoppable(fn)`   | while `fn` runs                                    | `fn(signal)`: aborted at a cancellation or the end |
-| `ctx.suspendable(fn)` | no: pauses the scopes around it until `fn` settles | no                                                 |
-
-- `ctx.suspendable` pauses the scopes that enclose the call, at any depth. A scope opened inside `fn` (a
-  `ctx.working`, a database call) still counts. Outside any scope, `fn` just runs.
-- Other work running in a paused scope meanwhile is not kept alive either: the scope stops counting, not the work.
-- A paused `ctx.stoppable` still gets the signal at a cancellation.
-- Keep twice the heartbeat interval below Restate's inactivity timeout. A deployment that shortens the timeout
-  (`RESTATE_WORKER__INVOKER__INACTIVITY_TIMEOUT`) must shorten `RESTATE_ACTORS_HEARTBEAT` too.
-- The integrations of `@restatedev/agents` open their own scopes for model requests and tools
+- Shut down with a Restate wait outstanding (a `ctx.rpc` result, awaited or not, or a signal read), the invocation
+  suspends and resumes on a new attempt when a result arrives or on cancellation
+  ([cancellation](cancellation.md#a-cancellation-of-a-suspended-invocation)). With no wait outstanding, the next
+  attempt starts at once.
+- A suspended invocation still holds its key; views and other keys keep running.
+- The resumed attempt runs from its first line, so any call that may suspend needs an idempotency key.
+- After an attempt ends, the function runs until it settles, and nothing it does reaches Restate (`ctx.rpc` rejects,
+  sends and cancels are dropped, its result is ignored). `ctx.invocation.cancelSignal` aborts with the end's error
+  before `ctx.invocation.abortSignal`.
+- `@restatedev/agents` keeps model requests (and OpenCode tool runs) alive for you
   ([tools](../agents/tools.md#waiting-on-another-service)).
-- A scope opened _pinned_ (`openScope(ctx, { pinned: true })`, from `@restatedev/actors/internal`) is never paused:
-  for an integration whose framework cannot pick up a suspended call.
 
 ## Exactly
 
-- [S-8](../semantics.md#keep-alive), [S-9](../semantics.md#keep-alive), [S-10](../semantics.md#keep-alive): the count,
-  the heartbeat, and what does not keep an attempt alive.
-- [S-11](../semantics.md#keep-alive), [S-12](../semantics.md#keep-alive), [S-13](../semantics.md#keep-alive): a
-  shutdown, the end of an attempt, and the function after it.
-- [S-40](../semantics.md#how-an-attempt-ends): the warning for an attempt nothing kept alive, and what it can get
-  wrong.
-- [S-15](../semantics.md#the-stop-signal): the stop signal aborts once.
-- [S-25](../semantics.md#suspension), [S-26](../semantics.md#suspension), [S-27](../semantics.md#suspension),
-  [S-28](../semantics.md#suspension): when an invocation suspends, what `ctx.suspendable` pauses, and the attempt that
-  resumes.
-- [A-4](../semantics.md#restate), [A-6](../semantics.md#restate): Restate's inactivity timeout, and resumption.
-- [Known limits](../semantics.md#7-known-limits-and-open-decisions): the S-12 row.
+- [S-8](../semantics.md#keep-alive)–[S-13](../semantics.md#keep-alive), [S-40](../semantics.md#how-an-attempt-ends):
+  keep-alive, heartbeats, shutdown, attempt end, unkept warning.
+- [S-15](../semantics.md#the-signals), [S-25](../semantics.md#suspension), [S-27](../semantics.md#suspension),
+  [S-28](../semantics.md#suspension): signals, suspension, `ctx.working`, resumption.
+- [A-4](../semantics.md#restate), [A-6](../semantics.md#restate),
+  [Known limits](../semantics.md#7-known-limits-and-open-decisions) (S-12).

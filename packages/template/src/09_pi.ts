@@ -13,17 +13,17 @@
  *
  * - pi's storage is the key's database. Each pi commit is an SQL transaction
  *   there, stored in order with everything else the handler does.
- * - The message is submitted under the request's id (`ctx.request.id`). A
+ * - The message is submitted under the invocation's id (`ctx.invocation.id`). A
  *   retried attempt finds the same submission, finished or still running,
  *   instead of asking the model twice. A tool call a crash cut off runs again
  *   if declared `replay: 'safe'`. A model request a crash cut off is requested
  *   again, counted by pi with its model errors against one retry policy (3
  *   retries by default): the fourth failure ends the turn with a TerminalError,
  *   which Restate does not retry (docs/agents/limits.md).
- * - `ask` runs the whole turn inside one `ctx.stoppable` scope, keeping the
- *   attempt alive while the model answers and tools run. The tool's call to the
- *   wallet is awaited in `ctx.suspendable`, pausing that scope so Restate may
- *   suspend the invocation on the call rather than hold the process.
+ * - `ask` keeps each model request alive in `ctx.working` and stops the turn
+ *   on `ctx.invocation.cancelSignal`. The tool awaits its call to the wallet
+ *   outside `ctx.working`, so Restate may suspend the invocation on the call
+ *   rather than hold the process. (Slow work of a tool's own goes in `ctx.working`.)
  * - Cancel the invocation (in Restate's UI, say) and `ask` calls pi's
  *   `Conversation.abort()`: the model request or tool in flight stops at once,
  *   pi stores its abort, a deposit in flight is cancelled too (unless the
@@ -92,10 +92,10 @@ const deposit = (ctx: restate.ActorContext) =>
     execute: async ({ amount }, { callId }) => {
       // The actor's key and the call id: the same in every invocation that runs or resumes this call.
       const id = `${ctx.key}:${callId}`;
-      // Only a wait on the wallet: the attempt may be suspended on it, rather than kept alive.
-      const balance = await ctx.suspendable(() =>
-        ctx.rpc(wallet, ctx.key, { idempotencyKey: id }).deposit({ id, amount, note: 'from the assistant' }),
-      );
+      // Awaited outside ctx.working: Restate may suspend the invocation on the wallet call.
+      const balance = await ctx
+        .rpc(wallet, ctx.key, { idempotencyKey: id })
+        .deposit({ id, amount, note: 'from the assistant' });
       return { output: [{ type: 'text', text: `deposited ${amount}; the balance is ${balance}` }] };
     },
   });

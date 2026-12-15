@@ -6,7 +6,7 @@
 // - Each handler dedupes on a stable id it is given (the order id, a restock
 //   id), so running it twice changes nothing the second time.
 // - Each call has an idempotency key made from the request id
-//   (`ctx.request.id`, the same on every attempt of an invocation) and
+//   (`ctx.invocation.id`, the same on every attempt of an invocation) and
 //   what the call is for. So a retried attempt reaches the invocation the
 //   first one started (and gets its result) instead of starting another.
 //   Without a key, each attempt's call would be a new one.
@@ -120,7 +120,7 @@ export const orders = restate.actor({
       const placed = await readOrder(ctx.db);
       if (placed) return placed.status;
       const reserved = await ctx
-        .rpc(warehouse, sku, { idempotencyKey: `${ctx.request.id}:reserve` })
+        .rpc(warehouse, sku, { idempotencyKey: `${ctx.invocation.id}:reserve` })
         .reserve({ order: ctx.key, qty });
       const status = reserved ? 'reserved' : 'rejected';
       return ctx.db.transaction(async (tx) => {
@@ -136,7 +136,9 @@ export const orders = restate.actor({
     pay: async (ctx) => {
       const placed = await readOrder(ctx.db);
       if (placed?.status !== 'reserved') return placed?.status ?? 'unknown';
-      await ctx.rpc(warehouse, placed.sku, { idempotencyKey: `${ctx.request.id}:commit` }).commit({ order: ctx.key });
+      await ctx
+        .rpc(warehouse, placed.sku, { idempotencyKey: `${ctx.invocation.id}:commit` })
+        .commit({ order: ctx.key });
       await ctx.db.execute(`UPDATE orders SET status = 'paid'`);
       return 'paid';
     },
@@ -145,7 +147,9 @@ export const orders = restate.actor({
     expire: async (ctx) => {
       const placed = await readOrder(ctx.db);
       if (placed?.status !== 'reserved') return placed?.status ?? 'unknown';
-      await ctx.rpc(warehouse, placed.sku, { idempotencyKey: `${ctx.request.id}:release` }).release({ order: ctx.key });
+      await ctx
+        .rpc(warehouse, placed.sku, { idempotencyKey: `${ctx.invocation.id}:release` })
+        .release({ order: ctx.key });
       await ctx.db.execute(`UPDATE orders SET status = 'expired'`);
       return 'expired';
     },

@@ -24,15 +24,13 @@ view, which gives the same rows (the tools' results are left out), and
 does not wait for a running turn; OpenCode's a handler, which gives the same
 rows from OpenCode's messages. The tool moves money through another
 actor, `books`, whose view `moves` lists the moves it recorded, one
-per transfer however often the turn was retried. A model request or a tool,
-the tool's call to the other actor included, keeps the attempt alive while
-it runs; pi's and LangGraph's tools await that call in `ctx.suspendable`, so
-the invocation may suspend on it instead (OpenCode's awaits it directly,
-holding the process, to avoid an extra model request per suspension). A
-cancelled invocation stops its turn: the model
-request or the tool's call in flight is aborted at once, what the framework
-stores as it stops is stored, and the next message is answered with one
-model request.
+per transfer however often the turn was retried. In pi and LangGraph, `ask`
+keeps each model request alive, and the tools await `ctx.rpc` directly outside
+`ctx.working` so the invocation may suspend while `books` runs (OpenCode keeps
+each model step and tool run alive, holding the process). A cancelled invocation
+stops its turn: the model request or the tool's call in flight is aborted at
+once, what the framework stores as it stops is stored, and the next message is
+answered with one model request.
 
 ## Run an example
 

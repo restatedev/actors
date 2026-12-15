@@ -75,12 +75,12 @@ pi stores its tables in `ctx.db` under the prefix `restate_pi_`.
 chat: (ctx, message: string) => ask(ctx, pi(ctx), message),
 ```
 
-`ask(ctx, options, message, askOptions?)` runs inside one `ctx.stoppable` scope,
-opens pi's Harness over `openStorage(ctx.db)` with `restartLimit: Infinity` and
-`afterFailedRun: 'continue'` (unless `settings` give them) and
-`spans(ctx, signal)`, installs `tools` as the extension `tools`, submits
-`message` to the root conversation under the request id, waits for it, reads
-the answer's text, and closes the Harness.
+`ask(ctx, options, message, askOptions?)` keeps each model request alive in
+`ctx.working`, opens pi's Harness over `openStorage(ctx.db)` with
+`restartLimit: Infinity` and `afterFailedRun: 'continue'` (unless `settings`
+give them) and `spans(ctx, ctx.invocation.cancelSignal)`, installs `tools` as
+the extension `tools`, submits `message` to the root conversation under the
+request id, waits for it, reads the answer's text, and closes the Harness.
 
 Every attempt Restate ends, every killed process and every suspension looks to
 pi like a restart of a running task; pi's default `restartLimit` of 5 would stop
@@ -120,7 +120,7 @@ needs: a handler runs again from its first line after a crash, and its `ask`
 finds the submission of the attempt before by its id, instead of asking the
 model again. `ask(ctx, options, message, { requestId })` submits under
 `requestId`, given to pi as it is; without it, under the invocation id
-(`ctx.request.id`), which is the same on every attempt. pi refuses an id that
+(`ctx.invocation.id`), which is the same on every attempt. pi refuses an id that
 is empty or holds a lone surrogate or NUL with its `StorageRequestError`.
 
 One id is one turn in an attempt, the retry across attempts, and the same answer across invocations
@@ -157,7 +157,7 @@ confirm: async (ctx, message: string) => {
   const options = pi(ctx);
   const answer = await ask(ctx, options, message);
   const check = await ask(ctx, options, 'In one line: which accounts and amounts did you just move?', {
-    requestId: `${ctx.request.id}:check`,
+    requestId: `${ctx.invocation.id}:check`,
   });
   return { answer, check };
 },
@@ -246,7 +246,7 @@ const transfer = (ctx: restate.ActorContext) =>
     execute: async (move, { callId }) => {
       // The actor's key and the call id: the same in every invocation that runs or resumes this call.
       const idempotencyKey = `${ctx.key}:${callId}`;
-      const moved = await ctx.suspendable(() => ctx.rpc(books, 'main', { idempotencyKey }).transfer(move));
+      const moved = await ctx.rpc(books, 'main', { idempotencyKey }).transfer(move);
       return { output: [{ type: 'text', text: moved }] };
     },
   });
@@ -254,8 +254,11 @@ const transfer = (ctx: restate.ActorContext) =>
 
 - `tools` are installed as one pi extension named `tools`. An agent that
   selects extensions by name must include `tools`, or these tools are left out.
-- `ask` runs the whole turn inside one `ctx.stoppable` scope, keeping the
-  attempt alive through model requests and tools.
+- `ask` keeps each model request alive in `ctx.working`, not the tool's body.
+  A tool that does slow work of its own (a `fetch`, computation, a timer) must
+  wrap it in `ctx.working` or Restate will restart the attempt at the inactivity
+  timeout; a plain `ctx.rpc` outside `ctx.working` lets the invocation suspend
+  while the callee runs ([tools](../agents/tools.md)).
 - The tool's idempotency key is the actor's key and the tool call's id
   (`${ctx.key}:${callId}`), never the invocation id: if an invocation is killed
   mid-turn and never retried, pi finishes that run on the next message, running
@@ -268,11 +271,6 @@ const transfer = (ctx: restate.ActorContext) =>
   as the turn's request id and the fields of the effect.
 - A tool receives pi's own abort signal as `context.abortSignal` (the third
   argument of `execute`), which pi aborts when the conversation is aborted.
-- `ctx.suspendable` pauses the turn's `ctx.stoppable` scope so the invocation
-  can suspend on a wait. While one tool waits in `ctx.suspendable`, another
-  tool running at the same time is not kept alive by the turn's scope: wrap a
-  tool's own long work in `ctx.working` if it may run beside a suspending tool.
-  [Tools](../agents/tools.md) has the details.
 
 ## When things go wrong
 
@@ -295,15 +293,16 @@ const transfer = (ctx: restate.ActorContext) =>
   (`unanswered: model_error`): the caller gets it, and Restate shows it as
   the invocation's failure. The provider's error is on the model request's
   span.
-- **The invocation is cancelled.** When `ask` takes the cancellation (in
-  flight, or as the first stoppable call of an attempt that starts cancelled),
-  it calls pi's `Conversation.abort()`, which stops a model request or tool in
-  flight at once and stores pi's abort marks so the turn is not resumed later.
-  When an earlier call takes it instead, the next message finishes the run
-  ([known limits](../agents/limits.md#pi)). A tool that ignores `context.abortSignal`
-  runs to its end first. The invocation ends with `CancelledError`. When pi
-  stored the abort, the history holds the message with no reply, and the next
-  message's first model request holds the cancelled message before the new one.
+- **The invocation is cancelled.** `ask` watches `ctx.invocation.cancelSignal`
+  (including on an attempt that starts already cancelled) and calls pi's
+  `Conversation.abort()`, which stops a model request or tool in flight at once
+  and stores pi's abort marks so the turn is not resumed later. When an earlier
+  `ctx.rpc` or signal read in the handler rejects before `ask` runs, the next
+  message finishes the run ([known limits](../agents/limits.md#pi)). A tool that
+  ignores `context.abortSignal` runs to its end first. The invocation ends with
+  `CancelledError`. When pi stored the abort, the history holds the message with
+  no reply, and the next message's first model request holds the cancelled
+  message before the new one.
 - **A run left by a killed invocation** finishes on the next message; if that
   resumed run fails on a model error, `afterFailedRun: 'continue'` starts the
   next run with the new message, leaving the left message unanswered in the
@@ -317,7 +316,7 @@ const transfer = (ctx: restate.ActorContext) =>
 | --------------------------------------------- | ------------------------------------------------------------------------------------------------ |
 | `SqlDatabase(db)`                             | pi-durable's `SqliteDatabase` facade over `ctx.db`.                                              |
 | `openStorage(db, prefix?)`                    | Opens pi-durable's `SqliteStorage` on `ctx.db` (default prefix `restate_pi_`).                   |
-| `ask(ctx, options, message, { requestId? }?)` | One retry-safe turn on pi's root conversation, inside `ctx.stoppable`, with spans.               |
+| `ask(ctx, options, message, { requestId? }?)` | One retry-safe turn on pi's root conversation, keeping model requests alive, with spans.         |
 | `messages(ctx, options)`                      | The root conversation's messages (`[]` before its first turn), read through a read-only Harness. |
 | `spans(ctx, signal?)`                         | `TelemetryContext` adapter that records each model request and tool call as a `ctx.span`.        |
 

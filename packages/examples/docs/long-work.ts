@@ -1,6 +1,7 @@
 /**
  * docs/actors/long-work.md: work that outlasts Restate's inactivity
- * timeout, and a wait on Restate that may suspend inside it.
+ * timeout (`ctx.working`), stopping it with `ctx.invocation.cancelSignal`,
+ * and awaiting a `ctx.rpc` outside `ctx.working` so the invocation can suspend.
  *
  *   node docs/long-work.ts
  */
@@ -22,39 +23,27 @@ const shop = restate.service({
 
 // #region working
 async function summarize(ctx: restate.ActorContext, text: string) {
-  // Kept alive while it runs. It gets no signal, and runs to its end.
-  const summary = await ctx.working(() => slowSummary(text));
-  await ctx.db.execute('INSERT OR IGNORE INTO summaries (id, text) VALUES (?, ?)', [ctx.request.id, summary]);
+  // Kept alive while it runs, and aborted at a cancellation or when the attempt ends.
+  const summary = await ctx.working(() => slowSummary(text, ctx.invocation.cancelSignal));
+  await ctx.db.execute('INSERT OR IGNORE INTO summaries (id, text) VALUES (?, ?)', [ctx.invocation.id, summary]);
   return summary;
 }
 // #endregion
 
-// #region stoppable
-async function ask(ctx: restate.ActorContext, prompt: string) {
-  // Kept alive, and aborted at a cancellation or when the attempt ends.
-  return ctx.stoppable(async (signal) => {
-    const response = await fetch('https://model.example/v1/answer', { method: 'POST', body: prompt, signal });
-    return response.text();
-  });
-}
-// #endregion
-
-// #region suspendable
+// #region suspend
 async function order(ctx: restate.ActorContext, prompt: string) {
-  return ctx.stoppable(async (signal) => {
-    // Work of its own: kept alive, and stopped by the signal.
-    const draft = await slowSummary(prompt, signal);
-    // Only a wait on Restate: the invocation may suspend on it.
-    const options = { idempotencyKey: `${ctx.request.id}:place` };
-    return ctx.suspendable(() => ctx.rpc(shop, options).place(draft));
-  });
+  // Work of its own: kept alive in ctx.working, stopped by cancelSignal.
+  const draft = await ctx.working(() => slowSummary(prompt, ctx.invocation.cancelSignal));
+  // Awaited outside ctx.working: Restate may suspend the invocation while shop.place runs.
+  const options = { idempotencyKey: `${ctx.invocation.id}:place` };
+  return ctx.rpc(shop, options).place(draft);
 }
 // #endregion
 
 const assistant = restate.actor({
   name: 'assistant',
   schema: ['CREATE TABLE summaries (id TEXT PRIMARY KEY, text TEXT NOT NULL)'],
-  handlers: { summarize, ask, order },
+  handlers: { summarize, order },
 });
 
 await restate.serve(assistant, shop);

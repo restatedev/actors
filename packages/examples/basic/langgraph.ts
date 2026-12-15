@@ -27,7 +27,7 @@ const books = restate.actor({
     transfer: async (ctx, move: { from: number; to: number; amount: number }) => {
       // The request id is the same on every attempt, so a retry finds this row.
       await ctx.db.execute('INSERT OR IGNORE INTO moves VALUES (?, ?, ?, ?)', [
-        ctx.request.id,
+        ctx.invocation.id,
         move.from,
         move.to,
         move.amount,
@@ -52,8 +52,8 @@ const transfer = tool(
     // call id, never the invocation id, so it reaches the same `books` invocation. Without an id, calls would share a key.
     if (!config.toolCall?.id) throw new Error('a tool call without an id');
     const idempotencyKey = `${ctx.key}:${config.toolCall.id}`;
-    // Only a wait on Restate: `ctx.suspendable` lets the invocation suspend here instead of staying alive.
-    return ctx.suspendable(() => ctx.rpc(books, 'main', { idempotencyKey }).transfer(move));
+    // Awaited outside `ctx.working`: Restate may suspend the invocation here instead of holding a process.
+    return ctx.rpc(books, 'main', { idempotencyKey }).transfer(move);
   },
   {
     name: 'transfer',

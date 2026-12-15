@@ -183,12 +183,6 @@ const addon = loaded as unknown as Addon;
 /** `ctx.working` (see stop.ts). */
 export type Working = <T>(fn: () => T | Promise<T>) => Promise<T>;
 
-/** `ctx.stoppable` (see stop.ts). */
-export type Stoppable = <T>(fn: (signal: AbortSignal) => T | Promise<T>) => Promise<T>;
-
-/** `ctx.suspendable` (see stop.ts). */
-export type Suspendable = <T>(fn: () => T | Promise<T>) => Promise<T>;
-
 /** Open the database of `namespace` over `store`. A `reader` (a view) reads the state as of the open. */
 export async function open(
   namespace: string,

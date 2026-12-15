@@ -10,9 +10,9 @@ alternative under consideration for the limits that have one.
 ## Across the frameworks
 
 **A cancellation of an invocation suspended in a turn does not cancel the
-call it was suspended on** (S-24, C-7), in pi, LangGraph and OpenCode alike. The turn ends
+call it was suspended on** (S-24, C-7), in pi and LangGraph alike. The turn ends
 cancelled; the tool's call runs to its end. Today: if the callee must stop with
-the turn, do not await its call in `ctx.suspendable`. A call awaited while the
+the turn, await its call inside `ctx.working`. A call awaited while the
 attempt is kept alive is cancelled with the turn (C-6), at the cost of holding
 the process while it waits.
 
@@ -33,11 +33,11 @@ another error you choose, catch it around `ask` and throw a `TerminalError`
 (`ask` passes an existing `TerminalError` through unchanged). Otherwise Restate
 retries as its retry policy says; this package sets no limit.
 
-**One scope for the whole turn: concurrent work beside a suspending tool**
-(U-1, U-4, U-9). In pi, LangGraph and OpenCode, `ask` runs the turn in a single
-`ctx.stoppable` scope. While one tool waits in `ctx.suspendable`, that scope is
-paused, so another tool running at the same time is not kept alive in its own
-work. Today: wrap a tool's own long work in `ctx.working`.
+**Slow tool work in pi and LangGraph needs `ctx.working`** (U-1, U-4). In pi
+and LangGraph, `ask` keeps each model request alive, not the tool's body. A tool
+that does slow work of its own without `ctx.working` gets its attempt restarted
+after Restate's inactivity timeout. Today: wrap a tool's own slow work in
+`ctx.working` ([tools](tools.md#what-the-integration-keeps-alive)).
 
 **What a tool does is beside its span, not under it** (T-39, T-40, T-47). The
 frameworks' telemetry, callbacks and hooks open the spans, and nothing runs inside
@@ -63,20 +63,19 @@ unanswered in the conversation: `ask` passes pi `afterFailedRun: 'continue'`
 unless `settings` give a value. A turn is also left, and finished the same way,
 when it is cancelled
 while suspended on a tool's call or between two attempts and the handler makes
-a `ctx.db` or `ctx.rpc` call before `ask`: that earlier call takes the owed
+a `ctx.rpc` or signal read before `ask`: that earlier call rejects with the
 cancellation, `ask` never runs in that attempt, pi stores no abort, and the
 next message's `ask` finishes the cancelled run before answering its own
-message. A cancelled pi turn is not resumed only when `ask` is what takes the
-cancellation (in flight, or as the first stoppable call of the cancelled
-attempt). Today: build tool idempotency keys from `${ctx.key}:${callId}` (not
-`ctx.request.id`) so a rerun `replay: 'safe'` tool still reaches one callee
-invocation, and keep `ask` first in the handler if a turn cancelled while
-suspended must not finish on the next message.
+message. (`ctx.db` calls before `ask` never fail on cancellation, so `ask`
+still runs.) Today: build tool idempotency keys from `${ctx.key}:${callId}` (not
+`ctx.invocation.id`) so a rerun `replay: 'safe'` tool still reaches one callee
+invocation, and keep `ask` ahead of any `ctx.rpc` or signal read if a turn
+cancelled while suspended must not finish on the next message.
 
 **A request id made at random makes a retry a second turn** (T-3). The retry
 does not find the earlier submission: it keeps the earlier run and submits the
 message again, and a tool the model calls runs in each turn. Today: use an id
-that is the same on every attempt (the default `ctx.request.id`, or one made
+that is the same on every attempt (the default `ctx.invocation.id`, or one made
 from it or from the handler's input).
 
 **Two `ask`s at once on a key are not supported** (T-3). Each `ask` opens its
@@ -153,14 +152,15 @@ it; when you must, look at the callee.
 the thread's last message, the error answer goes after that message, not
 after the call. Today: nothing to do.
 
-**A `ctx.rpc` made by a tool or node after a delivered cancellation still runs**
+**A second `ctx.rpc` made by a tool or node after a cancellation still runs**
 (S-19, C-5). `actorContext(config)` throws if `config.signal` has already
-aborted, so a tool or node starting after the cancellation gets no context; one
-that already got `ctx` before the cancellation, was busy with its own work, and
-makes a `ctx.rpc` after it still makes the call and leaves the callee running
-while the turn has ended cancelled (the runtime's rule for a call made after a
-delivered cancellation, S-19). Today: check `config.signal?.aborted` before a
-call that must not happen after a cancellation.
+aborted, so a tool or node starting after the cancellation gets no context; and
+with no call pending when cancellation arrived, the first `ctx.rpc` rejects
+before issuing anything. One that already held `ctx`, caught that `CancelledError`
+(or ran after a pending call took it), and makes another `ctx.rpc` still issues
+the call and leaves the callee running while the turn has ended cancelled (the
+runtime's rule for calls after that one rejection, S-19). Today: check
+`config.signal?.aborted` before a call that must not happen after a cancellation.
 
 ## OpenCode
 
@@ -175,21 +175,17 @@ database, so `messages(ctx, options)` cannot run in a view. Today: read
 OpenCode history from a handler.
 
 **A cut-off tool call is not re-run directly; the model chooses whether to call
-it again** (T-41, U-9, U-10, A-56). After a crash or a `ctx.suspendable`
-suspension, OpenCode's `SessionRestart` marks the cut-off call as interrupted,
-appends a synthetic restart notice, and makes one model request after the resume
-(`Tool.durable` and `Tool.idempotent` do not apply to direct calls). Whether the
-model then makes the call again is the model's choice: when it does, it emits a
-new call id, so tools cannot key on OpenCode's call id and must key by
-`ctx.request.id`, the tool name, and the explicit fields that identify the
-effect (with callee-side idempotency where needed); when it does not (observed
-with `gpt-6-sol` after both a kill and a suspension), that one request is the
-final answer and does not know the tool's result, although the callee's effect
-already happened. While a tool pauses `ask`'s `ctx.stoppable` scope in
-`ctx.suspendable`, concurrent sibling tools' own work is also not kept alive
-unless wrapped in `ctx.working`. Today: await `ctx.rpc` directly to hold the
-process rather than in `ctx.suspendable`, unless an answer that may not know the
-tool's result is acceptable ([OpenCode](../integrations/opencode.md#tools)).
+it again** (T-41, U-9, U-10, A-56). OpenCode keeps each model step and tool run
+alive, so tool calls do not suspend; after a crash, OpenCode's `SessionRestart`
+marks the cut-off call as interrupted, appends a synthetic restart notice, and
+makes one model request after the resume (`Tool.durable` and `Tool.idempotent`
+do not apply to direct calls). Whether the model then makes the call again is
+the model's choice: when it does, it emits a new call id, so tools cannot key on
+OpenCode's call id and must key by `ctx.invocation.id`, the tool name, and the
+explicit fields that identify the effect (with callee-side idempotency where
+needed); when it does not (observed with `gpt-6-sol` after a kill), that one
+request is the final answer and does not know the tool's result, although the
+callee's effect already happened ([OpenCode](../integrations/opencode.md#tools)).
 
 **A refused turn's user message stays in the session unanswered** (T-42, A-55).
 When a model request is refused (such as a 400) and `ask` rejects with
@@ -217,25 +213,23 @@ turn to end, after which the invocation ends with `CancelledError` and the
 tool's promise continues running in the process. Today: pass `signal` to slow
 work inside tools.
 
-**A turn left by a killed invocation, or by a cancellation `ask` did not take,
+**A turn left by a killed invocation, or by a cancellation `ask` did not reach,
 resumes on the next message under the new invocation id** (T-48, C-7, C-8). If
 an invocation is killed mid-turn in Restate and never retried — or if a turn is
-cancelled while suspended on a tool's call or between two attempts and an
-earlier `ctx.db` or `ctx.rpc` call in the handler takes the owed cancellation
-before `ask` runs — the turn stays claimed in the `opencode` database. The next
-invocation's `SessionRestart.sweep()` resumes that left turn before answering
-the new message, marking any cut-off tool call interrupted and asking the model
-again inside the new invocation. If the model calls the tool again, it runs
-under a new call id and the **new** invocation's `ctx.request.id`, so a key
-built from `ctx.request.id` (as in the examples) does not match the earlier
-invocation's callee call and invokes the callee a second time. A cancelled
-OpenCode turn is not resumed when `ask` is what takes the cancellation (in
-flight, or as the first stoppable call
-of the cancelled attempt). Today: keep `ask` first in the handler if a turn
-cancelled while suspended must not resume on the next message, and for an effect
-that must happen at most once even if its invocation is killed, key it by a
-caller-supplied id independent of `ctx.request.id` or enforce idempotency at the
-callee.
+cancelled between two attempts and an earlier `ctx.rpc` or signal read in the
+handler rejects with the cancellation before `ask` runs — the turn stays claimed
+in the `opencode` database. The next invocation's `SessionRestart.sweep()`
+resumes that left turn before answering the new message, marking any cut-off
+tool call interrupted and asking the model again inside the new invocation. If
+the model calls the tool again, it runs under a new call id and the **new**
+invocation's `ctx.invocation.id`, so a key built from `ctx.invocation.id` (as in
+the examples) does not match the earlier invocation's callee call and invokes
+the callee a second time. (`ctx.db` calls before `ask` never fail on
+cancellation, so `ask` still runs and sees `cancelSignal`.) Today: keep `ask`
+ahead of any `ctx.rpc` or signal read in the handler, and for an effect that
+must happen at most once even if its invocation is killed, key it by a
+caller-supplied id independent of `ctx.invocation.id` or enforce idempotency at
+the callee.
 
 **Two asks at once (`Promise.all`) boot two hosts on one database** (T-3).
 Today: await each `ask` before starting the next.

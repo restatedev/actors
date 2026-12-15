@@ -1,9 +1,9 @@
 # Invocation storage and signals
 
-A handler's `ctx.invocation` holds what belongs to its invocation alone: a key/value storage that every attempt of the
-invocation finds, and the signals the invocation received. `ctx.invocationOf(invocationId)` sends another invocation
-a signal. This page shows how to wait for signals and handle each once, keeping the position in that
-storage, and how to send one.
+A handler's `ctx.invocation` holds the invocation's metadata, lifetime signals, a key/value storage that every attempt
+of the invocation finds, and the signals the invocation received. `ctx.invocationOf(invocationId)` sends another
+invocation a signal. This page shows how to wait for signals and handle each once, keeping the position in that storage,
+and how to send one.
 
 ## Example
 
@@ -19,13 +19,13 @@ async function collect(ctx: restate.ActorContext, voters: number) {
   for (;;) {
     const tally = await ctx.db.query<{ choice: string; votes: number }>(
       'SELECT choice, count(*) AS votes FROM votes WHERE invocation = ? GROUP BY choice ORDER BY choice',
-      [ctx.request.id],
+      [ctx.invocation.id],
     );
     if (tally.reduce((counted, row) => counted + row.votes, 0) === voters) return tally;
     const { voter, choice } = await votes.readAt(position);
     // One vote per voter: a vote sent again, or read again by a later attempt, inserts nothing.
     await ctx.db.execute('INSERT OR IGNORE INTO votes (invocation, voter, choice) VALUES (?, ?, ?)', [
-      ctx.request.id,
+      ctx.invocation.id,
       voter,
       choice,
     ]);
@@ -97,7 +97,7 @@ sequenceDiagram
   order they arrived, from 0, kept for as long as the invocation runs. `readAt(i)` is the signal at `i`, for every
   attempt that asks, as often as it asks: reading consumes nothing.
 - `readAt(i)` waits for that signal, and is answered at once if it has arrived. It is a wait on Restate, as a call is:
-  an attempt that waits past the inactivity timeout outside `ctx.working` and `ctx.stoppable` is shut down, the
+  an attempt that waits past the inactivity timeout outside `ctx.working` is shut down, the
   invocation suspends, and the signal starts the next attempt from the handler's first line
   ([long work](long-work.md#what-suspends)). A cancellation rejects it with a `CancelledError`
   ([cancellation](cancellation.md)).
@@ -136,7 +136,7 @@ sequenceDiagram
   actions. Values are read and written as JSON, whatever the handler's `serde` option.
 - Every attempt of the invocation finds it. Another invocation, of the same key or not, does not, and it ends with the
   invocation. It is not part of the key's database.
-- A view has no `ctx.invocation` or `ctx.invocationOf`. On an attempt not served by Restate (a test's host, see [testing](../applications/testing.md)), their
+- A view's `ctx.invocation` has no `storage` or `signal`, and a view has no `ctx.invocationOf`. On an attempt not served by Restate (a test's host, see [testing](../applications/testing.md)), their
   calls throw a `TerminalError`.
 
 ## Exactly

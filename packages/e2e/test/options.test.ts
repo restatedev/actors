@@ -1,26 +1,12 @@
 // An actor's SDK options at work against a real Restate server,
 // set on the actor or as the endpoint's default service options rather than
-// on each handler: `serde`, `asTerminalError`, `explicitCancellation` and
-// `hooks` (`packages/actors/test/options.test.ts` compares their
-// resolution with the SDK's).
+// on each handler: `serde`, `asTerminalError`, and `hooks`
+// (`packages/actors/test/options.test.ts` compares their resolution with the SDK's).
 import { setTimeout as sleep } from 'node:timers/promises';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as restate from '@restatedev/actors';
 import { goAway } from '@restatedev/actors/internal';
-import {
-  admin,
-  attach,
-  gate,
-  held,
-  isWaiting,
-  open,
-  resolveAwakeable,
-  send,
-  serve,
-  server,
-  skip,
-  until,
-} from './restate.ts';
+import { attach, gate, isWaiting, open, send, serve, server, skip, until } from './restate.ts';
 
 /** An error the actor's `asTerminalError` maps to a TerminalError of code 422. */
 class Mapped extends Error {}
@@ -44,8 +30,6 @@ const hook: restate.HooksProvider = ({ request }) => ({
 
 /** Keys whose handler reached the point where the test acts. */
 const ready = new Set<string>();
-/** Keys whose stop signal aborted. */
-const stopped = new Set<string>();
 
 const optioned = restate.actor({
   name: 'Optioned',
@@ -53,7 +37,6 @@ const optioned = restate.actor({
     serde: restate.serde.binary,
     asTerminalError: (error: unknown) =>
       error instanceof Mapped ? new restate.TerminalError('mapped', { errorCode: 422 }) : undefined,
-    explicitCancellation: true,
     hooks: [hook],
   },
   handlers: {
@@ -63,7 +46,7 @@ const optioned = restate.actor({
     fails: {
       input: restate.serde.json,
       handler: async (ctx: restate.ActorContext) => {
-        ready.add(`fails ${ctx.request.attempt}`);
+        ready.add(`fails ${ctx.invocation.attempt}`);
         throw new Mapped('raw');
       },
     },
@@ -72,20 +55,7 @@ const optioned = restate.actor({
       input: restate.serde.json,
       handler: async (ctx: restate.ActorContext) => {
         await gate(`waits/${ctx.key}`);
-        return Uint8Array.of(ctx.request.attempt);
-      },
-    },
-    /** A call held through a cancellation, then its answer. */
-    held: {
-      input: restate.serde.json,
-      handler: async (ctx: restate.ActorContext) => {
-        const pending = ctx.rpc<string>({ service: 'OptionedSlow', key: ctx.key, handler: 'wait', input: null });
-        await ctx.stoppable(async (signal) => {
-          ready.add(ctx.key);
-          await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }));
-          stopped.add(ctx.key);
-        });
-        return new TextEncoder().encode(await pending);
+        return Uint8Array.of(ctx.invocation.attempt);
       },
     },
   },
@@ -95,17 +65,6 @@ const optioned = restate.actor({
 const defaulted = restate.actor({
   name: 'Defaulted',
   handlers: { echo: async (_ctx: restate.ActorContext, bytes: Uint8Array) => bytes.toReversed() },
-});
-
-const optionedSlow = restate.object({
-  name: 'OptionedSlow',
-  handlers: {
-    wait: async (ctx: restate.ObjectContext) => {
-      const { id, promise } = ctx.awakeable<string>();
-      held.set(`OptionedSlow/${ctx.key}`, id);
-      return promise;
-    },
-  },
 });
 
 /** A call through the ingress with `bytes` as its body, and the bytes of its answer. */
@@ -127,7 +86,7 @@ async function attachWithin(id: string, ms: number) {
 describe.skipIf(skip)("an actor's options, against a Restate server", () => {
   const closing: (() => Promise<void>)[] = [];
   beforeAll(async () => {
-    closing.push((await serve([optioned, optionedSlow])).close);
+    closing.push((await serve([optioned])).close);
     closing.push((await serve([defaulted], { defaults: { serde: restate.serde.binary } })).close);
   });
   afterAll(async () => {
@@ -148,16 +107,6 @@ describe.skipIf(skip)("an actor's options, against a Restate server", () => {
     expect(ended).toMatchObject({ status: 422 });
     expect(ended?.text).toContain('mapped');
     expect([...ready].filter((r) => r.startsWith('fails'))).toEqual(['fails 1']);
-  });
-
-  it("[S-17] with the actor's explicitCancellation a call held through a cancellation answers the handler", async () => {
-    const id = await send('Optioned/c/held');
-    await until('the held call and the stoppable scope', () => held.has('OptionedSlow/c') && ready.has('c'));
-    await admin(id, 'cancel');
-    await until('the stop signal', () => stopped.has('c'));
-    await resolveAwakeable(held.get('OptionedSlow/c')!, 'answered');
-    const ended = await attachWithin(id, 10_000);
-    expect(ended?.status).toBe(200);
   });
 
   it("[S-4] the actor's hooks wrap each attempt: the handler interceptor runs around the function", async () => {

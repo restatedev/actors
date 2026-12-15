@@ -45,7 +45,7 @@ const piTransfer = (ctx: restate.ActorContext) =>
     replay: 'safe',
     execute: async (move, { callId }) => {
       const idempotencyKey = `${ctx.key}:${callId}`;
-      const moved = await ctx.suspendable(() => ctx.rpc(books, 'main', { idempotencyKey }).transfer(move));
+      const moved = await ctx.rpc(books, 'main', { idempotencyKey }).transfer(move);
       return { output: [{ type: 'text', text: moved }] };
     },
   });
@@ -55,7 +55,7 @@ const langgraphTransfer = tool(
     const ctx = actorContext(config);
     if (!config.toolCall?.id) throw new Error('a tool call without an id');
     const idempotencyKey = `${ctx.key}:${config.toolCall.id}`;
-    return ctx.suspendable(() => ctx.rpc(books, 'main', { idempotencyKey }).transfer(move));
+    return ctx.rpc(books, 'main', { idempotencyKey }).transfer(move);
   },
   {
     name: 'transfer',
@@ -208,7 +208,7 @@ function opencodeTransferPlugin(ctx: restate.ActorContext): Plugin.Plugin {
           input: z.object({ from: z.number(), to: z.number(), amount: z.number().min(1) }),
           options: { codemode: false },
           execute: async (move) => {
-            const idempotencyKey = `${ctx.request.id}:transfer:${move.from}:${move.to}:${move.amount}`;
+            const idempotencyKey = `${ctx.invocation.id}:transfer:${move.from}:${move.to}:${move.amount}`;
             const moved = await ctx.rpc(books, 'main', { idempotencyKey }).transfer(move);
             return { content: moved };
           },

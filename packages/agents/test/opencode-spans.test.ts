@@ -36,7 +36,7 @@ function transferPlugin(ctx: restate.ActorContext, innerSpan = false): Plugin.Pl
             const call = () =>
               ctx
                 .rpc(books, 'main', {
-                  idempotencyKey: `${ctx.request.id}:transfer:${move.from}:${move.to}:${move.amount}`,
+                  idempotencyKey: `${ctx.invocation.id}:transfer:${move.from}:${move.to}:${move.amount}`,
                 })
                 .transfer(move);
             return { content: innerSpan ? await ctx.span('inner', call) : await call() };
@@ -368,7 +368,7 @@ describe('SpanTracker event-ordering edge cases', () => {
         });
         await until(() => spans.length === 2 && endOf(spans[1]!) !== undefined, 'second span ended');
         await teardown?.();
-        tracker.close();
+        await tracker.close();
       },
       { spans },
     ).result;
@@ -400,7 +400,7 @@ describe('SpanTracker event-ordering edge cases', () => {
         });
         await until(() => endOf(spans[0]!) !== undefined, 'span failed');
         await teardown?.();
-        tracker.close();
+        await tracker.close();
       },
       { spans },
     ).result;

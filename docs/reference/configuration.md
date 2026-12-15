@@ -8,8 +8,8 @@ timeout (`RESTATE_WORKER__INVOKER__INACTIVITY_TIMEOUT`, a minute by default) in 
 
 A handler's option wins over its actor's, which wins over the endpoint's `defaultServiceOptions`.
 
-- The SDK's handler options and `ObjectOptions` apply, among them `inactivityTimeout`, `serde` (JSON by default), `asTerminalError`, `explicitCancellation`, `hooks`, the retry policy, `idempotencyRetention` and `ingressPrivate`.
-- Refused when the actor is defined or the endpoint bound: `state`, `enableLazyState` and `onJournalMismatchErrors`, and on an endpoint that serves an actor, `journalValueCodecProvider`.
+- The SDK's handler options and `ObjectOptions` apply, among them `inactivityTimeout`, `serde` (JSON by default), `asTerminalError`, `hooks`, the retry policy, `idempotencyRetention` and `ingressPrivate`.
+- Refused when the actor is defined or the endpoint bound: `state`, `enableLazyState`, `onJournalMismatchErrors` and `explicitCancellation`, and on an endpoint that serves an actor, `journalValueCodecProvider`.
 
 ## Errors
 

@@ -1,6 +1,6 @@
 // A pi tool that waits for a person's decision through a workflow, against a
 // real Restate server: the example's tool (packages/examples/docs/tools-approval.ts)
-// awaits the workflow's shared handler `decision` in `ctx.suspendable`; the
+// awaits the workflow's shared handler `decision`; the
 // turn suspends, a person decides, and the resumed turn's keyed call gets the
 // decision. The same tool awaiting the workflow's `run` instead does not: the
 // keyed call made again by the resumed turn is refused, and the model gets
@@ -61,7 +61,7 @@ const requestByRun = (ctx: restate.ActorContext) =>
     replay: 'safe',
     execute: async (request, { callId }) => {
       const key = `${ctx.key}:${callId}`;
-      const decision = await ctx.suspendable(() => ctx.rpc(approvalsRun, key, { idempotencyKey: key }).run(request));
+      const decision = await ctx.rpc(approvalsRun, key, { idempotencyKey: key }).run(request);
       return { output: [{ type: 'text', text: decision }] };
     },
   });

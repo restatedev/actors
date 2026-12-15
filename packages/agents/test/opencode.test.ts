@@ -100,7 +100,7 @@ function tellerTools(ctx: restate.ActorContext, onCallId?: (id: string) => void)
           options: { codemode: false },
           execute: async (move, toolCtx) => {
             onCallId?.(toolCtx.id);
-            const idempotencyKey = `${ctx.request.id}:transfer:${move.from}:${move.to}:${move.amount}`;
+            const idempotencyKey = `${ctx.invocation.id}:transfer:${move.from}:${move.to}:${move.amount}`;
             return { content: await ctx.rpc(books, 'main', { idempotencyKey }).transfer(move) };
           },
         });
@@ -111,7 +111,7 @@ function tellerTools(ctx: restate.ActorContext, onCallId?: (id: string) => void)
           options: { codemode: false },
           execute: async () => {
             const out = await ctx
-              .rpc(books, 'main', { idempotencyKey: `${ctx.request.id}:audit` })
+              .rpc(books, 'main', { idempotencyKey: `${ctx.invocation.id}:audit` })
               .transfer({ from: 0, to: 0, amount: 0 });
             return { content: `audited: ${out}` };
           },
@@ -537,7 +537,7 @@ describe('database errors, transactions, and cleanup', () => {
 });
 
 describe('cancellation', () => {
-  it('[C-12] an already-owed cancellation ends ask with CancelledError without asking the model', async () => {
+  it('[C-12] an attempt starting cancelled ends ask with CancelledError without asking the model', async () => {
     const actor = actorOf(bank, async () => undefined);
     script.reply = () => {
       throw new Error('model must not be asked');
@@ -605,7 +605,7 @@ describe('cancellation', () => {
     expect(calls[0]![1].idempotencyKey).toBe('inv1:transfer:1:2:5');
 
     // Next invocation inv2 boots OpenCode: SessionRestart resumes inv1's left turn, re-running transfer under a
-    // new call id AND inv2's ctx.request.id.
+    // new call id AND inv2's ctx.invocation.id.
     const ans2 = await actor.run('inv2', (ctx) => ask(ctx, opts, 'Hello')).result;
     expect(ans2).toBe('Ask me to "move 5 from 1 to 2", or to "audit" the books.');
     expect(callIds).toHaveLength(2);
@@ -693,7 +693,7 @@ describe('cancellation', () => {
               rpcCalls.push(`${move.from}->${move.to}:${move.amount}`);
               const moved = await ctx
                 .rpc(books, 'main', {
-                  idempotencyKey: `${ctx.request.id}:transfer:${move.from}:${move.to}:${move.amount}`,
+                  idempotencyKey: `${ctx.invocation.id}:transfer:${move.from}:${move.to}:${move.amount}`,
                 })
                 .transfer(move);
               return { content: moved };
@@ -729,33 +729,31 @@ describe('cancellation', () => {
     const opts = optionsOf();
     const run = actor.run('inv1', (ctx) => {
       // Forward signal.aborted/reason immediately, but delay abort listeners so ctx.rpc rejects before Session.interrupt runs.
+      const real = ctx.invocation.cancelSignal;
+      const proxy = new Proxy(real, {
+        get(target, prop) {
+          if (prop === 'addEventListener') {
+            return (...args: Parameters<AbortSignal['addEventListener']>) => {
+              const [type, listener, options] = args;
+              if (type !== 'abort' || !listener) return target.addEventListener(...args);
+              return target.addEventListener(
+                'abort',
+                (ev) => {
+                  setTimeout(() => {
+                    if (typeof listener === 'function') listener.call(target, ev);
+                    else listener.handleEvent(ev);
+                  }, 100);
+                },
+                options,
+              );
+            };
+          }
+          const value: unknown = Reflect.get(target, prop, target);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
       const delayedCtx: restate.ActorContext = Object.assign(Object.create(Object.getPrototypeOf(ctx)), ctx, {
-        stoppable: <T>(fn: (signal: AbortSignal) => Promise<T>) =>
-          ctx.stoppable((real) => {
-            const proxy = new Proxy(real, {
-              get(target, prop) {
-                if (prop === 'addEventListener') {
-                  return (...args: Parameters<AbortSignal['addEventListener']>) => {
-                    const [type, listener, options] = args;
-                    if (type !== 'abort' || !listener) return target.addEventListener(...args);
-                    return target.addEventListener(
-                      'abort',
-                      (ev) => {
-                        setTimeout(() => {
-                          if (typeof listener === 'function') listener.call(target, ev);
-                          else listener.handleEvent(ev);
-                        }, 100);
-                      },
-                      options,
-                    );
-                  };
-                }
-                const value: unknown = Reflect.get(target, prop, target);
-                return typeof value === 'function' ? value.bind(target) : value;
-              },
-            });
-            return fn(proxy);
-          }),
+        invocation: { ...ctx.invocation, cancelSignal: proxy },
       });
       return ask(delayedCtx, opts, 'Please move 5 from 1 to 2');
     });

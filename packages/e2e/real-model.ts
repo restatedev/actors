@@ -13,14 +13,14 @@
 // An actor per integration, wired to the provider as its example in
 // packages/examples/basic is (the same model ids and options), with one tool,
 // `nap`, which calls a slow callee (NAP_SECONDS) with the example's
-// idempotency key, in `ctx.suspendable`, and a `history` handler (a view for
-// LangGraph). Each runs in a process of its own (`node real-model.ts serve
-// <name>`), which a check kills. Restate keeps its default inactivity timeout
-// (a minute) and the services their default heartbeat, so the ten-second call
-// never suspends: a cancellation during it reaches the callee (C-6), which is
-// what check 4 needs. No check here makes a turn suspend: for that the callee
-// has to wait on a durable timer for longer than the inactivity timeout, and
-// OpenCode's tool has to await its call in `ctx.suspendable` as the other two do.
+// idempotency key, and a `history` handler (a view for LangGraph). Each runs
+// in a process of its own (`node real-model.ts serve <name>`), which a check
+// kills. Restate keeps its default inactivity timeout (a minute) and the
+// services their default heartbeat, so the ten-second call never suspends: a
+// cancellation during it reaches the callee (C-6), which is what check 4
+// needs. No check here makes a turn suspend: for that the callee has to wait
+// on a durable timer for longer than the inactivity timeout (for pi and
+// LangGraph, where a tool's plain `ctx.rpc` suspends).
 //
 // Checks, per integration, side by side:
 //   1. a turn that uses the tool is answered; the callee ran once;
@@ -86,14 +86,15 @@ const WRITING_MS = 4000;
 
 // --- The services
 
-/** The callee of `name`'s tool: `nap` waits `seconds`, stoppable, so that a cancellation ends it at once, as cancelled. */
+/** The callee of `name`'s tool: `nap` waits `seconds`, stopping on `cancelSignal` so a cancellation ends it at once. */
 const napperOf = <P extends string>(name: P) =>
   restate.actor({
     name,
     handlers: {
       nap: async (ctx, seconds: number) => {
-        await ctx.stoppable(
-          (signal) =>
+        const signal = ctx.invocation.cancelSignal;
+        await ctx.working(
+          () =>
             new Promise<void>((resolve, reject) => {
               const timer = setTimeout(resolve, seconds * 1000);
               const abort = () => {
@@ -145,7 +146,7 @@ const piOptions = (ctx: restate.ActorContext) => ({
       replay: 'safe',
       execute: async (_args, { callId }) => {
         const idempotencyKey = `${ctx.key}:${callId}`;
-        const napped = await ctx.suspendable(() => ctx.rpc(piNapper, ctx.key, { idempotencyKey }).nap(NAP_SECONDS));
+        const napped = await ctx.rpc(piNapper, ctx.key, { idempotencyKey }).nap(NAP_SECONDS);
         return { output: [{ type: 'text', text: napped }] };
       },
     }),
@@ -171,7 +172,7 @@ const napTool = tool(
     const ctx = actorContext(config);
     if (!config.toolCall?.id) throw new Error('a tool call without an id');
     const idempotencyKey = `${ctx.key}:${config.toolCall.id}`;
-    return ctx.suspendable(() => ctx.rpc(langGraphNapper, ctx.key, { idempotencyKey }).nap(NAP_SECONDS));
+    return ctx.rpc(langGraphNapper, ctx.key, { idempotencyKey }).nap(NAP_SECONDS);
   },
   { name: 'nap', description: NAP, schema: z.object({}) },
 );
@@ -222,7 +223,7 @@ const openCodeOptions: OpenCodeOptions = {
             input: z.object({}),
             options: { codemode: false },
             execute: async () => {
-              const idempotencyKey = `${ctx.request.id}:nap`;
+              const idempotencyKey = `${ctx.invocation.id}:nap`;
               const napped = await ctx.rpc(openCodeNapper, ctx.key, { idempotencyKey }).nap(NAP_SECONDS);
               return { content: napped };
             },

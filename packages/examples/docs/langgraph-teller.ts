@@ -31,7 +31,7 @@ const transfer = tool(
     if (!config.toolCall?.id) throw new Error('a tool call without an id');
     // The actor's key and the call id: the same in every invocation that runs or resumes this call.
     const idempotencyKey = `${ctx.key}:${config.toolCall.id}`;
-    return ctx.suspendable(() => ctx.rpc(books, 'main', { idempotencyKey }).transfer(move));
+    return ctx.rpc(books, 'main', { idempotencyKey }).transfer(move);
   },
   {
     name: 'transfer',
@@ -64,7 +64,7 @@ const teller = restate.actor({
     confirm: async (ctx, message: string) => {
       const answer = await ask(ctx, app, message);
       const check = await ask(ctx, app, 'In one line: which accounts and amounts did you just move?', {
-        requestId: `${ctx.request.id}:check`,
+        requestId: `${ctx.invocation.id}:check`,
       });
       return { answer, check };
     },
@@ -75,19 +75,18 @@ const teller = restate.actor({
     chatWithId: (ctx, { id, message }: { id: string; message: string }) => ask(ctx, app, message, { requestId: id }),
     // #endregion
     // #region invoke
-    chatInSixSteps: (ctx, message: string) =>
-      ctx.stoppable(async (signal) => {
-        const config = { ...runConfig(ctx, { signal }), recursionLimit: 6 };
-        const state = await app.getState(config);
-        const said: BaseMessage[] = state.values.messages ?? [];
-        const found = said.some((m) => m.id === ctx.request.id);
-        // A retry of a run that finished: its answer.
-        if (found && state.tasks.length === 0) return said.at(-1)!.text;
-        // A retry of a run cut off resumes it (null); a new message has the request id as its id.
-        const input = found ? null : { messages: [new HumanMessage({ id: ctx.request.id, content: message })] };
-        const result = await app.invoke(input, config);
-        return result.messages.at(-1)!.text;
-      }),
+    chatInSixSteps: async (ctx, message: string) => {
+      const config = { ...runConfig(ctx), recursionLimit: 6 };
+      const state = await app.getState(config);
+      const said: BaseMessage[] = state.values.messages ?? [];
+      const found = said.some((m) => m.id === ctx.invocation.id);
+      // A retry of a run that finished: its answer.
+      if (found && state.tasks.length === 0) return said.at(-1)!.text;
+      // A retry of a run cut off resumes it (null); a new message has the invocation id as its id.
+      const input = found ? null : { messages: [new HumanMessage({ id: ctx.invocation.id, content: message })] };
+      const result = await app.invoke(input, config);
+      return result.messages.at(-1)!.text;
+    },
     // #endregion
   },
   views: {

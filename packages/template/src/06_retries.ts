@@ -10,7 +10,7 @@
  * now comes with an id from the caller, and `INSERT OR IGNORE` skips a
  * deposit whose id is already there: running it twice, or sending it twice,
  * counts it once. Spending has no id from the caller, so it uses
- * `ctx.request.id`, the id Restate gives each request, which also stays the
+ * `ctx.invocation.id`, the id Restate gives each request, which also stays the
  * same across attempts.
  *
  * To show it, this lesson fails the first attempt of every deposit right
@@ -30,8 +30,8 @@ const failed = new Set<string>();
 
 /** Fail the first attempt of a request, as a crash would. Restate then retries it. */
 function failFirstAttempt(ctx: restate.ActorContext) {
-  if (failed.has(ctx.request.id)) return;
-  failed.add(ctx.request.id);
+  if (failed.has(ctx.invocation.id)) return;
+  failed.add(ctx.invocation.id);
   throw new Error('Simulated crash, after the deposit was committed');
 }
 
@@ -58,7 +58,7 @@ const wallet = restate.actor({
     spend: (ctx, { amount, note }: { amount: number; note?: string }) =>
       ctx.db.transaction(async (tx) => {
         await tx.execute('INSERT OR IGNORE INTO entries (id, amount, note) VALUES (?, ?, ?)', [
-          ctx.request.id,
+          ctx.invocation.id,
           -amount,
           note ?? null,
         ]);

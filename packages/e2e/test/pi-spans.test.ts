@@ -91,15 +91,13 @@ const piOptions = (ctx: restate.ActorContext) => ({
       replay: 'safe',
       execute: async (_args, { callId }) =>
         text(
-          await ctx.suspendable(() =>
-            ctx.rpc<string>({
-              service: 'SpanHeld',
-              key: ctx.key,
-              handler: 'wait',
-              input: null,
-              idempotencyKey: `${ctx.key}:${callId}`,
-            }),
-          ),
+          await ctx.rpc<string>({
+            service: 'SpanHeld',
+            key: ctx.key,
+            handler: 'wait',
+            input: null,
+            idempotencyKey: `${ctx.key}:${callId}`,
+          }),
         ),
     }),
   ],

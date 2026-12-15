@@ -3,10 +3,9 @@
 // the invocation it belongs to, and never the input; one warning for each
 // attempt Restate ended with nothing keeping it alive, which it then runs
 // again; and nothing for an attempt that suspends, whether the handler waits
-// on a call or a signal outside any scope, in `ctx.suspendable` itself, or a
-// tool does, a pi tool or a LangGraph tool through
-// `ask`, nor for one the process ends, a cancelled one, a killed or
-// paused one, or one a scope keeps alive.
+// on a call or a signal outside ctx.working, or a tool does (a pi tool or a
+// LangGraph tool through `ask`), nor for one the process ends, a cancelled
+// one, a killed or paused one, or one ctx.working keeps alive.
 import { setTimeout as sleep } from 'node:timers/promises';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as restate from '@restatedev/actors';
@@ -48,7 +47,7 @@ import {
 
 /** The line for an attempt Restate ended with nothing keeping it alive. */
 const UNKEPT =
-  "@restatedev/actors: Restate ended the attempt after hearing nothing from it for its inactivity timeout, and runs the handler again from its first line: nothing kept the attempt alive. Work of the handler's own (a timer, a fetch) keeps it alive in ctx.working or ctx.stoppable; a wait on Restate inside them goes in ctx.suspendable";
+  "@restatedev/actors: Restate ended the attempt after hearing nothing from it for its inactivity timeout, and runs the handler again from its first line: nothing kept the attempt alive. Work of the handler's own (a timer, a fetch) keeps it alive in ctx.working; await a wait on Restate outside it to let the invocation suspend";
 
 /** The package's lines: level, invocation id and message. */
 const lines: { level: string; invocationId?: string; message: string }[] = [];
@@ -93,7 +92,7 @@ function scripted() {
   return models;
 }
 
-/** pi with the tool `wait`, which awaits the call the test answers in `ctx.suspendable`. */
+/** pi with the tool `wait`, which awaits the call the test answers. */
 const piModels = scripted();
 const piOptions = (ctx: restate.ActorContext) => ({
   models: piModels,
@@ -105,7 +104,7 @@ const piOptions = (ctx: restate.ActorContext) => ({
       parameters: obj({}),
       replay: 'safe',
       execute: async (_args, { callId }) => {
-        const answer = await ctx.suspendable(() => wait(ctx, `${ctx.key}:${callId}`));
+        const answer = await wait(ctx, `${ctx.key}:${callId}`);
         return { output: [{ type: 'text' as const, text: answer }] };
       },
     }),
@@ -132,12 +131,12 @@ class Scripted extends BaseChatModel {
   }
 }
 
-/** LangGraph with the tool `wait`, which awaits the call the test answers in `ctx.suspendable`. */
+/** LangGraph with the tool `wait`, which awaits the call the test answers. */
 const langgraphTools = [
   tool(
     async (_args, config) => {
       const ctx = actorContext(config);
-      return ctx.suspendable(() => wait(ctx, `${ctx.key}:${config.toolCall!.id}`));
+      return wait(ctx, `${ctx.key}:${config.toolCall!.id}`);
     },
     {
       name: 'wait',
@@ -160,67 +159,57 @@ const logged = restate.actor({
   handlers: {
     /** Fails its first attempt, then answers. */
     flaky: async (ctx: restate.ActorContext, _secret: string) => {
-      if (ctx.request.attempt === 1) throw new Error('boom');
-      return ctx.request.attempt;
+      if (ctx.invocation.attempt === 1) throw new Error('boom');
+      return ctx.invocation.attempt;
     },
-    /** Awaits the call the test answers in `ctx.suspendable`, inside `ctx.working`: suspends, then answers. */
-    suspends: async (ctx: restate.ActorContext) => {
-      const answer = await ctx.working(() => ctx.suspendable(() => wait(ctx, `${ctx.request.id}/wait`)));
-      return `${answer} on attempt ${ctx.request.attempt}`;
-    },
-    /** As `suspends`, but the first attempt throws an error of its own when the call rejects at the suspension. */
+    /** Suspends on a call, and the first attempt throws an error of its own when the call rejects at the suspension. */
     suspendsThenThrows: async (ctx: restate.ActorContext) => {
       try {
-        const answer = await ctx.working(() => ctx.suspendable(() => wait(ctx, `${ctx.request.id}/wait`)));
-        return `${answer} on attempt ${ctx.request.attempt}`;
+        const answer = await wait(ctx, `${ctx.invocation.id}/wait`);
+        return `${answer} on attempt ${ctx.invocation.attempt}`;
       } catch {
         throw new Error('the call rejected');
       }
     },
-    /** Waits on a timer, with no scope open, longer than the inactivity timeout, on its first two attempts. */
+    /** Waits on a timer, outside ctx.working, longer than the inactivity timeout, on its first two attempts. */
     waitsUnkept: async (ctx: restate.ActorContext) => {
-      if (ctx.request.attempt <= 2) await sleep(inactivityMs() * 1.5);
-      return `attempt ${ctx.request.attempt}`;
+      if (ctx.invocation.attempt <= 2) await sleep(inactivityMs() * 1.5);
+      return `attempt ${ctx.invocation.attempt}`;
     },
-    /** Awaits the call the test answers with no scope open: suspends, then answers. */
+    /** Awaits the call the test answers outside ctx.working: suspends, then answers. */
     suspendsOnCall: async (ctx: restate.ActorContext) => {
-      const answer = await wait(ctx, `${ctx.request.id}/wait`);
-      return `${answer} on attempt ${ctx.request.attempt}`;
+      const answer = await wait(ctx, `${ctx.invocation.id}/wait`);
+      return `${answer} on attempt ${ctx.invocation.attempt}`;
     },
-    /** Awaits a call whose callee sleeps durably, with no scope open: suspends, then answers. */
+    /** Awaits a call whose callee sleeps durably, outside ctx.working: suspends, then answers. */
     sleepsOnCall: async (ctx: restate.ActorContext) => {
-      const answer = await nap(ctx, `${ctx.request.id}/nap`);
-      return `${answer} on attempt ${ctx.request.attempt}`;
+      const answer = await nap(ctx, `${ctx.invocation.id}/nap`);
+      return `${answer} on attempt ${ctx.invocation.attempt}`;
     },
-    /** The same call in ctx.suspendable, inside ctx.working: suspends, then answers. */
-    sleepsInSuspendable: async (ctx: restate.ActorContext) => {
-      const answer = await ctx.working(() => ctx.suspendable(() => nap(ctx, `${ctx.request.id}/nap`)));
-      return `${answer} on attempt ${ctx.request.attempt}`;
-    },
-    /** Reads a signal the test sends, with no scope open: suspends, then answers. */
+    /** Reads a signal the test sends, outside ctx.working: suspends, then answers. */
     readsSignal: async (ctx: restate.ActorContext) => {
       const value = await ctx.invocation.signal<string>('go').readAt(0);
-      return `${value} on attempt ${ctx.request.attempt}`;
+      return `${value} on attempt ${ctx.invocation.attempt}`;
     },
-    /** Waits on a gate the test holds on its first attempt, with no scope open; the process goes away meanwhile. */
+    /** Waits on a gate the test holds on its first attempt, outside ctx.working; the process goes away meanwhile. */
     waitsForGoAway: async (ctx: restate.ActorContext) => {
-      if (ctx.request.attempt === 1) await gate(`goAway/${ctx.request.id}`);
-      return `attempt ${ctx.request.attempt}`;
+      if (ctx.invocation.attempt === 1) await gate(`goAway/${ctx.invocation.id}`);
+      return `attempt ${ctx.invocation.attempt}`;
     },
-    /** Waits on a timer with no scope open on its first attempt; the test cancels it meanwhile. */
+    /** Waits on a timer outside ctx.working on its first attempt; the test cancels it meanwhile. */
     waitsCancelled: async (ctx: restate.ActorContext) => {
-      if (ctx.request.attempt === 1) await sleep(inactivityMs() * 1.5);
-      await ctx.db.query('SELECT 1');
-      return `attempt ${ctx.request.attempt}`;
+      if (ctx.invocation.attempt === 1) await sleep(inactivityMs() * 1.5);
+      if (ctx.invocation.cancelSignal.aborted) throw ctx.invocation.cancelSignal.reason;
+      return `attempt ${ctx.invocation.attempt}`;
     },
-    /** Waits on a timer with no scope open, on every attempt; the test kills it. */
+    /** Waits on a timer outside ctx.working, on every attempt; the test kills it. */
     waitsKilled: async (ctx: restate.ActorContext) => {
       await sleep(inactivityMs() * 1.5);
-      return `attempt ${ctx.request.attempt}`;
+      return `attempt ${ctx.invocation.attempt}`;
     },
-    /** A pi turn whose tool awaits the call the test answers in `ctx.suspendable`: suspends, then answers. */
+    /** A pi turn whose tool awaits the call the test answers: suspends, then answers. */
     chat: async (ctx: restate.ActorContext, message: string) => piAsk(ctx, piOptions(ctx), message),
-    /** A LangGraph turn whose tool awaits the call the test answers in `ctx.suspendable`: suspends, then answers. */
+    /** A LangGraph turn whose tool awaits the call the test answers: suspends, then answers. */
     graph: async (ctx: restate.ActorContext, message: string) => langgraphAsk(ctx, langgraphApp, message),
   },
 });
@@ -233,7 +222,7 @@ const kept = restate.actor({
     /** Waits on a timer in ctx.working longer than the inactivity timeout: kept alive, it answers in one attempt. */
     waitsKept: async (ctx: restate.ActorContext) => {
       await ctx.working(() => sleep(inactivityMs() * 1.5));
-      return `attempt ${ctx.request.attempt}`;
+      return `attempt ${ctx.invocation.attempt}`;
     },
   },
 });
@@ -281,15 +270,6 @@ describe.skipIf(skip)('what the package logs of an attempt, against a Restate se
     expect(JSON.stringify(lines)).not.toContain('input-sentinel');
   });
 
-  it('[S-13] an attempt that suspends in ctx.suspendable: no line; the next attempt answers', async () => {
-    const id = await send('Logged/s1/suspends');
-    await until('the suspension', async () => (await outcomes(id)).includes('suspended'));
-    await answerHeld('s1', 'paid');
-    expect(await attach(id)).toMatchObject({ status: 200, body: 'paid on attempt 2' });
-    expect(await outcomes(id)).toEqual(['suspended', 'returned']);
-    expect(linesOf(id)).toEqual([]);
-  });
-
   it('[S-13] an attempt that suspends, and whose function then throws an error of its own: no line; the next attempt answers', async () => {
     const id = await send('Logged/s2/suspendsThenThrows');
     await until('the suspension', async () => (await outcomes(id)).includes('suspended'));
@@ -328,14 +308,11 @@ describe.skipIf(skip)('what the package logs of an attempt, against a Restate se
     expect(linesOf(id)).toEqual([]);
   });
 
-  it('[S-13][S-40] an attempt that suspends on a call whose callee sleeps durably, outside any scope and in ctx.suspendable: no line; the next attempt answers', async () => {
+  it('[S-13][S-40] an attempt that suspends on a call whose callee sleeps durably: no line; the next attempt answers', async () => {
     const outside = await send('Logged/n1/sleepsOnCall');
-    const inside = await send('Logged/n2/sleepsInSuspendable');
     expect(await attach(outside)).toMatchObject({ status: 200, body: 'rested on attempt 2' });
-    expect(await attach(inside)).toMatchObject({ status: 200, body: 'rested on attempt 2' });
     expect(await outcomes(outside)).toEqual(['suspended', 'returned']);
-    expect(await outcomes(inside)).toEqual(['suspended', 'returned']);
-    expect([...linesOf(outside), ...linesOf(inside)]).toEqual([]);
+    expect(linesOf(outside)).toEqual([]);
   });
 
   it('[S-13][S-40] an attempt that suspends on a signal read outside any scope: no line; the signal starts the next attempt, which answers', async () => {
@@ -382,7 +359,7 @@ describe.skipIf(skip)('what the package logs of an attempt, against a Restate se
     expect([...linesOf(killed), ...linesOf(paused)]).toEqual([]);
   });
 
-  it("[S-13] a pi turn that suspends in its tool's ctx.suspendable: no line; the next attempt answers", async () => {
+  it("[S-13] a pi turn that suspends on its tool's call: no line; the next attempt answers", async () => {
     const id = await send('Logged/p1/chat', 'Wait for it');
     await until('the suspension', async () => (await outcomes(id)).includes('suspended'));
     await answerHeld('p1', 'paid');
@@ -391,7 +368,7 @@ describe.skipIf(skip)('what the package logs of an attempt, against a Restate se
     expect(linesOf(id)).toEqual([]);
   });
 
-  it("[S-13] a LangGraph turn that suspends in its tool's ctx.suspendable: no line; the next attempt answers", async () => {
+  it("[S-13] a LangGraph turn that suspends on its tool's call: no line; the next attempt answers", async () => {
     const id = await send('Logged/lg1/graph', 'Wait for it');
     await until('the suspension', async () => (await outcomes(id)).includes('suspended'));
     await answerHeld('lg1', 'paid');

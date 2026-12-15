@@ -48,7 +48,7 @@ const wallet = restate.actor({
       if (to === ctx.key) throw new restate.TerminalError('A transfer needs another wallet');
       return ctx.db.transaction(async (tx) => {
         // The transfer's id, the same on every attempt (06). Bob's wallet records it too.
-        const id = ctx.request.id;
+        const id = ctx.invocation.id;
         // A retry finds the transfer already committed, with its send: it does nothing more.
         const done = await tx.get('SELECT 1 FROM entries WHERE id = ?', [id]);
         if (done === undefined) {

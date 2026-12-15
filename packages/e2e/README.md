@@ -60,9 +60,9 @@ are in its `test/` directory (`pnpm test` at the root runs them all).
   and outside it the attempt is shut down
   (`pnpm --filter e2e explicit-recovery`).
 - [`turns.ts`](turns.ts): the turn semantics of
-  [`docs/semantics.md`](../../docs/semantics.md) for pi and LangGraph side by side, each check naming
+  [`docs/semantics.md`](../../docs/semantics.md) for pi, LangGraph and OpenCode side by side, each check naming
   the rule ids it shows: model requests, a tool's work and a tool's calls kept
-  alive past the inactivity timeout, a call in `ctx.suspendable` suspending
+  alive past the inactivity timeout, a plain `ctx.rpc` suspending
   and woken by its result, cancellations during a request,
   a call, a tool's work and a suspension, with the history after each, Restate
   and the service processes killed mid-turn, queued messages, history reads

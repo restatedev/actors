@@ -261,8 +261,8 @@ describe('ask: turns, storage, and retries', () => {
     const { models, asked } = tellerModels();
     const { actor, calls, inTool } = bankDyingIn(bank, [1]);
     const run = async (ctx: restate.ActorContext) => [
-      await ask(ctx, piOf(ctx, models), 'Hello', { requestId: `${ctx.request.id}:1` }),
-      await ask(ctx, piOf(ctx, models), 'Please move 3 from 1 to 2', { requestId: `${ctx.request.id}:2` }),
+      await ask(ctx, piOf(ctx, models), 'Hello', { requestId: `${ctx.invocation.id}:1` }),
+      await ask(ctx, piOf(ctx, models), 'Please move 3 from 1 to 2', { requestId: `${ctx.invocation.id}:2` }),
     ];
     const first = actor.run('inv1', run);
     await inTool(1);
@@ -408,35 +408,41 @@ describe('ask: turns, storage, and retries', () => {
   });
 });
 
-describe('scope and ctx.suspendable', () => {
-  it.each([false, true])('[U-1][U-2] ctx.suspendable pauses the turn scope (flaky model retry = %s)', async (flaky) => {
-    const seen: number[] = [];
-    const actor = actorOf(bank, async () => 'audited');
-    const { models } = scripted(async (context, _signal, n) => {
-      if (flaky && n === 1) return unavailable('503 Service Unavailable');
-      const last = context.messages.at(-1)!;
-      return last.role === 'toolResult' ? say(`Done: ${textOf(last.content)}`) : callTools([['audit', {}]]);
-    });
-    const audit = (ctx: restate.ActorContext) =>
-      emptyTool('audit', async () => {
-        seen.push(actor.open());
-        await ctx.suspendable(async () => {
-          seen.push(actor.open());
-          await ctx.rpc(books, 'main', { idempotencyKey: `${ctx.key}:audit` }).transfer({ from: 1, to: 2, amount: 1 });
-        });
-        seen.push(actor.open());
-        return { output: [{ type: 'text', text: 'audited' }] };
+describe('keep-alive of model requests and tools', () => {
+  it.each([false, true])(
+    '[U-1][U-2] keeps each model request alive and leaves the tool body at 0 so a plain ctx.rpc suspends (flaky model retry = %s)',
+    async (flaky) => {
+      const inModel: number[] = [];
+      const inTool: number[] = [];
+      const actor = actorOf(bank, async () => 'audited');
+      const { models } = scripted(async (context, _signal, n) => {
+        inModel.push(actor.open());
+        if (flaky && n === 1) return unavailable('503 Service Unavailable');
+        const last = context.messages.at(-1)!;
+        return last.role === 'toolResult' ? say(`Done: ${textOf(last.content)}`) : callTools([['audit', {}]]);
       });
-    expect(
-      await actor.run(`inv-${flaky}`, (ctx) =>
-        ask(ctx, piOf(ctx, models, [audit(ctx)], { settings: FAST_RETRY }), 'audit please'),
-      ).result,
-    ).toBe('Done: audited');
-    expect(seen).toEqual([1, 0, 1]);
-    expect(actor.open()).toBe(0);
-  });
+      const audit = (ctx: restate.ActorContext) =>
+        emptyTool('audit', async () => {
+          inTool.push(actor.open());
+          await ctx.rpc(books, 'main', { idempotencyKey: `${ctx.key}:audit` }).transfer({ from: 1, to: 2, amount: 1 });
+          await ctx.working(async () => {
+            inTool.push(actor.open());
+          });
+          inTool.push(actor.open());
+          return { output: [{ type: 'text', text: 'audited' }] };
+        });
+      expect(
+        await actor.run(`inv-${flaky}`, (ctx) =>
+          ask(ctx, piOf(ctx, models, [audit(ctx)], { settings: FAST_RETRY }), 'audit please'),
+        ).result,
+      ).toBe('Done: audited');
+      expect(inModel).toEqual(flaky ? [1, 1, 1] : [1, 1]);
+      expect(inTool).toEqual([0, 1, 0]);
+      expect(actor.open()).toBe(0);
+    },
+  );
 
-  it('[U-1][U-7] a concurrent tool is not kept alive while a sibling waits in ctx.suspendable, unless it wraps its work in ctx.working', async () => {
+  it('[U-1][U-7] a tool is kept alive only when it wraps its work in ctx.working, beside a sibling awaiting ctx.rpc', async () => {
     for (const wrapped of [false, true]) {
       const waiterReady = Promise.withResolvers<void>();
       const releaseWaiter = Promise.withResolvers<void>();
@@ -461,10 +467,8 @@ describe('scope and ctx.suspendable', () => {
           ctx,
           piOf(ctx, models, [
             emptyTool('waiter', async () => {
-              await ctx.suspendable(async () => {
-                waiterReady.resolve();
-                await releaseWaiter.promise;
-              });
+              waiterReady.resolve();
+              await releaseWaiter.promise;
               return { output: [{ type: 'text', text: 'waited' }] };
             }),
             emptyTool('worker', () => (wrapped ? ctx.working(doWork) : doWork())),
@@ -478,7 +482,7 @@ describe('scope and ctx.suspendable', () => {
 });
 
 describe('cancellation, shutdown, timers, and unhandled rejections', () => {
-  it('[C-7][C-8][C-10] cancellation owed when ask starts stores pi abort so the next message does not resume the run', async () => {
+  it('[C-7][C-8][C-10] cancellation already known when ask starts stores pi abort so the next message does not resume the run', async () => {
     const { models, asked } = tellerModels();
     const { actor, inTool } = bankDyingIn(bank, [1]);
     const attempt1 = actor.run('inv1', (ctx) => ask(ctx, piOf(ctx, models), 'Please move 5 from 1 to 2'));
@@ -494,26 +498,49 @@ describe('cancellation, shutdown, timers, and unhandled rejections', () => {
     expect(asked).toEqual(['Please move 5 from 1 to 2', 'Hello']);
   });
 
-  it('[C-7][C-8][T-12] an owed cancellation taken by a ctx.db call before ask leaves pi un-aborted, so the next message finishes the run first', async () => {
-    const { models, asked } = tellerModels();
-    const { actor, calls, inTool } = bankDyingIn(bank, [2]);
-    await actor.run('init', (ctx) => ctx.db.execute('CREATE TABLE turns (id TEXT PRIMARY KEY)')).result;
-    const chat = async (ctx: restate.ActorContext, message: string) => {
-      await ctx.db.execute('INSERT OR IGNORE INTO turns (id) VALUES (?)', [ctx.request.id]);
-      return ask(ctx, piOf(ctx, models), message);
-    };
+  it('[C-7][C-8][T-12] a ctx.db call before ask succeeds on a cancelled retry so ask still stores pi abort; an earlier ctx.rpc takes the cancellation before ask and leaves pi un-aborted', async () => {
+    // 1. ctx.db before ask: succeeds, ask still aborts pi, next message does not resume the run.
+    {
+      const { models, asked } = tellerModels();
+      const { actor, inTool } = bankDyingIn(bank, [2]);
+      await actor.run('init', (ctx) => ctx.db.execute('CREATE TABLE turns (id TEXT PRIMARY KEY)')).result;
+      const chat = async (ctx: restate.ActorContext, message: string) => {
+        await ctx.db.execute('INSERT OR IGNORE INTO turns (id) VALUES (?)', [ctx.invocation.id]);
+        return ask(ctx, piOf(ctx, models), message);
+      };
 
-    const attempt1 = actor.run('inv1', (ctx) => chat(ctx, 'Please move 5 from 1 to 2'));
-    await inTool(2);
-    attempt1.kill();
+      const attempt1 = actor.run('inv1', (ctx) => chat(ctx, 'Please move 5 from 1 to 2'));
+      await inTool(2);
+      attempt1.kill();
 
-    const attempt2 = actor.run('inv1', (ctx) => chat(ctx, 'Please move 5 from 1 to 2'), { cancelled: true });
-    await expect(attempt2.result).rejects.toBeInstanceOf(restate.CancelledError);
+      const attempt2 = actor.run('inv1', (ctx) => chat(ctx, 'Please move 5 from 1 to 2'), { cancelled: true });
+      await expect(attempt2.result).rejects.toBeInstanceOf(restate.CancelledError);
 
-    expect(await actor.run('inv2', (ctx) => chat(ctx, 'Hello')).result).toContain('Ask me');
-    expect(asked).toEqual(['Please move 5 from 1 to 2', 'moved 5', 'Hello']);
-    expect(calls).toHaveLength(2);
-    expect(calls[1]![1].idempotencyKey).toBe(calls[0]![1].idempotencyKey);
+      expect(await actor.run('inv2', (ctx) => chat(ctx, 'Hello')).result).toContain('Ask me');
+      expect(asked).toEqual(['Please move 5 from 1 to 2', 'Hello']);
+    }
+
+    // 2. ctx.rpc before ask: rejects with CancelledError before ask runs, so the next message finishes the run first.
+    {
+      const { models, asked } = tellerModels();
+      const { actor, calls, inTool } = bankDyingIn(bank, [1]);
+      const chat = async (ctx: restate.ActorContext, message: string, preRpc = false) => {
+        if (preRpc) await ctx.rpc(books, 'main').transfer({ from: 1, to: 2, amount: 1 });
+        return ask(ctx, piOf(ctx, models), message);
+      };
+
+      const attempt1 = actor.run('inv1', (ctx) => chat(ctx, 'Please move 5 from 1 to 2'));
+      await inTool(1);
+      attempt1.kill();
+
+      const attempt2 = actor.run('inv1', (ctx) => chat(ctx, 'Please move 5 from 1 to 2', true), { cancelled: true });
+      await expect(attempt2.result).rejects.toBeInstanceOf(restate.CancelledError);
+
+      expect(await actor.run('inv2', (ctx) => chat(ctx, 'Hello')).result).toContain('Ask me');
+      expect(asked).toEqual(['Please move 5 from 1 to 2', 'moved 5', 'Hello']);
+      expect(calls).toHaveLength(2);
+      expect(calls[1]![1].idempotencyKey).toBe(calls[0]![1].idempotencyKey);
+    }
   });
 
   it('[C-1] a rejection from pi abort during cancellation still closes the Harness and ends with CancelledError', async () => {
@@ -614,21 +641,29 @@ describe('cancellation, shutdown, timers, and unhandled rejections', () => {
     },
   );
 
-  it('[C-9] cancellation after ask returned is owed to the handler next ctx.db call', async () => {
+  it('[C-9] cancellation after ask returned leaves ctx.db working, rejects the next ctx.rpc, and returning still answers', async () => {
     const { models } = tellerModels();
     const afterAsk = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
+    let rpcError: unknown;
     const run = actorOf(bank, async () => undefined).run('inv1', async (ctx) => {
       const answer = await ask(ctx, piOf(ctx, models), 'Hello');
       afterAsk.resolve();
       await release.promise;
+      expect(ctx.invocation.cancelSignal.aborted).toBe(true);
       await ctx.db.get('SELECT 1');
+      try {
+        await ctx.rpc(books, 'main').transfer({ from: 1, to: 2, amount: 1 });
+      } catch (error) {
+        rpcError = error;
+      }
       return answer;
     });
     await afterAsk.promise;
     run.cancel();
     release.resolve();
-    await expect(run.result).rejects.toBeInstanceOf(restate.CancelledError);
+    expect(await run.result).toContain('Ask me');
+    expect(rpcError).toBeInstanceOf(restate.CancelledError);
   });
 
   it.each([

@@ -196,30 +196,80 @@ describe('a cancellation that reaches another call of ctx.db', () => {
     expect(await o.rows()).toEqual([]);
   });
 
-  it('[S-19] an owed one fails the next call of a database from database() before it asks the store anything; the call after works', async () => {
-    let requests = 0;
-    const a = sqlAttempt({ map: new Map(), onRequest: () => void requests++ });
+  it('[S-20] a cancellation never fails ctx.db statements, transactions, database() or schema ensure, inside or outside working', async () => {
+    const map = new Map<string, Uint8Array>();
+    const library = new Schema('library', ['CREATE TABLE library_items (item TEXT)']);
+    const a = sqlAttempt({ map });
     await a.end(async () => {
-      // Nothing waits, and no stoppable scope is open: the cancellation is owed.
+      await a.ctx.db.execute('CREATE TABLE t (v TEXT)');
       a.cancel();
-      const other = database(a.db, 'other');
-      await expect(other.values('SELECT 1')).rejects.toBeInstanceOf(restate.CancelledError);
-      expect(requests).toBe(0);
+      await a.ctx.db.execute("INSERT INTO t VALUES ('outside')");
+      await a.ctx.db.transaction(async (tx) => {
+        await tx.execute("INSERT INTO t VALUES ('tx-outside')");
+      });
+      await a.ctx.working(async () => {
+        await a.ctx.db.execute("INSERT INTO t VALUES ('inside')");
+        await a.ctx.db.transaction(async (tx) => {
+          await tx.execute("INSERT INTO t VALUES ('tx-inside')");
+        });
+      });
+      const other = database(a.ctx.db, 'other');
       expect(await other.values('SELECT 1')).toEqual([[1]]);
+      await library.ensure(a.ctx.db);
+      await a.ctx.db.execute("INSERT INTO library_items VALUES ('book')");
     });
+    const next = sqlAttempt({ map });
+    const [rows, items] = await next.end(async () => [
+      await next.db.values('SELECT v FROM t ORDER BY rowid'),
+      await next.db.values('SELECT item FROM library_items'),
+    ]);
+    expect(rows).toEqual([['outside'], ['tx-outside'], ['inside'], ['tx-inside']]);
+    expect(items).toEqual([['book']]);
   });
 
-  it('[S-19] an owed one fails a schema ensure before it asks the store anything; the ensure after applies it', async () => {
-    let requests = 0;
-    const a = sqlAttempt({ map: new Map(), onRequest: () => void requests++ });
-    const library = new Schema('library', ['CREATE TABLE library_items (item TEXT)']);
-    await a.end(async () => {
-      a.cancel();
-      await expect(library.ensure(a.db)).rejects.toBeInstanceOf(restate.CancelledError);
-      expect(requests).toBe(0);
-      await library.ensure(a.db);
-      expect(await a.db.values('SELECT count(*) FROM library_items')).toEqual([[0]]);
+  it('[S-20][S-22] after a cancellation, a handler that only uses ctx.db and throws a plain Error ends with CancelledError with its writes stored; one that returns answers', async () => {
+    const map = new Map<string, Uint8Array>();
+    const a = sqlAttempt({ map });
+    await expect(
+      a.end(async () => {
+        await a.ctx.db.execute('CREATE TABLE t (v TEXT)');
+        a.cancel();
+        await a.ctx.db.execute("INSERT INTO t VALUES ('saved-before-throw')");
+        throw new Error('retryable failure');
+      }),
+    ).rejects.toBeInstanceOf(restate.CancelledError);
+
+    const b = sqlAttempt({ map });
+    const rows = await b.end(async () => {
+      b.cancel();
+      return b.ctx.db.values('SELECT v FROM t');
     });
+    expect(rows).toEqual([['saved-before-throw']]);
+  });
+
+  it('[S-20][S-22] a view under a cancellation: cancelSignal aborts, ctx.db reads succeed, throwing ends with CancelledError, returning answers', async () => {
+    const map = new Map<string, Uint8Array>();
+    const setup = sqlAttempt({ map });
+    await setup.end(() => setup.db.execute("CREATE TABLE t (v TEXT); INSERT INTO t VALUES ('seen')"));
+
+    const throwing = sqlAttempt({ map, shared: true });
+    await expect(
+      throwing.end(async () => {
+        throwing.cancel();
+        expect(throwing.view.invocation.cancelSignal.aborted).toBe(true);
+        expect(throwing.view.invocation.cancelSignal.reason).toBeInstanceOf(restate.CancelledError);
+        expect(throwing.view.invocation.abortSignal.aborted).toBe(false);
+        expect(await throwing.view.db.values('SELECT v FROM t')).toEqual([['seen']]);
+        throw new Error('view error');
+      }),
+    ).rejects.toBeInstanceOf(restate.CancelledError);
+
+    const returning = sqlAttempt({ map, shared: true });
+    const rows = await returning.end(async () => {
+      returning.cancel();
+      return returning.view.db.values('SELECT v FROM t');
+    });
+    expect(rows).toEqual([['seen']]);
   });
 
   it('fails a view’s read; the next read works', async () => {

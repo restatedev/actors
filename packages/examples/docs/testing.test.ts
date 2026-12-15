@@ -16,12 +16,24 @@ function attempt(state: Map<string, Uint8Array>, id: string, key = 'alice'): Att
     clear: (name) => void state.delete(name),
     sync: async () => {},
   };
-  const signal = new AbortController().signal;
-  const request = { id, target: { service: points.name, key }, attempt: 1, attemptCompletedSignal: signal };
+  const stop = new Stop();
+  const invocation = {
+    id,
+    target: { service: points.name, handler: 'award', key, toString: () => `${points.name}/${key}/award` },
+    attempt: 1,
+    headers: new Map(),
+    attemptHeaders: new Map(),
+    body: new Uint8Array(),
+    idempotencyKey: undefined,
+    scope: undefined,
+    limitKey: undefined,
+    abortSignal: new AbortController().signal,
+    cancelSignal: stop.signal,
+  } satisfies restate.ViewInvocation;
   return {
     key,
-    request: request as unknown as restate.ActorRequest,
-    stop: new Stop(),
+    invocation,
+    stop,
     store,
     call: () => {
       throw new Error('this test makes no calls');

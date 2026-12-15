@@ -74,7 +74,7 @@ interface Order {
 // #region place
 async function place(ctx: restate.ActorContext, { sku, qty }: Order) {
   // The same on every attempt of this invocation: the order's id.
-  const id = ctx.request.id;
+  const id = ctx.invocation.id;
   await ctx.span('record', () =>
     ctx.db.execute("INSERT OR IGNORE INTO orders (id, sku, qty, status) VALUES (?, ?, ?, 'placed')", [id, sku, qty]),
   );
