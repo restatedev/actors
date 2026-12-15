@@ -43,21 +43,21 @@ options take none.
 
 ### `ctx.invocation` (`ViewInvocation` / `Invocation`)
 
-| Field            | Handler | View | Type & meaning                                                                                            |
-| ---------------- | ------- | ---- | --------------------------------------------------------------------------------------------------------- |
-| `id`             | Yes     | Yes  | `string` — Restate's invocation id, identical across every attempt of the invocation.                     |
-| `target`         | Yes     | Yes  | `InvocationTarget` — `{ service, handler, key?, toString() }` naming the target called.                   |
-| `attempt`        | Yes     | Yes  | `number` — 1-based attempt counter (`1`, `2`, `3`, …).                                                    |
-| `headers`        | Yes     | Yes  | `ReadonlyMap<string, string>` — headers submitted with the invocation.                                    |
-| `attemptHeaders` | Yes     | Yes  | `ReadonlyMap<string, string>` — Restate's per-attempt headers (such as trace context).                    |
-| `body`           | Yes     | Yes  | `Uint8Array` — raw input bytes before deserialization.                                                    |
-| `idempotencyKey` | Yes     | Yes  | `string \| undefined` — idempotency key the invocation was submitted with, if any.                        |
-| `scope`          | Yes     | Yes  | `string \| undefined` — invocation scope, if any.                                                         |
-| `limitKey`       | Yes     | Yes  | `string \| undefined` — concurrency limit key, if any.                                                    |
-| `abortSignal`    | Yes     | Yes  | `AbortSignal` — aborts when this attempt ends, with the error that ended it.                              |
-| `cancelSignal`   | Yes     | Yes  | `AbortSignal` — aborts once: with `CancelledError` on cancellation, or with what ended the attempt first. |
-| `storage`        | Yes     | No   | `InvocationStorage` — `{ get<T>(k), set(k, v), clear(k), keys() }` JSON values kept across attempts.      |
-| `signal(name)`   | Yes     | No   | `<T>(name: string) => InvocationSignal<T>` — `{ readAt(index, opts?) }` to read the invocation's signals. |
+| Field            | Handler | View | Type & meaning                                                                                                  |
+| ---------------- | ------- | ---- | --------------------------------------------------------------------------------------------------------------- |
+| `id`             | Yes     | Yes  | `string` — Restate's invocation id, identical across every attempt of the invocation.                           |
+| `target`         | Yes     | Yes  | `InvocationTarget` — `{ service, handler, key?, toString() }` naming the target called.                         |
+| `attempt`        | Yes     | Yes  | `number` — 1-based attempt counter (`1`, `2`, `3`, …).                                                          |
+| `headers`        | Yes     | Yes  | `ReadonlyMap<string, string>` — headers submitted with the invocation.                                          |
+| `attemptHeaders` | Yes     | Yes  | `ReadonlyMap<string, string \| string[] \| undefined>` — Restate's per-attempt headers (such as trace context). |
+| `body`           | Yes     | Yes  | `Uint8Array` — raw input bytes before deserialization.                                                          |
+| `idempotencyKey` | Yes     | Yes  | `string \| undefined` — idempotency key the invocation was submitted with, if any.                              |
+| `scope`          | Yes     | Yes  | `string \| undefined` — invocation scope, if any.                                                               |
+| `limitKey`       | Yes     | Yes  | `string \| undefined` — concurrency limit key, if any.                                                          |
+| `abortSignal`    | Yes     | Yes  | `AbortSignal` — aborts when this attempt ends, with the error that ended it.                                    |
+| `cancelSignal`   | Yes     | Yes  | `AbortSignal` — aborts once: with `CancelledError` on cancellation, or with what ended the attempt first.       |
+| `storage`        | Yes     | No   | `InvocationStorage` — `{ get<T>(k), set(k, v), clear(k), keys() }` JSON values kept across attempts.            |
+| `signal(name)`   | Yes     | No   | `<T>(name: string) => InvocationSignal<T>` — `{ readAt(index, opts?) }` to read the invocation's signals.       |
 
 ### Selected `@restatedev/actors/internal` exports (tests & integrations)
 

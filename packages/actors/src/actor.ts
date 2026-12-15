@@ -49,7 +49,9 @@ export interface ViewInvocation {
   /**
    * Aborts once: with a `CancelledError` when Restate cancels the invocation,
    * or with what ended the attempt if that comes first. When an attempt ends,
-   * fires before `abortSignal`.
+   * fires before `abortSignal`. Work that stops on it does not use the
+   * cancellation up: the next `ctx.rpc` or signal read still rejects with it,
+   * unless it opts out (`cancelSignal: false`), as a compensating call does.
    */
   readonly cancelSignal: AbortSignal;
 }
