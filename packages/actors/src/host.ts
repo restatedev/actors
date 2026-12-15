@@ -22,7 +22,9 @@ export interface AttemptHost {
    * calls and sends (invocation state, signals). A test's has none.
    */
   readonly driver?: AttemptDriver;
-  call(call: restate.GenericCall<unknown, unknown>): Promise<unknown> & { invocationId: Promise<string> };
+  call(
+    call: restate.GenericCall<unknown, unknown> & { cancelSignal?: boolean },
+  ): Promise<unknown> & { invocationId: Promise<string> };
   send(send: restate.GenericSend<unknown>): void;
   cancel(invocationId: string): void;
 }

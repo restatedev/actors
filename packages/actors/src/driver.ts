@@ -142,7 +142,8 @@ interface Call {
 /**
  * `spared` marks a wait a cancellation does not reject: a call's invocation
  * id, which cancelling the call needs, the session's own waits (an
- * invocation-state read), and a signal send.
+ * invocation-state read), a signal send, and a call's result or a signal read
+ * made with `cancelSignal: false`.
  */
 interface Waiting {
   resolve: (value: unknown) => void;
@@ -482,7 +483,7 @@ export class AttemptDriver {
    * An action whose result the handler awaits, and its promise. With
    * `cancellable`, a pending cancellation rejects before issuing and an
    * arriving cancellation rejects while waiting (S-18, S-19); otherwise it is
-   * spared (S-20).
+   * spared (S-20, S-44).
    */
   private ask(act: (vm: Vm) => number, cancellable = false): Promise<unknown> {
     if (cancellable && this.stop.take()) return quiet(Promise.reject(new restate.CancelledError()));
@@ -522,14 +523,16 @@ export class AttemptDriver {
     input: Uint8Array;
     idempotencyKey?: string;
     headers?: { key: string; value: string }[];
+    /** `false`: a cancellation neither refuses nor rejects the call, but still cancels it while pending (S-44). */
+    cancelSignal?: boolean;
   }): { result: Promise<Uint8Array | null>; invocationId: Promise<string> } {
+    const { input, cancelSignal = true, ...to } = target;
     // A pending cancellation fails the call before it is made: once made, the
     // callee would run and nothing would cancel it.
-    if (this.stop.take()) {
+    if (cancelSignal && this.stop.take()) {
       const cancelled = quiet(Promise.reject(new restate.CancelledError()));
       return { result: cancelled, invocationId: cancelled };
     }
-    const { input, ...to } = target;
     let handles: { invocationId: number; result: number };
     try {
       handles = this.act((vm) => vm.call(to, input, undefined, this.optionsOf(`${to.service}/${to.handler}`)));
@@ -539,7 +542,7 @@ export class AttemptDriver {
     }
     const invocationId = quiet(this.promise(handles.invocationId, true).then((id) => String(id)));
     const result = quiet(
-      this.promise(handles.result).then((value) => (value === undefined ? null : (value as Uint8Array))),
+      this.promise(handles.result, !cancelSignal).then((value) => (value === undefined ? null : (value as Uint8Array))),
     );
     this.calls.set(handles.result, { id: invocationId, done: false, cancelled: false });
     return { result, invocationId };
@@ -593,8 +596,9 @@ export class AttemptDriver {
   /**
    * The signal `index` (from 0) of `name` this invocation received: its
    * payload, no bytes if it carries nothing, or a TerminalError if a failure.
+   * With `cancelSignal` false, a cancellation neither refuses nor rejects it (S-44).
    */
-  signalRead(name: string, index: number): Promise<Uint8Array> {
+  signalRead(name: string, index: number, cancelSignal = true): Promise<Uint8Array> {
     if (!Number.isInteger(index) || index < 0 || index > 0xffff_ffff) {
       return quiet(
         Promise.reject(
@@ -605,7 +609,7 @@ export class AttemptDriver {
       );
     }
     return quiet(
-      this.ask((vm) => vm.signalRead(name, index, this.optionsOf(`${name}#${index}`)), true).then(
+      this.ask((vm) => vm.signalRead(name, index, this.optionsOf(`${name}#${index}`)), cancelSignal).then(
         (value) => (value as Uint8Array | undefined) ?? new Uint8Array(),
       ),
     );

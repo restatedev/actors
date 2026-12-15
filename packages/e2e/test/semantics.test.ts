@@ -299,6 +299,14 @@ const sem = restate.actor({
       const second = await ctx.rpc<string>({ service: 'SemSlow', key: `${ctx.key}-b`, handler: 'wait', input: null });
       return `${first},${second}`;
     },
+    /** Waits on a call of SemSlow's `handler` that opts out of the cancellation: what the call settled with. */
+    waitsOptedOut: async (ctx: restate.ActorContext, handler: 'wait' | 'waitOrStop') => {
+      try {
+        return await ctx.rpc(semSlow, ctx.key, { cancelSignal: false })[handler]();
+      } catch (error) {
+        return `${(error as Error).name} ${(error as restate.TerminalError).code}`;
+      }
+    },
     /** A call it does not await, then a wait outside Restate: silent with the call's result outstanding. */
     unawaitedWait: async (ctx: restate.ActorContext) => {
       if (ctx.invocation.attempt === 1) {
@@ -401,6 +409,17 @@ const semSlow = restate.object({
       const { id, promise } = ctx.awakeable<string>();
       held.set(`SemSlow/${ctx.key}`, id);
       return promise;
+    },
+    /** As `wait`, and answers `stopped` when cancelled. */
+    waitOrStop: async (ctx: restate.ObjectContext) => {
+      const { id, promise } = ctx.awakeable<string>();
+      held.set(`SemSlow/${ctx.key}`, id);
+      try {
+        return await promise;
+      } catch (error) {
+        if (error instanceof restate.CancelledError) return 'stopped';
+        throw error;
+      }
     },
   },
 });
@@ -743,6 +762,22 @@ describe.skipIf(skip)('the semantics of an actor handler, against a Restate serv
       expect(await attach(id)).toMatchObject({ status: 200, body: 'ok,ok,CancelledError' });
       await until('the callee cancelled', async () => (await made(id, 'SemSlow/n7/wait'))[0]?.status === 'completed');
       expect((await made(id, 'SemSlow/n7/wait'))[0]!.completion_failure).toMatch(/409|[Cc]ancel/);
+    });
+
+    it('[S-44] a call that opted out is not rejected by the cancellation: its callee is cancelled, and the caller gets the terminal error the callee ended with', async () => {
+      const id = await send('Sem/o1/waitsOptedOut', 'wait');
+      await until('the held call', () => held.has('SemSlow/o1'));
+      await admin(id, 'cancel');
+      expect(await attach(id)).toMatchObject({ status: 200, body: 'TerminalError 409' });
+      expect((await made(id, 'SemSlow/o1/wait'))[0]!.completion_failure).toMatch(/409|[Cc]ancel/);
+    });
+
+    it('[S-44] a call that opted out, to a callee that handles its cancellation and returns: the caller gets the value', async () => {
+      const id = await send('Sem/o2/waitsOptedOut', 'waitOrStop');
+      await until('the held call', () => held.has('SemSlow/o2'));
+      await admin(id, 'cancel');
+      expect(await attach(id)).toMatchObject({ status: 200, body: 'stopped' });
+      expect((await made(id, 'SemSlow/o2/waitOrStop'))[0]!.completion_failure ?? null).toBeNull();
     });
 
     it('[S-5][S-18][S-20][S-22] a view follows the same cancellation rules: ctx.rpc rejects, ctx.db succeeds, throwing ends cancelled and returning answers', async () => {

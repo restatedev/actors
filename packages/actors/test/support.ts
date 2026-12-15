@@ -210,6 +210,7 @@ export interface Made {
   parameter: unknown;
   idempotencyKey?: string;
   delay?: number;
+  cancelSignal?: boolean;
 }
 
 /** A parameter as JSON: a transaction's send has it as bytes. */
@@ -221,13 +222,14 @@ const decoded = (parameter: unknown, inputSerde?: unknown) =>
     : parameter;
 
 /** A call or send as a test sees it. */
-const made = (c: restate.GenericCall<unknown, unknown> | restate.GenericSend<unknown>): Made => ({
+const made = (c: Parameters<AttemptHost['call']>[0] | restate.GenericSend<unknown>): Made => ({
   service: c.service,
   method: c.method,
   ...(c.key !== undefined ? { key: c.key } : {}),
   parameter: decoded(c.parameter, c.inputSerde),
   ...(c.idempotencyKey !== undefined ? { idempotencyKey: c.idempotencyKey } : {}),
   ...('delay' in c && c.delay !== undefined ? { delay: Number(c.delay) } : {}),
+  ...('cancelSignal' in c && c.cancelSignal !== undefined ? { cancelSignal: c.cancelSignal } : {}),
 });
 
 /** One attempt of an actor's handler, for `invoke` of @restatedev/actors/internal. */
