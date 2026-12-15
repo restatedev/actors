@@ -193,10 +193,10 @@ const mailer = restate.object({
   handlers: { notify: async (_ctx: restate.ObjectContext, what: string) => what },
 });
 
-/** The object's state keys of `key`, with their sizes. */
+/** The object's system state keys of `key` (its database), with their sizes. */
 const stateOf = (key: string) =>
   query<{ key: string; size: number }>(
-    `SELECT key, octet_length(value) AS size FROM state WHERE service_name = 'Commits' AND service_key = '${key}'`,
+    `SELECT key, octet_length(value) AS size FROM sys_object_state WHERE service_name = 'Commits' AND service_key = '${key}'`,
   );
 
 describe.skipIf(skip)('commits at their edges, on the VM, against a Restate server', () => {

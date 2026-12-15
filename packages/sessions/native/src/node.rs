@@ -284,6 +284,12 @@ impl WithCommit {
     }
 }
 
+/// The state scope of a database's keys: the object's system state, the SDK's
+/// own. Restate keeps it apart from the object's user state, which the handlers'
+/// state API would use: the `state` SQL table, the admin API and `restate kv`
+/// don't show it, and the `sys_object_state` table does.
+const DATABASE_SCOPE: StateScope = StateScope::SystemObject;
+
 /// The store of a session's database over the attempt's VM ([`crate::vm`]):
 /// its reads, writes, flushes and listing of the keys are the VM's actions,
 /// all recorded as nothing ([`RecordLevel::None`]), and their results are
@@ -439,7 +445,7 @@ impl VmStore {
             // On an error the attempt failed: the VM wrote why, and holds no group.
             begin_commit(
                 &mut vm.vm,
-                StateScope::Object,
+                DATABASE_SCOPE,
                 puts,
                 &deletes,
                 &head_key,
@@ -518,7 +524,7 @@ impl KvStore for VmStore {
         Box::pin(async move {
             let key = self.key(key);
             match self
-                .wait(|vm| vm.cmd_state_get(StateScope::Object, key, page()))
+                .wait(|vm| vm.cmd_state_get(DATABASE_SCOPE, key, page()))
                 .await?
             {
                 VmValue::Success(value) => Ok(Some(value)),
@@ -531,12 +537,12 @@ impl KvStore for VmStore {
 
     fn put(&self, key: &str, value: Bytes) -> io::Result<()> {
         let key = self.key(key);
-        self.write(|vm| vm.cmd_state_set(StateScope::Object, key, value, page(), false))
+        self.write(|vm| vm.cmd_state_set(DATABASE_SCOPE, key, value, page(), false))
     }
 
     fn delete(&self, key: &str) -> io::Result<()> {
         let key = self.key(key);
-        self.write(|vm| vm.cmd_state_clear(StateScope::Object, key, page(), false))
+        self.write(|vm| vm.cmd_state_clear(DATABASE_SCOPE, key, page(), false))
     }
 
     fn commit<'a>(
@@ -578,7 +584,7 @@ impl KvStore for VmStore {
                 ));
             }
             let keys = match self
-                .wait(|vm| vm.cmd_state_get_keys(StateScope::Object, page()))
+                .wait(|vm| vm.cmd_state_get_keys(DATABASE_SCOPE, page()))
                 .await?
             {
                 VmValue::StateKeys(keys) => keys,

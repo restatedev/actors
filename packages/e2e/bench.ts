@@ -161,10 +161,10 @@ async function retried<T>(f: () => Promise<T>): Promise<T> {
   }
 }
 
-/** The objects' stored state, or one object's: its keys and bytes. */
+/** The objects' stored databases (their system state), or one object's: its keys and bytes. */
 async function stored(key?: string) {
   const query =
-    "SELECT count(*) AS keys, sum(length(encode(value, 'hex'))) / 2 AS bytes FROM state WHERE service_name = 'SqlBench'" +
+    "SELECT count(*) AS keys, sum(length(encode(value, 'hex'))) / 2 AS bytes FROM sys_object_state WHERE service_name = 'SqlBench'" +
     (key ? ` AND service_key = '${key}'` : '');
   const response = await fetch(`${ADMIN}/query`, {
     method: 'POST',

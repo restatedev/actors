@@ -369,10 +369,13 @@ fn vm_error(error: Error) -> Error_ {
 /// napi's error type, named so that shared-core's `Error` keeps its name here.
 type Error_ = napi::Error;
 
+/// The scope of a state action from JavaScript: user state, the object's or the
+/// invocation's. The SDK's own state, the database, is written in Rust (see
+/// `DATABASE_SCOPE` in `node.rs`).
 fn scope_of(scope: &str) -> Result<StateScope> {
     match scope {
-        "object" => Ok(StateScope::Object),
-        "invocation" => Ok(StateScope::Invocation),
+        "object" => Ok(StateScope::UserObject),
+        "invocation" => Ok(StateScope::UserInvocation),
         other => Err(Error_::new(
             Status::InvalidArg,
             format!("a state scope is \"object\" or \"invocation\", not {other:?}"),

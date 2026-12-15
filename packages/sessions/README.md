@@ -524,6 +524,8 @@ record its outcome in the transaction. The shop's `Orders` does this, and its
 
 **Where the data lives.** The database is stored in the object's state,
 under the keys `v22/head`, `v22/tail/…`, `v22/manifest/…` and `v22/pack/…`.
+It is the object's system state, which Restate keeps apart from user state:
+the SQL table `sys_object_state` shows it, and `state` doesn't.
 The addon reads and writes them as the attempt's own state actions,
 recorded as nothing: Restate's UI shows none of the pages. Handlers and views can't reach any other state key, since a session has
 no key/value state of its own.

@@ -95,6 +95,8 @@ the first database open. Keep twice `RESTATE_SESSIONS_HEARTBEAT` below Restate's
 - A key's database is stored in the object's Restate state, under keys that start with `v22/`; a large one moves its
   checkpoints to the object store ([the storage engine](../architecture/storage-engine.md) has the layout). The
   handlers have no other state.
+- That state is the object's system state, which Restate keeps apart from user state: the `state` SQL table, the admin
+  state API and `restate kv` don't show it, and `SELECT * FROM sys_object_state WHERE service_name = '…'` does.
 - Object store credentials come from the provider's own variables (`AWS_*`, `GOOGLE_*`, `AZURE_*`). Once a database
   has moved packs, every process that serves it needs the same `RESTATE_SQL_OBJECT_STORE`. Give each Restate cluster
   its own path: a database deletes the packs under its directory that its head does not need.
