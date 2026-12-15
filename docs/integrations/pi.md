@@ -100,7 +100,7 @@ message is `unanswered: <pi's reason>` (`unanswered: model_error`, say). pi's
 detail (the provider's message, which can echo what the request carried) stays
 out of the error: it is on the model request's span in Restate's UI.
 
-In Restate's UI (the invocation's page, Waterfall tab) each step of a turn is
+In Restate's UI (the invocation's page, its timeline) each step of a turn is
 a span of its own: each model request is `model <provider>/<model id>`
 (`model openai/gpt-6-sol`), and each tool call is `tool <name>`
 (`tool transfer`). A failed model request ends its span with the provider's
