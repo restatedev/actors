@@ -37,7 +37,7 @@
   <!-- the actor of one key -->
   <rect class="card" x="332" y="50" width="500" height="216" rx="14" />
   <text class="ink" x="352" y="78" font-size="15" font-weight="600">actor</text>
-  <text class="soft" x="462" y="78" font-size="13">key alice</text>
+  <text class="soft" x="404" y="78" font-size="13">key alice</text>
 
   <!-- the queue in front -->
   <text class="ink" x="36" y="112" font-size="14" font-weight="600">calls queue up</text>

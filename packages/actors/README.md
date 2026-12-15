@@ -349,8 +349,8 @@ names its tables `restate_…`, so give yours other names.
 
 ## Calls and sends
 
-`ctx.rpc(target, key?, options?)` returns a client for a service, object or
-workflow, typed by its definition. Objects and workflows need a key and
+`ctx.rpc(target, key?, options?)` returns a client for a service, actor, object or
+workflow, typed by its definition. Actors, objects and workflows need a key and
 services don't; getting that wrong throws a `TerminalError`. For a target
 known only at runtime, use `ctx.rpc({ service, key, handler, input })`,
 which encodes JSON by default. `ctx.send` works the same way for one-way

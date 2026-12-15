@@ -40,7 +40,7 @@ export interface ActorContext {
    * its promise resolves. Calls run one at a time, in call order.
    */
   readonly db: Database;
-  /** Calls, typed (`ctx.rpc(object, key).handler(input)`) or literal. */
+  /** Calls, typed (`ctx.rpc(actor, key).handler(input)`) or literal. */
   readonly rpc: Rpc;
   /** Sends, made immediately. A transaction's sends (`tx.send`) are made when it commits. */
   readonly send: Send;
@@ -559,7 +559,7 @@ function handlerOf(
  *
  * - `schema`: the steps that make each key's database, in order, applied
  *   once per key. A step that ran never changes: a change is a new step.
- * - `handlers`: run one at a time per key, each with a {@link ActorContext}.
+ * - `handlers`: run one at a time per key, each with an {@link ActorContext}.
  * - `views`: run beside the handlers, each with a {@link ViewContext}. They
  *   only read.
  *
