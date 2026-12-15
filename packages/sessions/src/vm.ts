@@ -61,7 +61,10 @@ export interface VmTarget {
   headers?: VmHeader[];
 }
 
-/** Whose state a state action is on: the object's, or the invocation's own. */
+/**
+ * Whose user state a state action is on: the object's, or the invocation's own. The database is the object's
+ * system state, which the addon reads and writes itself.
+ */
 export type VmScope = 'object' | 'invocation';
 
 /**
