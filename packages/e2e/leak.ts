@@ -7,7 +7,7 @@
 // without that, every attempt a deployment ever runs is retained.
 //
 //   pnpm --filter e2e leak
-import { AttemptDriver, Vm } from '@restatedev/sessions/internal';
+import { AttemptDriver, Vm } from '@restatedev/actors/internal';
 
 const CONTENT_TYPE = 'application/vnd.restate.invocation.explicitrecovery.v1';
 const ATTEMPTS = 300;

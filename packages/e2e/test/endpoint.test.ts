@@ -1,4 +1,4 @@
-// The endpoint of `@restatedev/sessions` in front of a real Restate server:
+// The endpoint of `@restatedev/actors` in front of a real Restate server:
 // discovery (manifest v6, the families side by side), a deployment behind a
 // path prefix, a request of another protocol, and request signatures.
 //
@@ -10,21 +10,21 @@
 import * as crypto from 'node:crypto';
 import * as http2 from 'node:http2';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import * as restate from '@restatedev/sessions';
-import { CONTENT_TYPE } from '@restatedev/sessions/internal';
+import * as restate from '@restatedev/actors';
+import { CONTENT_TYPE } from '@restatedev/actors/internal';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { call, server, serve, skip } from './restate.ts';
 
 let ran = 0;
-const watched = restate.sessionObject({
+const watched = restate.actor({
   name: 'Watched',
   handlers: {
-    touch: async (_ctx: restate.SessionContext, who: string) => {
+    touch: async (_ctx: restate.ActorContext, who: string) => {
       ran += 1;
       return `touched ${who}`;
     },
     /** Named as the discovery's path ends: invoked all the same. */
-    discover: async () => 'a session handler named discover',
+    discover: async () => 'an actor handler named discover',
   },
 });
 /** Beside it, served by the SDK: journaled, and verified too. */
@@ -33,9 +33,9 @@ const plain = restate.object({
   handlers: { ping: async () => 'pong', discover: async () => 'an SDK handler named discover' },
 });
 /** Served behind a path prefix. */
-const prefixed = restate.sessionObject({
+const prefixed = restate.actor({
   name: 'Prefixed',
-  handlers: { touch: async (_ctx: restate.SessionContext, who: string) => `prefixed ${who}` },
+  handlers: { touch: async (_ctx: restate.ActorContext, who: string) => `prefixed ${who}` },
 });
 
 const base64url = (input: Uint8Array | string) => Buffer.from(input).toString('base64url');
@@ -89,7 +89,7 @@ async function handlersOf(service: string): Promise<Record<string, unknown>[]> {
 /** A call's answer within a few seconds, or `undefined`: a manifest on an invocation's stream is a failure Restate retries for ever. */
 const within = (path: string) => Promise.race([call(path), sleep(10_000).then(() => undefined)]);
 
-describe.skipIf(skip)('the sessions endpoint, against a Restate server', () => {
+describe.skipIf(skip)('the actors endpoint, against a Restate server', () => {
   let port = 0;
   const closing: (() => Promise<void>)[] = [];
   beforeAll(async () => {
@@ -104,12 +104,12 @@ describe.skipIf(skip)('the sessions endpoint, against a Restate server', () => {
     for (const close of closing) await close();
   });
 
-  it('[S-4][S-38] declares the session objects on the explicit recovery protocol, and the SDK keeps its journaled services', async () => {
+  it('[S-4][S-38] declares the actors on the explicit recovery protocol, and the SDK keeps its journaled services', async () => {
     expect(await families('Watched')).toEqual(['ExplicitRecovery', 'ExplicitRecovery']);
     expect(await families('Plain')).toEqual(['DurableExecution', 'DurableExecution']);
   });
 
-  it('a signed invocation of a session object runs and answers, behind a prefix too; the SDK still serves its own', async () => {
+  it('a signed invocation of an actor runs and answers, behind a prefix too; the SDK still serves its own', async () => {
     const before = ran;
     expect(await call('Watched/k/touch', 'once')).toMatchObject({ status: 200, body: 'touched once' });
     expect(ran).toBe(before + 1);
@@ -117,8 +117,8 @@ describe.skipIf(skip)('the sessions endpoint, against a Restate server', () => {
     expect(await call('Plain/k/ping')).toMatchObject({ status: 200, body: 'pong' });
   });
 
-  it('[S-38] a handler named discover, of a session object or of the SDK, is invoked, not answered with the manifest', async () => {
-    expect(await within('Watched/k/discover')).toMatchObject({ status: 200, body: 'a session handler named discover' });
+  it('[S-38] a handler named discover, of an actor or of the SDK, is invoked, not answered with the manifest', async () => {
+    expect(await within('Watched/k/discover')).toMatchObject({ status: 200, body: 'an actor handler named discover' });
     expect(await within('Plain/k/discover')).toMatchObject({ status: 200, body: 'an SDK handler named discover' });
   });
 
@@ -140,7 +140,7 @@ describe.skipIf(skip)('the sessions endpoint, against a Restate server', () => {
     expect(await status(port, '/discover', { ...discovery, ...signature('/discover') }, 'GET')).toBe(200);
   });
 
-  it('[S-38] answers 415 to a signed invocation of a session object on another protocol, and runs nothing', async () => {
+  it('[S-38] answers 415 to a signed invocation of an actor on another protocol, and runs nothing', async () => {
     const before = ran;
     const durable = 'application/vnd.restate.invocation.v5';
     expect(

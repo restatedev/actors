@@ -9,7 +9,7 @@
 // With SLOW_TOOL_SECONDS set, a turn whose message is "First" has a tool
 // round: the model's first request answers with a call of the tool `nap`
 // (after its seconds, as any request), the tool calls the handler `nap` of
-// the service's tool object (`napper`), which takes SLOW_TOOL_SECONDS, and
+// the service's tool actor (`napper`), which takes SLOW_TOOL_SECONDS, and
 // the model's next request answers the tool's result. Any other message is
 // answered directly. With SLOW_TOOL_SUSPENDS=1 beside it, the tool awaits
 // its call in `ctx.suspendable` (`napping`): it only waits on Restate, and
@@ -27,7 +27,7 @@
 // the turn it is for, and each attempt of `chat` is counted by its invocation
 // (`attempts`), which a service's `attempts` handler returns.
 import { performance } from 'node:perf_hooks';
-import * as restate from '@restatedev/sessions';
+import * as restate from '@restatedev/actors';
 
 /**
  * A request the scripted model got: the text of its last message, how many
@@ -119,7 +119,7 @@ export const release = (key: string) => {
 };
 
 /** The closure of a held turn after `ask` returned: wait, with no scope open, until released; then two `ctx.db` calls. */
-export async function holdAfterAsk(ctx: restate.SessionContext): Promise<void> {
+export async function holdAfterAsk(ctx: restate.ActorContext): Promise<void> {
   const record: (typeof held)[string] = { returned: true };
   const released = new Promise<void>((resolve) => releases.set(ctx.key, resolve));
   held[ctx.key] = record;
@@ -167,7 +167,7 @@ export interface Napping {
  * the tool's `signal`: the call's answer.
  */
 export async function napping(
-  ctx: restate.SessionContext,
+  ctx: restate.ActorContext,
   nap: () => Promise<string>,
   { suspends = false, aroundSeconds }: Napping,
   signal?: AbortSignal,
@@ -194,12 +194,12 @@ export const callsTool = (text: string, toolSeconds: number | undefined) =>
 export const NAP = 'Waits a while.';
 
 /**
- * The tool object of a service, `<service>Tool`: its handler `nap` waits
+ * The tool actor of a service, `<service>Tool`: its handler `nap` waits
  * `seconds`, stoppable, so that a cancellation of its invocation ends it at
  * once, as cancelled.
  */
 export const napper = <P extends string>(name: P) =>
-  restate.sessionObject({
+  restate.actor({
     name,
     handlers: {
       nap: async (ctx, seconds: number) => {

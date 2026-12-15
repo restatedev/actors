@@ -44,7 +44,7 @@ jobs:
 
           # The published packages: every package.json of the workspace without `private`.
           PUBLISHED=0
-          for pkg in packages/*/package.json packages/sessions/npm/*/package.json; do
+          for pkg in packages/*/package.json packages/actors/npm/*/package.json; do
             if [ "$(jq -r '.private // false' "$pkg")" = true ]; then continue; fi
             PUBLISHED=$((PUBLISHED + 1))
             PKG_VERSION=$(jq -r '.version' "$pkg")
@@ -62,7 +62,7 @@ jobs:
           # ^<version>, or the exact version for a pre-release.
           RANGE="^$VERSION"
           if [[ "$VERSION" == *-* ]]; then RANGE="$VERSION"; fi
-          for dep in @restatedev/sessions @restatedev/agents; do
+          for dep in @restatedev/actors @restatedev/agents; do
             DEP_RANGE=$(jq -r --arg dep "$dep" '.dependencies[$dep]' packages/template/package.json)
             if [ "$DEP_RANGE" != "$RANGE" ]; then
               echo "::error::packages/template depends on $dep $DEP_RANGE, expected $RANGE. Create the release tag with .tools/prepare-release.sh"
@@ -91,7 +91,7 @@ jobs:
 
           # Releasing an older line (a backport) must not move `latest` backwards. The
           # first release finds no package on npm, and is `latest`.
-          NAME=$(jq -r '.name' packages/sessions/package.json)
+          NAME=$(jq -r '.name' packages/actors/package.json)
           LATEST=$(npm view "$NAME" dist-tags.latest 2>/dev/null || true)
           if [ -z "$LATEST" ] || [ "$(printf '%s\n%s\n' "$LATEST" "$VERSION" | sort -V | tail -n1)" = "$VERSION" ]; then
             echo "npm_tag=latest" >> "$GITHUB_OUTPUT"

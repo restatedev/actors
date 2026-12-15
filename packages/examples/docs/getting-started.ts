@@ -1,12 +1,12 @@
 /**
- * docs/start/first-session.md: a session object that keeps notes per key.
+ * docs/start/first-actor.md: an actor that keeps notes per key.
  *
  *   node docs/getting-started.ts
  */
 // #region program
-import * as restate from '@restatedev/sessions';
+import * as restate from '@restatedev/actors';
 
-const notes = restate.sessionObject({
+const notes = restate.actor({
   name: 'notes',
   schema: ['CREATE TABLE notes (text TEXT NOT NULL)'],
   handlers: {

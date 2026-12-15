@@ -1,17 +1,17 @@
 # Testing
 
-This page shows how to test a session object: its handlers attempt by attempt without a Restate server, and the whole
+This page shows how to test an actor: its handlers attempt by attempt without a Restate server, and the whole
 program against a real Restate. The first is fast and shows what a retry finds; only the second shows keep-alive,
 suspension and cancellation as Restate does them.
 
 ## Without Restate
 
-Keep the object in a module that does not serve it, so that a test can import it:
+Keep the actor in a module that does not serve it, so that a test can import it:
 
-<!-- from: packages/examples/docs/testing.ts#object -->
+<!-- from: packages/examples/docs/testing.ts#actor -->
 
 ```ts
-export const points = restate.sessionObject({
+export const points = restate.actor({
   name: 'points',
   schema: ['CREATE TABLE awards (id TEXT PRIMARY KEY, points INTEGER NOT NULL)'],
   handlers: {
@@ -24,15 +24,15 @@ export const points = restate.sessionObject({
 });
 ```
 
-`invoke` of `@restatedev/sessions/internal` runs one attempt of a handler or view over a host you give it: the key,
-the request, a `Stop` (the attempt's cancellation and keep-alive), the object's state as a `Store`, and what calls,
+`invoke` of `@restatedev/actors/internal` runs one attempt of a handler or view over a host you give it: the key,
+the request, a `Stop` (the attempt's cancellation and keep-alive), the actor's state as a `Store`, and what calls,
 sends and cancellations do. This host keeps the state in a `Map`:
 
 <!-- from: packages/examples/docs/testing.test.ts#imports -->
 
 ```ts
-import type * as restate from '@restatedev/sessions';
-import { invoke, Stop, type AttemptHost, type Store } from '@restatedev/sessions/internal';
+import type * as restate from '@restatedev/actors';
+import { invoke, Stop, type AttemptHost, type Store } from '@restatedev/actors/internal';
 import { expect, test } from 'vitest';
 import { points } from './testing.ts';
 ```
@@ -40,7 +40,7 @@ import { points } from './testing.ts';
 <!-- from: packages/examples/docs/testing.test.ts#host -->
 
 ```ts
-/** One attempt of invocation `id` on key `key` of `points`, over `state`, the object's state. */
+/** One attempt of invocation `id` on key `key` of `points`, over `state`, the actor's state. */
 function attempt(state: Map<string, Uint8Array>, id: string, key = 'alice'): AttemptHost {
   const store: Store = {
     get: async (name) => state.get(name),
@@ -52,7 +52,7 @@ function attempt(state: Map<string, Uint8Array>, id: string, key = 'alice'): Att
   const request = { id, target: { service: points.name, key }, attempt: 1, attemptCompletedSignal: signal };
   return {
     key,
-    request: request as unknown as restate.SessionRequest,
+    request: request as unknown as restate.ActorRequest,
     stop: new Stop(),
     store,
     call: () => {
@@ -89,8 +89,8 @@ test('an award counts once, however many attempts run it', async () => {
   handler sends and cancels. A `tx.send` reaches `send` at its transaction's commit.
 - There is no VM here: nothing heartbeats, nothing suspends, and a cancellation happens only if the test calls the
   `Stop`'s `cancel`.
-- `@restatedev/sessions/internal` exists for tests and for the libraries of this repository. Inside the repository,
-  `@restatedev/sessions/test/support` (`fakeHost`, `sqlAttempt`, `memoryStore`) has richer hosts; the published package
+- `@restatedev/actors/internal` exists for tests and for the libraries of this repository. Inside the repository,
+  `@restatedev/actors/test/support` (`fakeHost`, `sqlAttempt`, `memoryStore`) has richer hosts; the published package
   does not include it.
 
 ## Agents without a model
@@ -109,7 +109,7 @@ in pi and LangGraph, the restart notice in OpenCode ([turns](../agents/turns.md#
 ## Against a real Restate
 
 Run the program and a Restate server, register the program, and call it through Restate's ingress. Restate runs from
-its session objects image ([getting started](../start/first-session.md#run-it)):
+its image for actors ([getting started](../start/first-actor.md#run-it)):
 
 ```sh
 node notes.ts
@@ -123,7 +123,7 @@ curl localhost:8080/notes/alice/add --json '"Buy milk"'
 - To see an attempt shut down or suspend without waiting a minute, shorten Restate's inactivity timeout and the
   heartbeat with it: the repository's tests run Restate with `RESTATE_WORKER__INVOKER__INACTIVITY_TIMEOUT` set to 3
   seconds (`-e RESTATE_WORKER__INVOKER__INACTIVITY_TIMEOUT=3s` on `docker run`) and the services with
-  `RESTATE_SESSIONS_HEARTBEAT=750`.
+  `RESTATE_ACTORS_HEARTBEAT=750`.
 - What needs Restate: heartbeats, suspension, cancellations from Restate, `ctx.invocation.storage` and signals (which
   throw a `TerminalError` without a VM), and a SIGTERM.
 - [`packages/e2e`](../../packages/e2e/README.md) holds this repository's tests against a real server, a model for your

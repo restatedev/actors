@@ -2,19 +2,19 @@
 // spans (`ctx.span`), against a real Restate server: a statement on `ctx.db`
 // inside a span, a transaction inside a span, a read inside a span and a
 // statement after it, a statement a span starts and does not await, a text of
-// several statements in one call, the same on a database beside the object's
-// own; and the commit of the object's schema on a key's first invocation.
+// several statements in one call, the same on a database beside the actor's
+// own; and the commit of the actor's schema on a key's first invocation.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import * as restate from '@restatedev/sessions';
-import { database } from '@restatedev/sessions/internal';
+import * as restate from '@restatedev/actors';
+import { database } from '@restatedev/actors/internal';
 import { call, events, invocationOf, serve, skip } from './restate.ts';
 
-const spanned = restate.sessionObject({
+const spanned = restate.actor({
   name: 'SpanCommits',
   schema: ['CREATE TABLE orders (id TEXT PRIMARY KEY, status TEXT NOT NULL)'],
   handlers: {
     /** A statement in a span `record`, a transaction in a span `confirm`. */
-    place: async (ctx: restate.SessionContext) => {
+    place: async (ctx: restate.ActorContext) => {
       const id = ctx.request.id;
       await ctx.span('record', () => ctx.db.execute("INSERT INTO orders (id, status) VALUES (?, 'placed')", [id]));
       await ctx.span('confirm', () =>
@@ -25,13 +25,13 @@ const spanned = restate.sessionObject({
       return 'paid';
     },
     /** A read in a span `look`, which commits nothing, then a statement outside any span. */
-    look: async (ctx: restate.SessionContext) => {
+    look: async (ctx: restate.ActorContext) => {
       await ctx.span('look', () => ctx.db.query('SELECT id FROM orders'));
       await ctx.db.execute("INSERT INTO orders (id, status) VALUES (?, 'looked')", [ctx.request.id]);
       return 'looked';
     },
     /** A statement started in a span `late`, which ends before the statement does; the handler awaits it after. */
-    late: async (ctx: restate.SessionContext) => {
+    late: async (ctx: restate.ActorContext) => {
       let statement: Promise<void> | undefined;
       await ctx.span('late', async () => {
         statement = ctx.db.execute("INSERT INTO orders (id, status) VALUES (?, 'late')", [ctx.request.id]);
@@ -40,7 +40,7 @@ const spanned = restate.sessionObject({
       return 'late';
     },
     /** A text of two statements in one call, in a span `batch`: both rows land. */
-    batch: async (ctx: restate.SessionContext) => {
+    batch: async (ctx: restate.ActorContext) => {
       const id = ctx.request.id;
       await ctx.span('batch', () =>
         ctx.db.execute(
@@ -50,8 +50,8 @@ const spanned = restate.sessionObject({
       const rows = await ctx.db.query<{ n: number }>("SELECT count(*) AS n FROM orders WHERE id LIKE ? || '/%'", [id]);
       return rows[0]!.n;
     },
-    /** On the database `notes` beside the object's: a statement in no span, then one in `jot`, a transaction in `file`. */
-    beside: async (ctx: restate.SessionContext) => {
+    /** On the database `notes` beside the actor's: a statement in no span, then one in `jot`, a transaction in `file`. */
+    beside: async (ctx: restate.ActorContext) => {
       const notes = database(ctx.db, 'notes');
       await notes.execute('CREATE TABLE IF NOT EXISTS notes (id TEXT NOT NULL)');
       await ctx.span('jot', () => notes.execute('INSERT INTO notes (id) VALUES (?)', [ctx.request.id]));
@@ -131,7 +131,7 @@ describe.skipIf(skip)("a handler's commits and its spans in Restate's record, ag
     ]);
   });
 
-  it("[S-39] on a database beside the object's, a statement's and a transaction's commit are nested under the span they run in", async () => {
+  it("[S-39] on a database beside the actor's, a statement's and a transaction's commit are nested under the span they run in", async () => {
     expect((await call('SpanCommits/k1/beside')).body).toBe('noted');
     expect(await commitsOf(await invocationOf('SpanCommits', 'k1', 'beside'))).toEqual([
       'commit',

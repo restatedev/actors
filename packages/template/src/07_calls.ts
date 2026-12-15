@@ -1,12 +1,12 @@
 /**
- * 07 · Calling another object
+ * 07 · Calling another actor
  *
  * Friends should be able to pay alice without knowing her wallet's key, so
- * she picks a handle, such as @ace. Handles are a second session object:
+ * she picks a handle, such as @ace. Handles are a second actor:
  * each handle is a key with its own database, which records the wallet that
  * owns it. The first wallet to claim a handle gets it.
  *
- * `ctx.rpc(handle, name)` calls that object through Restate, and waits for
+ * `ctx.rpc(handle, name)` calls that actor through Restate, and waits for
  * the answer. A retried handler (06) makes its calls again, so a call that
  * changes something gets an idempotency key that is the same on every
  * attempt. Restate then answers a repeated call with the first call's
@@ -17,9 +17,9 @@
  *   curl localhost:8080/wallet/bob/claim --json '"ace"'     # fails: @ace belongs to alice
  *   curl localhost:8080/handle/ace/owner                    # "alice"
  */
-import * as restate from '@restatedev/sessions';
+import * as restate from '@restatedev/actors';
 
-const handle = restate.sessionObject({
+const handle = restate.actor({
   name: 'handle',
   schema: ['CREATE TABLE owner (wallet TEXT NOT NULL)'],
   handlers: {
@@ -38,7 +38,7 @@ const handle = restate.sessionObject({
 const balanceOf = async (db: restate.DatabaseReader) =>
   (await db.get<{ balance: number }>('SELECT coalesce(sum(amount), 0) AS balance FROM entries'))?.balance ?? 0;
 
-const wallet = restate.sessionObject({
+const wallet = restate.actor({
   name: 'wallet',
   schema: [
     'CREATE TABLE entries (amount INTEGER NOT NULL)',

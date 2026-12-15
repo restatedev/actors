@@ -4,12 +4,12 @@
 // it shows (`[S-12]`). The handlers run in this process, so what they saw
 // (`seen`) is read here; what Restate did is read from the attempt record.
 //
-// The server's inactivity timeout is 3 s, and the object declares the same,
+// The server's inactivity timeout is 3 s, and the actor declares the same,
 // so its heartbeat interval is 1 s (S-9). "Longer than the timeout" is 4.5 s.
 import { setTimeout as sleep } from 'node:timers/promises';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import * as restate from '@restatedev/sessions';
-import { database, locateScopes, openScope, type Scope } from '@restatedev/sessions/internal';
+import * as restate from '@restatedev/actors';
+import { database, locateScopes, openScope, type Scope } from '@restatedev/actors/internal';
 import {
   admin,
   attach,
@@ -83,19 +83,19 @@ const firsts = async (db: restate.Database, sql: string) => (await db.values(sql
 /** A valid invocation id of no invocation: a cancel of it is issued, and does nothing. */
 const NO_INVOCATION = 'inv_1aGuEfH1fC0F1tDaHYyy2FfUD7DhkVvjSl';
 
-const echo = (ctx: restate.SessionContext, input: unknown) =>
+const echo = (ctx: restate.ActorContext, input: unknown) =>
   ctx.rpc({ service: 'SemEcho', key: ctx.key, handler: 'echo', input });
 /** A call the test answers (`held`); with `key`, idempotent. */
-const slow = (ctx: restate.SessionContext, idempotencyKey?: string) =>
+const slow = (ctx: restate.ActorContext, idempotencyKey?: string) =>
   ctx.rpc<string>({ service: 'SemSlow', key: ctx.key, handler: 'wait', input: null, idempotencyKey });
 
-const sem = restate.sessionObject({
+const sem = restate.actor({
   name: 'Sem',
   schema: ['CREATE TABLE t (v TEXT)'],
   options: { inactivityTimeout: 3_000 },
   handlers: {
     /** Attempt 1 commits a row, calls, and waits outside Restate: shut down and restarted. */
-    restarts: async (ctx: restate.SessionContext) => {
+    restarts: async (ctx: restate.ActorContext) => {
       const [[count]] = (await ctx.db.values('SELECT count(*) FROM t')) as [[number]];
       see(ctx.key, {
         ctx,
@@ -114,7 +114,7 @@ const sem = restate.sessionObject({
       return count;
     },
     /** Attempt 1 is shut down inside a paused stoppable scope, and runs on after its end. */
-    endsWhileRunning: async (ctx: restate.SessionContext) => {
+    endsWhileRunning: async (ctx: restate.ActorContext) => {
       if (ctx.request.attempt > 1) return 'second';
       await ctx.db.values('SELECT 1');
       const order: string[] = [];
@@ -146,16 +146,16 @@ const sem = restate.sessionObject({
       return 'first';
     },
     /**
-     * Attempt 1 opens the object's database and a second one (`other`), then waits with nothing keeping it alive
+     * Attempt 1 opens the actor's database and a second one (`other`), then waits with nothing keeping it alive
      * until Restate shuts it down. At the end, `when` (inside the abort listener of `attemptCompletedSignal`, a
      * microtask after it, a macrotask after it, 200 ms after it, or inside the abort listener of the stop signal,
      * which aborts first), it makes four calls, each before the one before settles: a read, a write and a transaction
-     * on the object's database, and a write on `other`. With `transaction`, it waits in a transaction body that wrote
+     * on the actor's database, and a write on `other`. With `transaction`, it waits in a transaction body that wrote
      * a row, and at the end makes a statement in that body and returns: what the statement and the transaction got.
      * Attempt 2 returns the rows of both databases.
      */
     callsAfterItsEnd: async (
-      ctx: restate.SessionContext,
+      ctx: restate.ActorContext,
       when: 'listener' | 'microtask' | 'macrotask' | 'later' | 'stop' | 'transaction',
     ) => {
       const other = database(ctx.db, 'other');
@@ -211,7 +211,7 @@ const sem = restate.sessionObject({
      * records the order it saw the end in, sends and cancels after it, and
      * runs on until the test lets it go. Attempt 2 reaches the call by its key.
      */
-    endsWithCall: async (ctx: restate.SessionContext, victim: string) => {
+    endsWithCall: async (ctx: restate.ActorContext, victim: string) => {
       const key = `${ctx.request.id}/held`;
       if (ctx.request.attempt > 1) {
         const answer = await slow(ctx, key);
@@ -236,17 +236,17 @@ const sem = restate.sessionObject({
       return 'first';
     },
     /** Work in `ctx.working` longer than the timeout. */
-    works: async (ctx: restate.SessionContext) => {
+    works: async (ctx: restate.ActorContext) => {
       await ctx.working(() => sleep(LONG_MS));
       return ctx.request.attempt;
     },
     /** The same work on attempt 1, outside any scope. */
-    silent: async (ctx: restate.SessionContext) => {
+    silent: async (ctx: restate.ActorContext) => {
       if (ctx.request.attempt === 1) await sleep(LONG_MS);
       return ctx.request.attempt;
     },
     /** Work in an `openScope` scope, inside `ctx.suspendable`: pinned or not, found by the locator or not. */
-    scoped: async (ctx: restate.SessionContext, input: { pinned: boolean; locate: boolean }) => {
+    scoped: async (ctx: restate.ActorContext, input: { pinned: boolean; locate: boolean }) => {
       if (ctx.request.attempt > 1) return ctx.request.attempt;
       const scope = openScope(ctx, { pinned: input.pinned });
       if (input.locate) located.set(ctx.key, scope);
@@ -259,26 +259,26 @@ const sem = restate.sessionObject({
       return ctx.request.attempt;
     },
     /** On attempt 1, `ctx.suspendable` beside a `ctx.working` (`beside`), or outside any scope. */
-    besideOrOutside: async (ctx: restate.SessionContext, beside: boolean) => {
+    besideOrOutside: async (ctx: restate.ActorContext, beside: boolean) => {
       if (ctx.request.attempt > 1) return ctx.request.attempt;
       if (beside) await Promise.all([ctx.working(() => sleep(LONG_MS)), ctx.suspendable(() => sleep(LONG_MS))]);
       else await ctx.suspendable(() => sleep(LONG_MS));
       return ctx.request.attempt;
     },
     /** A `ctx.working` opened inside a `ctx.suspendable` inside a `ctx.working`. */
-    inner: async (ctx: restate.SessionContext) => {
+    inner: async (ctx: restate.ActorContext) => {
       await ctx.working(() => ctx.suspendable(() => ctx.working(() => sleep(LONG_MS))));
       return ctx.request.attempt;
     },
     /** A call the test answers, made inside `ctx.working`, in a `ctx.suspendable` or not. */
-    keptCall: async (ctx: restate.SessionContext, suspendable: boolean) => {
+    keptCall: async (ctx: restate.ActorContext, suspendable: boolean) => {
       const answer = await ctx.working(() =>
         suspendable ? ctx.suspendable(() => slow(ctx, `${ctx.request.id}/wait`)) : slow(ctx, `${ctx.request.id}/wait`),
       );
       return `${answer} on attempt ${ctx.request.attempt}`;
     },
     /** A stoppable scope that waits for its signal, stores a row, and throws if `fail`. */
-    stops: async (ctx: restate.SessionContext, fail: boolean) => {
+    stops: async (ctx: restate.ActorContext, fail: boolean) => {
       await ctx.stoppable(async (signal) => {
         ready.add(ctx.key);
         await aborted(signal);
@@ -291,7 +291,7 @@ const sem = restate.sessionObject({
     /** `explicitCancellation`: the signal aborts; the writes and a call after it land, and the handler answers. */
     explicit: {
       explicitCancellation: true,
-      handler: async (ctx: restate.SessionContext) => {
+      handler: async (ctx: restate.ActorContext) => {
         await ctx.stoppable(async (signal) => {
           ready.add(ctx.key);
           await aborted(signal);
@@ -304,7 +304,7 @@ const sem = restate.sessionObject({
     /** `explicitCancellation` with a call in flight through the cancellation: it answers the handler. */
     explicitCall: {
       explicitCancellation: true,
-      handler: async (ctx: restate.SessionContext) => {
+      handler: async (ctx: restate.ActorContext) => {
         const pending = slow(ctx, `${ctx.request.id}/held`);
         await ctx.stoppable(async (signal) => {
           ready.add(ctx.key);
@@ -320,7 +320,7 @@ const sem = restate.sessionObject({
      * before and not awaited; and a TerminalError of its own if `fail`.
      */
     ignores: async (
-      ctx: restate.SessionContext,
+      ctx: restate.ActorContext,
       input: { next: 'db' | 'send' | 'unawaited' | 'rpc'; fail?: boolean },
     ) => {
       let unawaited: Promise<unknown> | undefined;
@@ -345,14 +345,14 @@ const sem = restate.sessionObject({
      * A call the cancellation fails (it is delivered); then, on the same
      * attempt, a second call it waits for silently. A later attempt answers.
      */
-    afterCancel: async (ctx: restate.SessionContext) => {
+    afterCancel: async (ctx: restate.ActorContext) => {
       if (ctx.request.attempt > 1) return `attempt ${ctx.request.attempt}`;
       const first = await said(() => slow(ctx));
       const second = await ctx.rpc<string>({ service: 'SemSlow', key: `${ctx.key}-b`, handler: 'wait', input: null });
       return `${first},${second}`;
     },
     /** A call it does not await, then a wait outside Restate: silent with the call's result outstanding. */
-    unawaitedWait: async (ctx: restate.SessionContext) => {
+    unawaitedWait: async (ctx: restate.ActorContext) => {
       if (ctx.request.attempt === 1) {
         void slow(ctx).catch(() => {});
         await gate(`unawaited/${ctx.key}`);
@@ -363,19 +363,19 @@ const sem = restate.sessionObject({
      * Starts a call it neither awaits nor catches, and returns: the call rejects at the attempt's end, unhandled by
      * it. It keeps the call in `left`, and what `attemptCompletedSignal` aborted with in `seen`.
      */
-    startsAndReturns: async (ctx: restate.SessionContext) => {
+    startsAndReturns: async (ctx: restate.ActorContext) => {
       left.set(ctx.key, slow(ctx));
       const completed = ctx.request.attemptCompletedSignal;
       completed.addEventListener('abort', () => see(ctx.key, { end: completed.reason as Error }), { once: true });
       return 'returned';
     },
     /** A send with a delay given as a Duration. */
-    delayedSend: async (ctx: restate.SessionContext) => {
+    delayedSend: async (ctx: restate.ActorContext) => {
       ctx.send({ service: 'SemEcho', key: ctx.key, handler: 'echo', input: 'later', delay: { seconds: 2 } });
       return 'sent';
     },
     /** A send Restate would refuse (an empty idempotency key). */
-    refusedSend: async (ctx: restate.SessionContext) => {
+    refusedSend: async (ctx: restate.ActorContext) => {
       try {
         ctx.send({ service: 'SemEcho', key: ctx.key, handler: 'echo', input: 'x', idempotencyKey: '' });
         return 'sent';
@@ -384,7 +384,7 @@ const sem = restate.sessionObject({
       }
     },
     /** Attempt 1 fails with a retry delay; attempt 2 answers. */
-    retries: async (ctx: restate.SessionContext) => {
+    retries: async (ctx: restate.ActorContext) => {
       if (ctx.request.attempt === 1) throw Object.assign(new Error('again'), { retryAfter: { seconds: RETRY_S } });
       return ctx.request.attempt;
     },
@@ -401,7 +401,7 @@ const sem = restate.sessionObject({
             ? // The SDK's type says a TerminalError; a plain Error is what an untyped caller may return.
               (new Error('plain') as restate.TerminalError)
             : undefined,
-      handler: async (ctx: restate.SessionContext, what: 'mapped' | 'plain' | 'other') => {
+      handler: async (ctx: restate.ActorContext, what: 'mapped' | 'plain' | 'other') => {
         if (ctx.request.attempt > 1) return ctx.request.attempt;
         throw what === 'mapped' ? new Mapped('raw') : what === 'plain' ? new Plain('raw') : new Error('again');
       },
@@ -411,7 +411,7 @@ const sem = restate.sessionObject({
      * left open) aborted: after its value (`value`), or after a retryable
      * error on attempt 1.
      */
-    endReason: async (ctx: restate.SessionContext, how: 'value' | 'retryable') => {
+    endReason: async (ctx: restate.ActorContext, how: 'value' | 'retryable') => {
       const signal = ctx.request.attemptCompletedSignal;
       const stop = openScope(ctx).signal;
       stop.addEventListener('abort', () =>
@@ -429,7 +429,7 @@ const sem = restate.sessionObject({
       throw new restate.TerminalError('too big', { errorCode: 70_000 });
     },
     /** Takes a number. */
-    number: async (_ctx: restate.SessionContext, n: number) => n,
+    number: async (_ctx: restate.ActorContext, n: number) => n,
   },
   views: {
     rows: async (ctx: restate.ViewContext) => (await ctx.db.values('SELECT v FROM t')).map((r) => r[0]),
@@ -457,7 +457,7 @@ const rows = async (key: string) => (await call(`Sem/${key}/rows`)).body;
 /** The calls `id` made to `target` (`Service/key/handler`). */
 const made = async (id: string, target: string) => (await callees(id)).filter((c) => c.target === target);
 
-describe.skipIf(skip)('the semantics of a session handler, against a Restate server', () => {
+describe.skipIf(skip)('the semantics of an actor handler, against a Restate server', () => {
   let close: () => Promise<void>;
   beforeAll(async () => {
     ({ close } = await serve([sem, semEcho, semSlow]));

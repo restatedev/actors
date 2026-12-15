@@ -1,12 +1,12 @@
 /**
- * Orders as a session object, the program behind the pictures of Restate's UI
+ * Orders as an actor, the program behind the pictures of Restate's UI
  * in the repository's README. Each step of `place` runs in a span: it records
- * the order, reserves stock by calling another session object, charges a card
+ * the order, reserves stock by calling another actor, charges a card
  * in `ctx.working`, books a courier through a service that waits on a durable
  * timer, and commits the payment with a send that ships the order later.
  *
  *   node basic/orders.ts
- *   # Restate, in another terminal, from its image: docs/start/first-session.md, "Run it"
+ *   # Restate, in another terminal, from its image: docs/start/first-actor.md, "Run it"
  *   npx @restatedev/restate -y deployments register http://host.docker.internal:9080
  *   curl localhost:8080/orders/alice/place --json '{"sku": "kettle", "qty": 1}'   # "paid"
  *   curl localhost:8080/orders/alice/list         # the order, paid; shipped 30 seconds later
@@ -24,9 +24,9 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import * as restate from '@restatedev/sessions';
+import * as restate from '@restatedev/actors';
 
-const stock = restate.sessionObject({
+const stock = restate.actor({
   name: 'stock',
   schema: ['CREATE TABLE reserved (order_id TEXT PRIMARY KEY, qty INTEGER NOT NULL)'],
   handlers: {
@@ -72,7 +72,7 @@ interface Order {
 }
 
 // #region place
-async function place(ctx: restate.SessionContext, { sku, qty }: Order) {
+async function place(ctx: restate.ActorContext, { sku, qty }: Order) {
   // The same on every attempt of this invocation: the order's id.
   const id = ctx.request.id;
   await ctx.span('record', () =>
@@ -100,11 +100,11 @@ async function place(ctx: restate.SessionContext, { sku, qty }: Order) {
 }
 // #endregion
 
-async function ship(ctx: restate.SessionContext, id: string) {
+async function ship(ctx: restate.ActorContext, id: string) {
   await ctx.db.execute("UPDATE orders SET status = 'shipped' WHERE id = ?", [id]);
 }
 
-const orders = restate.sessionObject({
+const orders = restate.actor({
   name: 'orders',
   schema: [
     'CREATE TABLE orders (id TEXT PRIMARY KEY, sku TEXT NOT NULL, qty INTEGER NOT NULL, status TEXT NOT NULL, charge TEXT, pickup TEXT)',

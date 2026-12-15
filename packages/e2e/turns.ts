@@ -15,7 +15,7 @@
 //   pnpm --filter e2e turns   (RESTATE_SERVER=/path/to/restate-server: see restate-server.ts)
 //
 // Time. Restate's inactivity timeout is 3 s here (INACTIVITY), not a minute,
-// and the heartbeat 750 ms (RESTATE_SESSIONS_HEARTBEAT), not 20 s: an attempt
+// and the heartbeat 750 ms (RESTATE_ACTORS_HEARTBEAT), not 20 s: an attempt
 // with a scope open is never silent for two heartbeats, 1.5 s, well inside the
 // timeout (S-9, A-35), as in explicit-recovery.ts. What must be longer than
 // what, so that each check keeps its meaning:
@@ -36,7 +36,7 @@
 // by side. Killing Restate stops everything,
 // so that check (11) runs first. What Restate recorded of suspensions, and what
 // woke each, is read from its attempt record (suspensions.ts). The suite ends by
-// asking Restate whether it left an invocation of a service or its tool object
+// asking Restate whether it left an invocation of a service or its tool actor
 // suspended or unfinished.
 import assert from 'node:assert/strict';
 import { type ChildProcess, spawn } from 'node:child_process';
@@ -65,7 +65,7 @@ import {
   sleep,
   until,
 } from './turn-support.ts';
-import { assertSessionObjectsDone, suspensions } from './suspensions.ts';
+import { assertActorsDone, suspensions } from './suspensions.ts';
 
 /** Restate's inactivity timeout, ms. */
 const INACTIVITY = 3000;
@@ -100,7 +100,7 @@ const frameworks: Framework[] = [
 
 // --- Processes
 
-const dir = mkdtempSync(join(tmpdir(), 'restate-sessions-turns-'));
+const dir = mkdtempSync(join(tmpdir(), 'restate-actors-turns-'));
 console.error(`logs in ${dir}`);
 const logs = new Map<string, number>();
 const log = (name: string) => logs.get(name) ?? logs.set(name, openSync(join(dir, name), 'a')).get(name)!;
@@ -143,7 +143,7 @@ async function startService(fw: Framework) {
     env: {
       ...process.env,
       PORT: String(fw.port),
-      RESTATE_SESSIONS_HEARTBEAT: String(HEARTBEAT),
+      RESTATE_ACTORS_HEARTBEAT: String(HEARTBEAT),
       SLOW_SECONDS: String(SHORT),
     },
     stdio: ['ignore', log(`${fw.name}.log`), log(`${fw.name}.log`)],
@@ -221,7 +221,7 @@ async function history(fw: Framework, key: string, ms = 60_000) {
   return JSON.parse(r.text) as { role: string; text: string }[];
 }
 
-/** The calls of `fw`'s tool object at `key`: the invocations of `<service>Tool.nap`. */
+/** The calls of `fw`'s tool actor at `key`: the invocations of `<service>Tool.nap`. */
 const callsOf = (fw: Framework, key: string) => invocations(`${fw.service}Tool`, key, 'nap');
 
 /** Wait until the tool's call at `key` is running. */
@@ -1289,9 +1289,9 @@ await restateKilled();
 await Promise.all(frameworks.map(checks));
 await checkOf(
   undefined,
-  '[S-11, A-6] no invocation of a session object is left suspended or unfinished: every one Restate suspended was woken again',
+  '[S-11, A-6] no invocation of an actor is left suspended or unfinished: every one Restate suspended was woken again',
   async () => {
-    await assertSessionObjectsDone(
+    await assertActorsDone(
       ADMIN,
       frameworks.flatMap((fw) => [fw.service, `${fw.service}Tool`]),
     );

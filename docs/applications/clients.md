@@ -8,8 +8,8 @@ calls it makes.
 
 | Request                               | Does                                                                |
 | ------------------------------------- | ------------------------------------------------------------------- |
-| `POST /<object>/<key>/<handler>`      | runs the handler or view, and answers with its result               |
-| `POST /<object>/<key>/<handler>/send` | queues the invocation, and answers at once with its id              |
+| `POST /<actor>/<key>/<handler>`       | runs the handler or view, and answers with its result               |
+| `POST /<actor>/<key>/<handler>/send`  | queues the invocation, and answers at once with its id              |
 | `GET /restate/invocation/<id>/attach` | waits for that invocation's result: after a reload, after a `/send` |
 
 ```sh

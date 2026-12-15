@@ -1,7 +1,7 @@
-// A session object across deployments, against a real Restate server: v1 and
+// An actor across deployments, against a real Restate server: v1 and
 // v2 of `Notes` share each key's database, v2 adding a column and a step of
 // data that fills it. Each version is its own process (a process holds one
-// definition of an object), started from this file: `PORT=9191 node versions.ts serve v1`.
+// definition of an actor), started from this file: `PORT=9191 node versions.ts serve v1`.
 //
 // Checks:
 // - An invocation runs on the deployment it was pinned to, and invocations
@@ -15,7 +15,7 @@
 //   v1 wrote meanwhile keep the column empty.
 //
 //   pnpm --filter e2e versions   (RESTATE_SERVER=/path/to/restate-server: see restate-server.ts)
-import * as restate from '@restatedev/sessions';
+import * as restate from '@restatedev/actors';
 import { spawn } from 'node:child_process';
 import { mkdtempSync, openSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -51,13 +51,13 @@ function services(version: 'v1' | 'v2') {
     // Data: the notes so far are v1's.
     (tx) => tx.execute('UPDATE notes SET version = 1'),
   ];
-  const add = async (ctx: restate.SessionContext, { id, text }: { id: string; text: string }) => {
+  const add = async (ctx: restate.ActorContext, { id, text }: { id: string; text: string }) => {
     await (version === 'v1'
       ? ctx.db.execute('INSERT OR IGNORE INTO notes (id, text) VALUES (?, ?)', [id, text])
       : ctx.db.execute('INSERT OR IGNORE INTO notes (id, text, version) VALUES (?, ?, 2)', [id, text]));
     return version;
   };
-  const notes = restate.sessionObject({
+  const notes = restate.actor({
     name: 'Notes',
     schema: version === 'v1' ? v1Steps : v2Steps,
     handlers: {
@@ -132,7 +132,7 @@ if (process.argv[2] === 'serve') {
 }
 
 async function main() {
-  const dir = mkdtempSync(join(tmpdir(), 'restate-sessions-versions-'));
+  const dir = mkdtempSync(join(tmpdir(), 'restate-actors-versions-'));
   const log = openSync(join(dir, 'log'), 'a');
   console.error(`logs in ${dir}`);
   const server = spawnServer(['--base-dir', join(dir, 'server')], {

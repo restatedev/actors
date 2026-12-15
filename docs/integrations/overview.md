@@ -2,7 +2,7 @@
 
 `@restatedev/agents` has one integration per framework: `@restatedev/agents/pi`, `@restatedev/agents/langgraph` and
 `@restatedev/agents/opencode`. Each runs the framework in your handler, with its storage in the key's database, and
-gives a turn (`ask`) and the history (`messages`). They share what session objects give: a database and a queue per
+gives a turn (`ask`) and the history (`messages`). They share what actors give: a database and a queue per
 key, retries from the first line, keep-alive, suspension, cancellation and spans. This page shows where they differ.
 
 - **pi** runs the loop: you write tools and the agent's settings. It compacts long conversations, and runs a tool

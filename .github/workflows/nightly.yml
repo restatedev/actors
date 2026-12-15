@@ -23,7 +23,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: packages/sessions/native
+          workspaces: packages/actors/native
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v5
         with:
@@ -45,7 +45,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: soak-logs
-          path: /tmp/restate-sessions-examples-*
+          path: /tmp/restate-actors-examples-*
           if-no-files-found: ignore
 
   platforms:
@@ -63,7 +63,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: packages/sessions/native
+          workspaces: packages/actors/native
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v5
         with:
@@ -71,8 +71,8 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
-      - run: pnpm --filter @restatedev/sessions test
-      - run: pnpm --filter @restatedev/sessions test:rust
+      - run: pnpm --filter @restatedev/actors test
+      - run: pnpm --filter @restatedev/actors test:rust
       - run: pnpm --filter @restatedev/agents test
       # The runtime with the explicit recovery protocol, at one build of its image
       # (.github/actions/restate-server).
@@ -98,7 +98,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: packages/sessions/native
+          workspaces: packages/actors/native
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v5
         with:

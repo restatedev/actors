@@ -1,12 +1,12 @@
 /**
- * docs/sessions/retries.md: handlers that are safe to run again from their
+ * docs/actors/retries.md: handlers that are safe to run again from their
  * first line.
  *
  *   node docs/retries.ts
  */
-import * as restate from '@restatedev/sessions';
+import * as restate from '@restatedev/actors';
 
-/** A journaled service of the SDK, which the session object calls. */
+/** A journaled service of the SDK, which the actor calls. */
 const rewards = restate.service({
   name: 'rewards',
   handlers: {
@@ -15,7 +15,7 @@ const rewards = restate.service({
 });
 
 // #region award
-async function award(ctx: restate.SessionContext, points: number) {
+async function award(ctx: restate.ActorContext, points: number) {
   // The same on every attempt of this invocation, and different in the next invocation.
   const id = ctx.request.id;
   await ctx.db.execute('INSERT OR IGNORE INTO awards (id, points) VALUES (?, ?)', [id, points]);
@@ -25,7 +25,7 @@ async function award(ctx: restate.SessionContext, points: number) {
 // #endregion
 
 // #region redeem
-async function redeem(ctx: restate.SessionContext, reward: string) {
+async function redeem(ctx: restate.ActorContext, reward: string) {
   // A retry makes the call again. With this key, it reaches the first attempt's call and gets its result.
   const code = await ctx.rpc(rewards, { idempotencyKey: `${ctx.request.id}:issue` }).issue(reward);
   await ctx.db.execute('INSERT OR IGNORE INTO redeemed (id, code) VALUES (?, ?)', [ctx.request.id, code]);
@@ -33,7 +33,7 @@ async function redeem(ctx: restate.SessionContext, reward: string) {
 }
 // #endregion
 
-const points = restate.sessionObject({
+const points = restate.actor({
   name: 'points',
   schema: [
     'CREATE TABLE awards (id TEXT PRIMARY KEY, points INTEGER NOT NULL)',

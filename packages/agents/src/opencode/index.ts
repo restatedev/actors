@@ -3,8 +3,8 @@ import type { Session } from '@opencode/core/session';
 import { SessionEvent } from '@opencode/core/session/event';
 import type { SessionMessage } from '@opencode/core/session/message';
 import type { Plugin } from '@opencode/plugin';
-import * as restate from '@restatedev/sessions';
-import { database } from '@restatedev/sessions/internal';
+import * as restate from '@restatedev/actors';
+import { database } from '@restatedev/actors/internal';
 import { Effect, Option, Queue, Stream } from 'effect';
 import { type BootedHost, bootOpenCode } from './host.ts';
 import { SpanTracker } from './spans.ts';
@@ -25,7 +25,7 @@ export interface OpenCodeOptions {
   /** The session's agent. */
   agent?: string;
   /** OpenCode plugins (models, tools, agents). A function receives the invocation's `ctx`. */
-  plugins?: Plugin.Plugin[] | ((ctx: restate.SessionContext) => Plugin.Plugin[]);
+  plugins?: Plugin.Plugin[] | ((ctx: restate.ActorContext) => Plugin.Plugin[]);
   /**
    * Fetch for OpenCode's HTTP requests (default `globalThis.fetch`). A provider on a WebSocket transport, which
    * OpenCode's OpenAI provider uses by default, does not go through it.
@@ -171,7 +171,7 @@ function turn(host: BootedHost, id: SessionMessage.ID, message: string, options:
 
 /** Run one retry-safe OpenCode turn and return the text of its final reply. */
 export function ask(
-  ctx: restate.SessionContext,
+  ctx: restate.ActorContext,
   options: OpenCodeOptions,
   message: string,
   askOptions?: AskOptions,
@@ -259,7 +259,7 @@ export function ask(
 }
 
 /** Read the session's stored messages oldest first without resuming any cut-off turn; `[]` if never written. */
-export async function messages(ctx: restate.SessionContext, options: OpenCodeOptions = {}): Promise<OpenCodeMessage[]> {
+export async function messages(ctx: restate.ActorContext, options: OpenCodeOptions = {}): Promise<OpenCodeMessage[]> {
   const host = await bootOpenCode(database(ctx.db, DATABASE_NAME), { config: options.config, fetch: options.fetch });
   try {
     return await host.run(host.session.messages({ sessionID: SESSION_ID, order: 'asc' }));

@@ -1,5 +1,5 @@
 /**
- * docs/sessions/signals.md: a handler that counts the votes sent to its
+ * docs/actors/signals.md: a handler that counts the votes sent to its
  * invocation as signals, one per voter, its position in the invocation's
  * storage; and voters, who send their vote to that invocation. Both are
  * exported and not served, so that a test can import them
@@ -9,7 +9,7 @@
  *   curl localhost:8080/voter/alice/cast --json '{"invocationId": "inv_…", "choice": "pizza"}'
  *   curl localhost:8080/restate/invocation/inv_…/attach
  */
-import * as restate from '@restatedev/sessions';
+import * as restate from '@restatedev/actors';
 
 interface Vote {
   voter: string;
@@ -17,7 +17,7 @@ interface Vote {
 }
 
 // #region collect
-async function collect(ctx: restate.SessionContext, voters: number) {
+async function collect(ctx: restate.ActorContext, voters: number) {
   const votes = ctx.invocation.signal<Vote>('vote');
   // The index of the first vote not read yet, as an earlier attempt left it.
   let position = (await ctx.invocation.storage.get<number>('position')) ?? 0;
@@ -40,18 +40,18 @@ async function collect(ctx: restate.SessionContext, voters: number) {
 // #endregion
 
 // #region cast
-async function cast(ctx: restate.SessionContext, { invocationId, choice }: { invocationId: string; choice: string }) {
+async function cast(ctx: restate.ActorContext, { invocationId, choice }: { invocationId: string; choice: string }) {
   // Resolves once Restate applied the send. A retry sends it again, which collect counts once.
   await ctx.invocationOf(invocationId).signal<Vote>('vote').resolve({ voter: ctx.key, choice });
 }
 // #endregion
 
-// #region object
-export const poll = restate.sessionObject({
+// #region actor
+export const poll = restate.actor({
   name: 'poll',
   schema: ['CREATE TABLE votes (invocation TEXT, voter TEXT, choice TEXT NOT NULL, PRIMARY KEY (invocation, voter))'],
   handlers: { collect },
 });
 
-export const voter = restate.sessionObject({ name: 'voter', handlers: { cast } });
+export const voter = restate.actor({ name: 'voter', handlers: { cast } });
 // #endregion

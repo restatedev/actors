@@ -12,7 +12,7 @@ set -euo pipefail
 #
 # The published packages are the workspace's packages without `private`:
 # the libraries (packages/*) and the addon's package per platform
-# (packages/sessions/npm/*). They are always released together, with the
+# (packages/actors/npm/*). They are always released together, with the
 # same version.
 #
 # Usage:
@@ -54,7 +54,7 @@ fi
 
 # The packages published: every package.json of the workspace without `private`.
 PACKAGES=()
-for pkg in packages/*/package.json packages/sessions/npm/*/package.json; do
+for pkg in packages/*/package.json packages/actors/npm/*/package.json; do
   if [[ "$(jq -r '.private // false' "$pkg")" != true ]]; then
     PACKAGES+=("$pkg")
   fi
@@ -75,9 +75,9 @@ done
 TEMPLATE=packages/template/package.json
 RANGE="^$VERSION"
 if [[ "$VERSION" == *-* ]]; then RANGE="$VERSION"; fi
-jq --arg range "$RANGE" '.dependencies["@restatedev/sessions"] = $range | .dependencies["@restatedev/agents"] = $range' \
+jq --arg range "$RANGE" '.dependencies["@restatedev/actors"] = $range | .dependencies["@restatedev/agents"] = $range' \
   "$TEMPLATE" >"$TEMPLATE.tmp" && mv "$TEMPLATE.tmp" "$TEMPLATE"
-echo "the tutorial's @restatedev/sessions and @restatedev/agents: $RANGE ($TEMPLATE)"
+echo "the tutorial's @restatedev/actors and @restatedev/agents: $RANGE ($TEMPLATE)"
 pnpm install --lockfile-only --reporter=silent
 
 # The pages that tell a reader to copy the tutorial take it at this release's tag, so that the copy and the packages

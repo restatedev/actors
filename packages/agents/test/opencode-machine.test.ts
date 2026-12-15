@@ -4,15 +4,15 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Plugin } from '@opencode/plugin';
-import * as restate from '@restatedev/sessions';
-import { database } from '@restatedev/sessions/internal';
+import * as restate from '@restatedev/actors';
+import { database } from '@restatedev/actors/internal';
 import { ask, type OpenCodeOptions } from '@restatedev/agents/opencode';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { objectOf } from './attempt.ts';
+import { actorOf } from './attempt.ts';
 import { MODEL, script, scriptedFetch, scriptedPlugin, textOf } from './fakes/opencode.ts';
 
-const object = restate.sessionObject({ name: 'opencode_machine', handlers: {} });
+const actor = restate.actor({ name: 'opencode_machine', handlers: {} });
 
 const MARKERS = {
   projectConfig: 'MARKER_PROJECT_OPENCODE_JSON',
@@ -116,7 +116,7 @@ afterEach(() => {
 
 describe('OpenCode machine isolation', () => {
   it('[T-46] carries no planted config, instruction, skill, env var, environment block, or auth.json into model requests or credentials', async () => {
-    const o = objectOf(object, async () => undefined);
+    const o = actorOf(actor, async () => undefined);
     const opts: OpenCodeOptions = {
       config: { default_agent: 'build' },
       model: MODEL,

@@ -1,11 +1,11 @@
-// Test only: a plain session object running LangGraph natively through
-// @restatedev/agents/langgraph (`ask`, `messages`, `sessionContext`,
+// Test only: a plain actor running LangGraph natively through
+// @restatedev/agents/langgraph (`ask`, `messages`, `actorContext`,
 // `SqlCheckpointSaver`), shaped as examples/basic/langgraph.ts. Its graph is
 // compiled once at module scope. Its model takes SLOW_SECONDS (default 75) to
 // answer: one model request a turn, or with SLOW_TOOL_SECONDS /
 // SLOW_WORK_SECONDS a tool round when the message contains "First".
 import { createHash } from 'node:crypto';
-import * as restate from '@restatedev/sessions';
+import * as restate from '@restatedev/actors';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { AIMessage, type BaseMessage } from '@langchain/core/messages';
 import type { ChatResult } from '@langchain/core/outputs';
@@ -13,8 +13,8 @@ import { tool } from '@langchain/core/tools';
 import { MessagesAnnotation, StateGraph } from '@langchain/langgraph';
 import { ToolNode, toolsCondition } from '@langchain/langgraph/prebuilt';
 import { z } from 'zod';
-import { serveIfMain } from '@restatedev/sessions/test/faults';
-import { ask, messages, sessionContext, SqlCheckpointSaver } from '@restatedev/agents/langgraph';
+import { serveIfMain } from '@restatedev/actors/test/faults';
+import { ask, messages, actorContext, SqlCheckpointSaver } from '@restatedev/agents/langgraph';
 import {
   asked,
   attempted,
@@ -108,11 +108,11 @@ interface RunOptions {
   how: Napping;
 }
 
-const runs = new WeakMap<restate.SessionContext, RunOptions>();
+const runs = new WeakMap<restate.ActorContext, RunOptions>();
 
 const nap = tool(
   async (_input, config) => {
-    const ctx = sessionContext(config);
+    const ctx = actorContext(config);
     const { toolSeconds, workSeconds, heeds, how } = runs.get(ctx)!;
     if (workSeconds !== undefined) return work(workSeconds, heeds ? config.signal : undefined, ctx.key);
     if (!config.toolCall?.id) throw new Error('a tool call without an id');
@@ -130,7 +130,7 @@ const nap = tool(
 const tools = [nap];
 const app = new StateGraph(MessagesAnnotation)
   .addNode('model', async ({ messages: thread }, config) => ({
-    messages: [await runs.get(sessionContext(config))!.model.bindTools(tools).invoke(thread)],
+    messages: [await runs.get(actorContext(config))!.model.bindTools(tools).invoke(thread)],
   }))
   .addNode('tools', new ToolNode(tools))
   .addEdge('__start__', 'model')
@@ -139,7 +139,7 @@ const app = new StateGraph(MessagesAnnotation)
   .compile({ checkpointer: new SqlCheckpointSaver() });
 
 export async function answer(
-  ctx: restate.SessionContext,
+  ctx: restate.ActorContext,
   message: string,
   {
     seconds = slowSeconds(),
@@ -184,7 +184,7 @@ export async function answer(
 
 const roles: Record<string, string> = { human: 'user', ai: 'assistant', tool: 'tool' };
 
-export async function chat(ctx: restate.SessionContext, input: string | Turn) {
+export async function chat(ctx: restate.ActorContext, input: string | Turn) {
   const turn = turnOf(input);
   attempted(ctx.request.id, turn);
   const { text, ...options } = turn;
@@ -194,14 +194,14 @@ export async function chat(ctx: restate.SessionContext, input: string | Turn) {
 export const history = async (ctx: restate.ViewContext) =>
   (await messages(ctx.db)).map((m) => ({ role: roles[m.getType()] ?? m.getType(), text: m.text }));
 
-export const slowLangGraph = restate.sessionObject({
+export const slowLangGraph = restate.actor({
   name: 'SlowLangGraph',
   handlers: {
     chat,
     asked: async () => asked,
     attempts: async () => attempts,
     held: async () => held,
-    release: async (_ctx: restate.SessionContext, key: string) => release(key),
+    release: async (_ctx: restate.ActorContext, key: string) => release(key),
   },
   views: {
     history,

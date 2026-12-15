@@ -4,24 +4,24 @@ import { APICallError } from '@ai-sdk/provider';
 import type { Session } from '@opencode/core/session';
 import type { SessionMessage } from '@opencode/core/session/message';
 import type { Plugin } from '@opencode/plugin';
-import * as restate from '@restatedev/sessions';
-import { database } from '@restatedev/sessions/internal';
+import * as restate from '@restatedev/actors';
+import { database } from '@restatedev/actors/internal';
 import { ask, type OpenCodeOptions } from '@restatedev/agents/opencode';
 import { bootOpenCode } from '../src/opencode/host.ts';
 import { SpanTracker } from '../src/opencode/spans.ts';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { bankDyingIn, endOf, objectOf, type Span, until } from './attempt.ts';
+import { bankDyingIn, endOf, actorOf, type Span, until } from './attempt.ts';
 import { MODEL, script, scriptedFetch, scriptedPlugin, teller } from './fakes/opencode.ts';
 
-const bank = restate.sessionObject({ name: 'opencode_spans', handlers: {} });
-const books = restate.sessionObject({
+const bank = restate.actor({ name: 'opencode_spans', handlers: {} });
+const books = restate.actor({
   name: 'books',
   handlers: { transfer: async (_ctx, t: { from: number; to: number; amount: number }) => `moved ${t.amount}` },
 });
 const MODEL_SPAN = 'model scripted/scripted';
 
-function transferPlugin(ctx: restate.SessionContext, innerSpan = false): Plugin.Plugin {
+function transferPlugin(ctx: restate.ActorContext, innerSpan = false): Plugin.Plugin {
   return {
     id: 'test.transfer',
     async setup(plugin) {
@@ -48,7 +48,7 @@ function transferPlugin(ctx: restate.SessionContext, innerSpan = false): Plugin.
   };
 }
 
-function optionsOf(ctx: restate.SessionContext, extra: Plugin.Plugin[] = [], innerSpan = false): OpenCodeOptions {
+function optionsOf(ctx: restate.ActorContext, extra: Plugin.Plugin[] = [], innerSpan = false): OpenCodeOptions {
   return {
     config: { default_agent: 'build' },
     model: MODEL,
@@ -69,10 +69,10 @@ beforeEach(() => {
 
 async function runObservedTurn(withSpans: boolean) {
   script.requests.length = 0;
-  const { object, calls } = bankDyingIn(bank, []);
+  const { actor, calls } = bankDyingIn(bank, []);
   let commits = 0;
   const spans: Span[] = [];
-  const answer = await object.run(
+  const answer = await actor.run(
     'inv1',
     async (ctx) => {
       if (withSpans) return ask(ctx, optionsOf(ctx), 'Please move 5 from 1 to 2');
@@ -124,9 +124,9 @@ async function runObservedTurn(withSpans: boolean) {
 
 describe('OpenCode spans in a turn', () => {
   it('[T-47] records model and tool spans under the enclosing span; what a tool opens is beside its span', async () => {
-    const { object } = bankDyingIn(bank, []);
+    const { actor } = bankDyingIn(bank, []);
     const spans: Span[] = [];
-    const answer = await object.run(
+    const answer = await actor.run(
       'inv1',
       (ctx) => ctx.span('outer', () => ask(ctx, optionsOf(ctx, [], true), 'Please move 5 from 1 to 2')),
       { spans },
@@ -179,9 +179,9 @@ describe('OpenCode spans in a turn', () => {
         return () => reg.dispose();
       },
     };
-    const { object } = bankDyingIn(bank, []);
+    const { actor } = bankDyingIn(bank, []);
     const spans: Span[] = [];
-    const answer = await object.run('inv1', (ctx) => ask(ctx, optionsOf(ctx, [fastRetry]), 'Hello'), { spans }).result;
+    const answer = await actor.run('inv1', (ctx) => ask(ctx, optionsOf(ctx, [fastRetry]), 'Hello'), { spans }).result;
     expect(answer).toBe('Recovered');
     expect(spans).toEqual([{ name: MODEL_SPAN, failure: `${longDetail.slice(0, 1000)}…` }, { name: MODEL_SPAN }]);
   }, 30_000);
@@ -196,9 +196,9 @@ describe('OpenCode spans in a turn', () => {
           inModel.resolve();
           signal?.addEventListener('abort', () => reject(new Error('model aborted')), { once: true });
         });
-      const object = objectOf(bank, async () => undefined);
+      const actor = actorOf(bank, async () => undefined);
       const spans: Span[] = [];
-      const run = object.run('inv1', (ctx) => ask(ctx, optionsOf(ctx), 'Hello'), { spans });
+      const run = actor.run('inv1', (ctx) => ask(ctx, optionsOf(ctx), 'Hello'), { spans });
       await inModel.promise;
       run.cancel();
       await expect(run.result).rejects.toBeInstanceOf(restate.CancelledError);
@@ -231,9 +231,9 @@ describe('OpenCode spans in a turn', () => {
         return () => reg.dispose();
       },
     };
-    const object = objectOf(bank, async () => undefined);
+    const actor = actorOf(bank, async () => undefined);
     const spans: Span[] = [];
-    const run = object.run(
+    const run = actor.run(
       'inv1',
       (ctx) =>
         ask(
@@ -267,9 +267,9 @@ describe('OpenCode spans in a turn', () => {
         inModel.resolve();
         signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
       });
-    const object = objectOf(bank, async () => undefined);
+    const actor = actorOf(bank, async () => undefined);
     const spans: Span[] = [];
-    const run = object.run('inv1', (ctx) => ask(ctx, optionsOf(ctx), 'Hello'), { spans });
+    const run = actor.run('inv1', (ctx) => ask(ctx, optionsOf(ctx), 'Hello'), { spans });
     await inModel.promise;
     run.kill();
     await run.result.catch(() => {});
@@ -347,9 +347,9 @@ function fakePluginHost(throwOnHook?: number) {
 
 describe('SpanTracker event-ordering edge cases', () => {
   it('[T-47] closes an untied request span when step.failed or retry.scheduled arrives before step.started', async () => {
-    const object = objectOf(bank, async () => undefined);
+    const actor = actorOf(bank, async () => undefined);
     const spans: Span[] = [];
-    await object.run(
+    await actor.run(
       'inv1',
       async (ctx) => {
         const tracker = new SpanTracker(ctx);
@@ -379,9 +379,9 @@ describe('SpanTracker event-ordering edge cases', () => {
   });
 
   it('[T-47] keeps step.failed when a stream emits tool.called and step.streamed before failing', async () => {
-    const object = objectOf(bank, async () => undefined);
+    const actor = actorOf(bank, async () => undefined);
     const spans: Span[] = [];
-    await object.run(
+    await actor.run(
       'inv1',
       async (ctx) => {
         const tracker = new SpanTracker(ctx);
@@ -408,10 +408,10 @@ describe('SpanTracker event-ordering edge cases', () => {
   });
 
   it('[T-47] disposes earlier hooks and never subscribes to events if a hook registration throws in setup', async () => {
-    const object = objectOf(bank, async () => undefined);
+    const actor = actorOf(bank, async () => undefined);
     const fake = fakePluginHost(3);
     await expect(
-      object.run('inv1', async (ctx) => new SpanTracker(ctx).plugin().setup(fake.host as never)).result,
+      actor.run('inv1', async (ctx) => new SpanTracker(ctx).plugin().setup(fake.host as never)).result,
     ).rejects.toThrow('hook execute.after failed');
     expect(fake.state()).toEqual({ disposed: ['model.request', 'execute.before'], subscribed: false, returned: false });
   });

@@ -1,16 +1,16 @@
 // A tool of each integration kept alive and stopped by the attempt's stop
 // signal, offline, on the slow services' scripted models (test/slow*.ts).
 import { performance } from 'node:perf_hooks';
-import * as restate from '@restatedev/sessions';
+import * as restate from '@restatedev/actors';
 import { describe, expect, it } from 'vitest';
 import { answer as pi, slow } from './slow.ts';
 import { answer as langgraph, slowLangGraph } from './slow-langgraph.ts';
 import { answer as opencode, slowOpenCode } from './slow-opencode.ts';
 import { asked } from './fakes/slow.ts';
-import { objectOf, until } from './attempt.ts';
+import { actorOf, until } from './attempt.ts';
 
 type Answer = (
-  ctx: restate.SessionContext,
+  ctx: restate.ActorContext,
   message: string,
   options: { seconds: number; workSeconds?: number; heeds?: boolean; naps?: number },
 ) => Promise<string>;
@@ -23,10 +23,10 @@ const services: [string, { readonly name: string }, Answer][] = [
 
 const worked = (from: number) => asked.slice(from).filter((r) => r.text === '(work)');
 
-describe.each(services)('%s, a tool that works itself', (_name, object, answer) => {
+describe.each(services)('%s, a tool that works itself', (_name, actor, answer) => {
   it('is kept alive while it works, and answers once it is done: the model is asked twice', async () => {
     const from = asked.length;
-    const o = objectOf(object, async () => undefined);
+    const o = actorOf(actor, async () => undefined);
     const run = o.run('inv1', (ctx) => answer(ctx, 'First', { seconds: 0.05, workSeconds: 0.5 }));
     await until(() => worked(from).length > 0, 'the tool’s work');
     expect(o.open()).toBeGreaterThan(0);
@@ -37,7 +37,7 @@ describe.each(services)('%s, a tool that works itself', (_name, object, answer) 
 
   it('is stopped by a cancellation: its work ends as aborted at once, the turn with the CancelledError, and the next message is one request', async () => {
     const from = asked.length;
-    const o = objectOf(object, async () => undefined);
+    const o = actorOf(actor, async () => undefined);
     const first = o.run('inv1', (ctx) => answer(ctx, 'First', { seconds: 0.05, workSeconds: 30 }));
     await until(() => worked(from).length > 0, 'the tool’s work');
     expect(o.open()).toBeGreaterThan(0);
@@ -58,10 +58,10 @@ describe.each(services)('%s, a tool that works itself', (_name, object, answer) 
   }, 20_000);
 });
 
-describe.each(services)('%s, a tool whose attempt ends while it works', (_name, object, answer) => {
+describe.each(services)('%s, a tool whose attempt ends while it works', (_name, actor, answer) => {
   it('is stopped at once, and the retried attempt goes on with the turn and answers', async () => {
     const from = asked.length;
-    const o = objectOf(object, async () => undefined);
+    const o = actorOf(actor, async () => undefined);
     const first = o.run('inv1', (ctx) => answer(ctx, 'First', { seconds: 0.05, workSeconds: 30 }));
     await until(() => worked(from).length > 0, 'the tool’s work');
     const killed = performance.now();
@@ -77,7 +77,7 @@ describe.each(services)('%s, a tool whose attempt ends while it works', (_name, 
 describe('a tool that ignores its signal, cancelled while it works', () => {
   it('[C-4][A-20] pi: the tool runs to its end, and the turn then ends with the CancelledError', async () => {
     const from = asked.length;
-    const o = objectOf(slow, async () => undefined);
+    const o = actorOf(slow, async () => undefined);
     const first = o.run('inv1', (ctx) => pi(ctx, 'First', { seconds: 0.05, workSeconds: 0.5, heeds: false }));
     await until(() => worked(from).length > 0, 'the tool’s work');
     first.cancel();
@@ -91,7 +91,7 @@ describe('a tool that ignores its signal, cancelled while it works', () => {
 
   it('[C-5][A-23] LangGraph: the run ends with the CancelledError at once, and the tool’s function runs on to its end', async () => {
     const from = asked.length;
-    const o = objectOf(slowLangGraph, async () => undefined);
+    const o = actorOf(slowLangGraph, async () => undefined);
     const first = o.run('inv1', (ctx) => langgraph(ctx, 'First', { seconds: 0.05, workSeconds: 0.5, heeds: false }));
     await until(() => worked(from).length > 0, 'the tool’s work');
     first.cancel();
@@ -103,7 +103,7 @@ describe('a tool that ignores its signal, cancelled while it works', () => {
 
   it('[C-13] OpenCode (never reads signal): the turn ends with CancelledError at once, and the tool runs on', async () => {
     const from = asked.length;
-    const o = objectOf(slowOpenCode, async () => undefined);
+    const o = actorOf(slowOpenCode, async () => undefined);
     const first = o.run('inv1', (ctx) =>
       opencode(ctx, 'First', { seconds: 0.05, workSeconds: 0.5, heeds: false, readsSignal: false }),
     );
@@ -119,7 +119,7 @@ describe('a tool that ignores its signal, cancelled while it works', () => {
 
   it('[C-13] OpenCode (reads signal, ignores it): OpenCode waits for the tool to finish within its grace window, then ends cancelled', async () => {
     const from = asked.length;
-    const o = objectOf(slowOpenCode, async () => undefined);
+    const o = actorOf(slowOpenCode, async () => undefined);
     const first = o.run('inv1', (ctx) =>
       opencode(ctx, 'First', { seconds: 0.05, workSeconds: 0.5, heeds: false, readsSignal: true }),
     );
@@ -133,7 +133,7 @@ describe('a tool that ignores its signal, cancelled while it works', () => {
 describe('LangGraph, two tool calls of one reply', () => {
   it('[U-7] share the run scope while they work, and a cancellation stops both', async () => {
     const from = asked.length;
-    const o = objectOf(slowLangGraph, async () => undefined);
+    const o = actorOf(slowLangGraph, async () => undefined);
     const first = o.run('inv1', (ctx) => langgraph(ctx, 'First', { seconds: 0.05, workSeconds: 30, naps: 2 }));
     await until(() => worked(from).length === 2, 'both tools’ work');
     expect(o.open()).toBe(1);

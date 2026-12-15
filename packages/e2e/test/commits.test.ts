@@ -17,8 +17,8 @@
 // inactivity timeout, or when the invocation is paused; or the answer comes
 // after a cancellation.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import * as restate from '@restatedev/sessions';
-import { database, goAway, Vm } from '@restatedev/sessions/internal';
+import * as restate from '@restatedev/actors';
+import { database, goAway, Vm } from '@restatedev/actors/internal';
 import { admin, attach, call, callees, invocationOf, outcomes, query, send, serve, skip, until } from './restate.ts';
 
 /**
@@ -112,7 +112,7 @@ function unwrapVm(): void {
   prototype.notifyInput = notifyInput;
 }
 
-const commits = restate.sessionObject({
+const commits = restate.actor({
   name: 'Commits',
   schema: ['CREATE TABLE rows (id TEXT PRIMARY KEY)', 'CREATE TABLE t (b BLOB)'],
   handlers: {
@@ -121,7 +121,7 @@ const commits = restate.sessionObject({
      * the row first); on attempt 1 the attempt ends where `edge` says, while
      * the commit is in flight. Answers how many rows there are.
      */
-    edge: async (ctx: restate.SessionContext, edge: 'before' | 'after') => {
+    edge: async (ctx: restate.ActorContext, edge: 'before' | 'after') => {
       try {
         await ctx.db.transaction(async (tx) => {
           if (await tx.get('SELECT 1 FROM rows WHERE id = ?', [ctx.request.id])) {
@@ -144,7 +144,7 @@ const commits = restate.sessionObject({
      * A transaction that only sends, so its commit writes nothing; on attempt 1 the attempt ends where `end` says,
      * while the sends' group waits. Answers `sent`.
      */
-    sendOnly: async (ctx: restate.SessionContext, end: 'before' | 'after' | Taken) => {
+    sendOnly: async (ctx: restate.ActorContext, end: 'before' | 'after' | Taken) => {
       try {
         await ctx.db.transaction(async (tx) => {
           tx.send({ service: 'CommitsMailer', key: ctx.key, handler: 'notify', input: ctx.request.id });
@@ -160,15 +160,15 @@ const commits = restate.sessionObject({
       await ctx.db.values('SELECT 1');
       return 'sent';
     },
-    /** `n` commits of 3000 random bytes each into the database `side`, and a row of the object's own. */
-    fill: async (ctx: restate.SessionContext, n: number) => {
+    /** `n` commits of 3000 random bytes each into the database `side`, and a row of the actor's own. */
+    fill: async (ctx: restate.ActorContext, n: number) => {
       const side = database(ctx.db, 'side');
       await side.execute('CREATE TABLE IF NOT EXISTS t (b BLOB)');
       for (let i = 0; i < n; i++) await side.execute('INSERT INTO t VALUES (randomblob(3000))');
       await ctx.db.execute("INSERT INTO t VALUES ('own')");
     },
-    /** The rows of `side` and of the object's own `t`, and that every row of `side` reads back whole. */
-    counts: async (ctx: restate.SessionContext) => {
+    /** The rows of `side` and of the actor's own `t`, and that every row of `side` reads back whole. */
+    counts: async (ctx: restate.ActorContext) => {
       const side = database(ctx.db, 'side');
       const [[sideRows, whole]] = (await side.values('SELECT count(*), sum(length(b) = 3000) FROM t')) as [
         [number, number],
@@ -177,7 +177,7 @@ const commits = restate.sessionObject({
       return { sideRows, whole, own };
     },
     /** One transaction of `mib` rows of 1 MiB of random bytes, with a send. */
-    big: async (ctx: restate.SessionContext, mib: number) => {
+    big: async (ctx: restate.ActorContext, mib: number) => {
       await ctx.db.transaction(async (tx) => {
         for (let i = 0; i < mib; i++) await tx.execute('INSERT INTO t VALUES (randomblob(1048576))');
         tx.send({ service: 'CommitsMailer', key: ctx.key, handler: 'notify', input: 'big' });
@@ -193,7 +193,7 @@ const mailer = restate.object({
   handlers: { notify: async (_ctx: restate.ObjectContext, what: string) => what },
 });
 
-/** The object's system state keys of `key` (its database), with their sizes. */
+/** The actor's system state keys of `key` (its database), with their sizes. */
 const stateOf = (key: string) =>
   query<{ key: string; size: number }>(
     `SELECT key, octet_length(value) AS size FROM sys_object_state WHERE service_name = 'Commits' AND service_key = '${key}'`,
@@ -299,7 +299,7 @@ describe.skipIf(skip)('commits at their edges, on the VM, against a Restate serv
       // Collection deleted what they cover: the tail of the first commits, and the first checkpoints' manifests.
       firstTailsCollected: Math.min(...tails) > 1 && tails.length < Math.max(...tails),
       manifestsCollected: manifests.length < packs.size,
-      // The object's own database is under keys of its own, which the other's collection left.
+      // The actor's own database is under keys of its own, which the other's collection left.
       ownKept: own.length > 0,
       apart: keys.every((k) => k.includes('/db/side/') || !k.includes('/db/')),
     };
@@ -317,7 +317,7 @@ describe.skipIf(skip)('commits at their edges, on the VM, against a Restate serv
     expect(await outcomes(id)).toEqual(['returned']);
     const sent = (await callees(id)).filter((c) => c.target === 'CommitsMailer/big/notify');
     expect(sent).toHaveLength(1);
-    // More than the 8 MiB an atomic group carries reached the object's state in that one commit.
+    // More than the 8 MiB an atomic group carries reached the actor's state in that one commit.
     const stored = (await stateOf('big')).reduce((total, s) => total + s.size, 0);
     expect(stored).toBeGreaterThan(8 << 20);
   });

@@ -1,7 +1,7 @@
 /**
- * 09 · pi on a session object
+ * 09 · pi on an actor
  *
- * An assistant for every wallet: a session object of its own, `assistant`,
+ * An assistant for every wallet: an actor of its own, `assistant`,
  * one per user, that answers with pi-durable, an agent harness that keeps
  * its conversation in storage you give it. Here the storage is the key's
  * database, so the assistant remembers what you said in the last message,
@@ -32,7 +32,7 @@
  * - If an invocation is killed mid-turn and never retried, pi finishes that
  *   run when the next message arrives, rerunning its `replay: 'safe'` tool
  *   call under the same call id. So the tool's idempotency key uses the
- *   session's key and the call id (`${ctx.key}:${callId}`), which stay the
+ *   actor's key and the call id (`${ctx.key}:${callId}`), which stay the
  *   same in every invocation, and the money arrives once.
  *
  * `history` reads the conversation through `messages`, which opens a read-only
@@ -47,7 +47,7 @@
  *   curl localhost:8080/assistant/alice/chat --json '"How much did you put in?"'          # the same conversation
  *   curl -X POST localhost:8080/assistant/alice/history
  */
-import * as restate from '@restatedev/sessions';
+import * as restate from '@restatedev/actors';
 import { contentText } from '@earendil-works/pi-ai';
 import { createModels } from '@earendil-works/pi-ai/models';
 import { openaiProvider } from '@earendil-works/pi-ai/providers/openai';
@@ -59,7 +59,7 @@ const balanceOf = async (db: restate.DatabaseReader) =>
   (await db.get<{ balance: number }>('SELECT coalesce(sum(amount), 0) AS balance FROM entries'))?.balance ?? 0;
 
 // The wallet of 08, trimmed to its deposits.
-const wallet = restate.sessionObject({
+const wallet = restate.actor({
   name: 'wallet',
   schema: [
     'CREATE TABLE entries (amount INTEGER NOT NULL)',
@@ -83,14 +83,14 @@ const wallet = restate.sessionObject({
 });
 
 /** The assistant's tool: deposits into the user's wallet, through `ctx`. */
-const deposit = (ctx: restate.SessionContext) =>
+const deposit = (ctx: restate.ActorContext) =>
   defineTool({
     name: 'deposit',
     description: "Put an amount of money into the user's wallet.",
     parameters: obj({ amount: int({ minimum: 1 }) }),
     replay: 'safe',
     execute: async ({ amount }, { callId }) => {
-      // The session's key and the call id: the same in every invocation that runs or resumes this call.
+      // The actor's key and the call id: the same in every invocation that runs or resumes this call.
       const id = `${ctx.key}:${callId}`;
       // Only a wait on the wallet: the attempt may be suspended on it, rather than kept alive.
       const balance = await ctx.suspendable(() =>
@@ -108,9 +108,9 @@ const agent = {
   model: { provider: 'openai', modelId: 'gpt-6-sol' },
   instructions: 'You look after a wallet. Answer briefly.',
 };
-const pi = (ctx: restate.SessionContext) => ({ models, agent, tools: [deposit(ctx)] });
+const pi = (ctx: restate.ActorContext) => ({ models, agent, tools: [deposit(ctx)] });
 
-const assistant = restate.sessionObject({
+const assistant = restate.actor({
   name: 'assistant',
   handlers: {
     // Once per invocation: a retry finds this message again, by the request's id.

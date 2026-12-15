@@ -6,7 +6,7 @@
 //
 // A tag is an id in square brackets at the start of a test's title (several,
 // as `[S-3][T-2]`) or of a real-server check's label (as `[S-3, T-2]`; `|` and
-// `/` also separate ids). The titles are those of packages/sessions/test and
+// `/` also separate ids). The titles are those of packages/actors/test and
 // packages/agents/test; the labels those of packages/e2e/*.ts and the titles of
 // packages/e2e/test/*.test.ts (a real server in a container). Both are read from
 // the sources, as string literals that begin with a tag. This file holds none.
@@ -144,7 +144,7 @@ function tagsIn(files: string[], name: (path: string) => string): Tag[] {
 /** The tags of the unit tests, and of the real-server checks. */
 export function collectTags() {
   const unit = tagsIn(
-    [...sources(join(PACKAGES, 'sessions', 'test')), ...sources(join(PACKAGES, 'agents', 'test'))],
+    [...sources(join(PACKAGES, 'actors', 'test')), ...sources(join(PACKAGES, 'agents', 'test'))],
     (path) => relative(PACKAGES, path),
   );
   const e2e = join(PACKAGES, 'e2e');

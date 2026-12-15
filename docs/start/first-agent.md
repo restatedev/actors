@@ -1,8 +1,8 @@
 # Your first agent turn
 
-An agent on a session object is a handler that calls an integration's `ask`. The framework keeps the conversation in
+An agent on an actor is a handler that calls an integration's `ask`. The framework keeps the conversation in
 the key's database, so each key is a conversation of its own, and a retried attempt resumes the turn from what was
-stored. This page runs an assistant on pi, in the project of [your first session object](first-session.md).
+stored. This page runs an assistant on pi, in the project of [your first actor](first-actor.md).
 [Choose an integration](../integrations/overview.md) compares pi with LangGraph and OpenCode.
 
 ## Write the assistant
@@ -12,7 +12,7 @@ Save this as `assistant.ts`:
 <!-- from: packages/examples/docs/first-agent.ts#program -->
 
 ```ts
-import * as restate from '@restatedev/sessions';
+import * as restate from '@restatedev/actors';
 import { createModels } from '@earendil-works/pi-ai/models';
 import { openaiProvider } from '@earendil-works/pi-ai/providers/openai';
 import { ask, messages } from '@restatedev/agents/pi';
@@ -21,7 +21,7 @@ const models = createModels();
 models.setProvider(openaiProvider());
 const options = { models, agent: { model: { provider: 'openai', modelId: 'gpt-6-sol' } } };
 
-const assistant = restate.sessionObject({
+const assistant = restate.actor({
   name: 'assistant',
   handlers: {
     chat: (ctx, message: string) => ask(ctx, options, message),
@@ -46,7 +46,7 @@ npm install @restatedev/agents @earendil-works/pi-ai@~1.8.0 @earendil-works/pi-d
 OPENAI_API_KEY=… node assistant.ts
 ```
 
-With Restate running as in [your first session object](first-session.md#run-it), register the service, then talk to
+With Restate running as in [your first actor](first-actor.md#run-it), register the service, then talk to
 two keys:
 
 ```sh
@@ -82,7 +82,7 @@ sequenceDiagram
 - `ask` names the message by the invocation id, the same on every attempt. A retry finds it, and resumes the turn
   from what was stored instead of starting another.
 - It keeps the attempt alive while the model answers, and a cancellation stops the request in flight
-  ([long work](../sessions/long-work.md)).
+  ([long work](../actors/long-work.md)).
 - Each model request is a span in Restate's UI, on the invocation's page.
 
 A client that may send the same message twice, as two invocations, gives it an id of its own:

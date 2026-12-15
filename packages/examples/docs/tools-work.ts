@@ -5,7 +5,7 @@
  *
  *   OPENAI_API_KEY=… node docs/tools-work.ts
  */
-import * as restate from '@restatedev/sessions';
+import * as restate from '@restatedev/actors';
 import { createModels } from '@earendil-works/pi-ai/models';
 import { openaiProvider } from '@earendil-works/pi-ai/providers/openai';
 import { defineTool } from '@earendil-works/pi-durable';
@@ -91,11 +91,11 @@ const piOptions = {
 const llm = new ChatOpenAI({ model: 'gpt-6-sol', useResponsesApi: true });
 const langGraphApp = createReactAgent({ llm, tools: [langGraphReadPage], checkpointer: new SqlCheckpointSaver() });
 
-const piReader = restate.sessionObject({
+const piReader = restate.actor({
   name: 'pi_reader',
   handlers: { chat: (ctx, message: string) => piAsk(ctx, piOptions, message) },
 });
-const langGraphReader = restate.sessionObject({
+const langGraphReader = restate.actor({
   name: 'langgraph_reader',
   handlers: { chat: (ctx, message: string) => langGraphAsk(ctx, langGraphApp, message) },
 });
@@ -108,7 +108,7 @@ const openCodeOptions: OpenCodeOptions = {
   agent: 'build',
   plugins: [openCodeReadPage],
 };
-const openCodeReader = restate.sessionObject({
+const openCodeReader = restate.actor({
   name: 'opencode_reader',
   handlers: { chat: (ctx, message: string) => openCodeAsk(ctx, openCodeOptions, message) },
 });

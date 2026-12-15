@@ -1,11 +1,11 @@
-// A saga written as a session object, against a real Restate server: its
+// A saga written as an actor, against a real Restate server: its
 // progress lives in `ctx.db`, every attempt resumes from what is stored, and a
 // cancellation or a terminal failure compensates the steps that may have
 // happened, in reverse, with idempotency keys of their own. The calls it made
 // are read from Restate (`sys_invocation`).
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import * as restate from '@restatedev/sessions';
-import { CancelledError, TerminalError } from '@restatedev/sessions';
+import * as restate from '@restatedev/actors';
+import { CancelledError, TerminalError } from '@restatedev/actors';
 import {
   admin,
   attach,
@@ -45,11 +45,11 @@ const HAPPENED: Record<string, string[]> = {
 /** What `place` caught, by class, on each attempt, by order. */
 const caught = new Map<string, string[]>();
 
-const orders = restate.sessionObject({
+const orders = restate.actor({
   name: 'Orders',
   schema: ['CREATE TABLE orders (id TEXT PRIMARY KEY, status TEXT NOT NULL, undo TEXT)'],
   handlers: {
-    place: async (ctx: restate.SessionContext) => {
+    place: async (ctx: restate.ActorContext) => {
       const id = ctx.key;
       // The same on every attempt: a repeated call reaches the invocation the
       // first attempt started.
@@ -161,7 +161,7 @@ async function placing(key: string, hold: string[] = []): Promise<string> {
 
 const heldStep = (name: string) => until(`the held step ${name}`, () => held.has(name));
 
-describe.skipIf(skip)('a saga in a session object, against a Restate server', () => {
+describe.skipIf(skip)('a saga in an actor, against a Restate server', () => {
   let close: () => Promise<void>;
   beforeAll(async () => {
     ({ close } = await serve([orders, inventory, payments]));

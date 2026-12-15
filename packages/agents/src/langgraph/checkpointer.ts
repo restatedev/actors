@@ -15,21 +15,21 @@ import {
   type PendingWrite,
   type SerializerProtocol,
 } from '@langchain/langgraph-checkpoint';
-import type { Database, DatabaseReader, SessionContext, SqlValue } from '@restatedev/sessions';
+import type { Database, DatabaseReader, ActorContext, SqlValue } from '@restatedev/actors';
 
-/** Key under `config.configurable` carrying the run's `SessionContext` (invisible to JSON/Object.entries/metadata). */
+/** Key under `config.configurable` carrying the run's `ActorContext` (invisible to JSON/Object.entries/metadata). */
 export const CONTEXT = Symbol.for('@restatedev/agents/langgraph/context');
 
 const ctxOf = (config?: { configurable?: object }) =>
-  config?.configurable ? (config.configurable as { [CONTEXT]?: SessionContext })[CONTEXT] : undefined;
+  config?.configurable ? (config.configurable as { [CONTEXT]?: ActorContext })[CONTEXT] : undefined;
 
 /**
- * Read the current invocation's `SessionContext` from a tool's or node's run config. A tool or node that starts once
+ * Read the current invocation's `ActorContext` from a tool's or node's run config. A tool or node that starts once
  * its run was stopped gets none: it throws the stop's reason, so nothing acts after a cancellation.
  */
-export function sessionContext(config?: { configurable?: object; signal?: AbortSignal }): SessionContext {
+export function actorContext(config?: { configurable?: object; signal?: AbortSignal }): ActorContext {
   const ctx = ctxOf(config);
-  if (!ctx) throw new Error('sessionContext: no session context in config; run through ask() or runConfig()');
+  if (!ctx) throw new Error('actorContext: no actor context in config; run through ask() or runConfig()');
   if (config?.signal?.aborted) throw config.signal.reason ?? new Error('Aborted');
   return ctx;
 }
@@ -80,7 +80,7 @@ const sortWrites = (rows: WriteRow[]) =>
     .toSorted((a, b) => compareWritesSortKeys(a.key, b.key))
     .map(({ row }) => row);
 
-/** LangGraph checkpointer backed by the run's session database (or an explicit database for direct reads/deletes). */
+/** LangGraph checkpointer on the database of the run's actor (or an explicit database for direct reads/deletes). */
 export class SqlCheckpointSaver extends BaseCheckpointSaver {
   readonly #db: Database | DatabaseReader | undefined;
   readonly #ready = new WeakMap<Database | DatabaseReader, Promise<void>>();

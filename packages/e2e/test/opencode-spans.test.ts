@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { APICallError } from '@ai-sdk/provider';
 import type { Plugin } from '@opencode/plugin';
-import * as restate from '@restatedev/sessions';
+import * as restate from '@restatedev/actors';
 import { ask, messages, type OpenCodeOptions } from '@restatedev/agents/opencode';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
@@ -19,9 +19,9 @@ const baseOptions: OpenCodeOptions = {
   fetch: scriptedFetch,
 };
 
-const spanStock = restate.sessionObject({
+const spanStock = restate.actor({
   name: 'OpenCodeSpanStock',
-  handlers: { count: async (_ctx: restate.SessionContext, sku: string) => `${sku}: 7 in stock` },
+  handlers: { count: async (_ctx: restate.ActorContext, sku: string) => `${sku}: 7 in stock` },
 });
 
 const spanHeld = restate.object({
@@ -35,7 +35,7 @@ const spanHeld = restate.object({
   },
 });
 
-function toolsOf(ctx: restate.SessionContext): Plugin.Plugin {
+function toolsOf(ctx: restate.ActorContext): Plugin.Plugin {
   return {
     id: 'e2e.spans.tools',
     async setup(plugin) {
@@ -79,11 +79,11 @@ function toolsOf(ctx: restate.SessionContext): Plugin.Plugin {
 
 const toolCall = (name: string) => ({ call: { id: `call_${randomUUID()}`, name, input: { sku: 'A7' } } });
 
-const openCodeSpans = restate.sessionObject({
+const openCodeSpans = restate.actor({
   name: 'OpenCodeSpans',
   schema: ['CREATE TABLE notes (sku TEXT NOT NULL)'],
   handlers: {
-    chat: async (ctx: restate.SessionContext, message: string) => {
+    chat: async (ctx: restate.ActorContext, message: string) => {
       script.response = 'streams';
       script.lead = undefined;
       script.reply = ({ prompt }) => {
@@ -106,7 +106,7 @@ const openCodeSpans = restate.sessionObject({
       };
       return ask(ctx, { ...baseOptions, plugins: [scriptedPlugin, toolsOf(ctx)] }, message);
     },
-    history: async (ctx: restate.SessionContext) => (await messages(ctx, baseOptions)).map((m) => m.type),
+    history: async (ctx: restate.ActorContext) => (await messages(ctx, baseOptions)).map((m) => m.type),
   },
 });
 

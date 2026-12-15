@@ -12,7 +12,7 @@ import {
   ROOT_CONVERSATION_ID,
   type ToolRegistration,
 } from '@earendil-works/pi-durable';
-import * as restate from '@restatedev/sessions';
+import * as restate from '@restatedev/actors';
 import { openStorage } from './storage.ts';
 
 export { openStorage, SqlDatabase } from './storage.ts';
@@ -51,7 +51,7 @@ export interface AskOptions {
 }
 
 /** Telemetry adapter that observes pi's model requests and tool calls as Restate spans. */
-export function spans(ctx: restate.SessionContext, signal?: AbortSignal): TelemetryContext {
+export function spans(ctx: restate.ActorContext, signal?: AbortSignal): TelemetryContext {
   const open = (name: string) => {
     const done = Promise.withResolvers<void>();
     ctx.span(name, () => done.promise).catch(() => undefined);
@@ -183,7 +183,7 @@ async function turn(
 
 /** Run one retry-safe turn on pi's root conversation and return the answer's text. */
 export function ask<Tool extends ToolRegistration = ToolRegistration>(
-  ctx: restate.SessionContext,
+  ctx: restate.ActorContext,
   options: PiOptions<Tool>,
   message: string,
   askOptions?: AskOptions,
@@ -246,7 +246,7 @@ export function ask<Tool extends ToolRegistration = ToolRegistration>(
 
 /** Read the root conversation's messages (`[]` before its first turn) without resuming any work. */
 export async function messages<Tool extends ToolRegistration = ToolRegistration>(
-  ctx: restate.SessionContext,
+  ctx: restate.ActorContext,
   options: PiOptions<Tool>,
 ): Promise<readonly Message[]> {
   const { tools: _tools, agent: _agent, context = BACKGROUND_CONTEXT, ...open } = options;

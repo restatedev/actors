@@ -1,8 +1,8 @@
 // pi-durable's storage conformance suite and facade checks on @restatedev/agents/pi.
 import { registerStorageConformance } from '@earendil-works/pi-durable/testing';
-import { asDatabase, open } from '@restatedev/sessions/internal';
+import { asDatabase, open } from '@restatedev/actors/internal';
 import { describe, expect, it } from 'vitest';
-import { memoryStore } from '@restatedev/sessions/test/support';
+import { memoryStore } from '@restatedev/actors/test/support';
 import { openStorage, SqlDatabase } from '@restatedev/agents/pi';
 
 let n = 0;
@@ -59,6 +59,6 @@ describe('SqlDatabase', () => {
   });
 });
 
-registerStorageConformance({ describe, expect, it }, '@restatedev/sessions', (use) =>
+registerStorageConformance({ describe, expect, it }, '@restatedev/actors', (use) =>
   withDb('conformance', memoryStore(), async (db) => use(await openStorage(asDatabase(db)))),
 );

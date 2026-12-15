@@ -1,6 +1,6 @@
 # OpenCode
 
-This page shows how to run OpenCode (`@opencode/core` 2.4.5) on a session object with `ask` and `messages`: its turns,
+This page shows how to run OpenCode (`@opencode/core` 2.4.5) on an actor with `ask` and `messages`: its turns,
 each under a request id, its history in a handler, its tools, what OpenCode sees of the machine, and what a crash, a
 retry, a suspension and a cancellation do to an OpenCode turn. The code on this page is one file you can run,
 [`packages/examples/docs/opencode-teller.ts`](../../packages/examples/docs/opencode-teller.ts); its top comment has the
@@ -17,23 +17,23 @@ curl localhost:8080/books/main/moves    # each transfer, recorded once
 
 ## Install
 
-In your project, install `@restatedev/agents` with `@restatedev/sessions` and OpenCode's packages, at exactly these
+In your project, install `@restatedev/agents` with `@restatedev/actors` and OpenCode's packages, at exactly these
 versions:
 
 ```sh
-npm install @restatedev/agents @restatedev/sessions @opencode/core@2.4.5 @opencode/plugin@2.4.5 @opencode/server@2.4.5 effect@4.1.0 zod
+npm install @restatedev/agents @restatedev/actors @opencode/core@2.4.5 @opencode/plugin@2.4.5 @opencode/server@2.4.5 effect@4.1.0 zod
 ```
 
 `@opencode/sdk`, pi's packages and LangGraph's packages are not needed: each framework is an optional peer of
 `@restatedev/agents`.
 
 Restate runs from its image, and the service is registered as in getting started
-([run it](../start/first-session.md#run-it)).
+([run it](../start/first-actor.md#run-it)).
 
 ## The model's key
 
 OpenCode reads provider credentials from the configuration you pass, resolving `{env:...}` placeholders from the
-environment of the process that serves the session object, not from Restate. Set `OPENAI_API_KEY` (or your provider's
+environment of the process that serves the actor, not from Restate. Set `OPENAI_API_KEY` (or your provider's
 variable) where you start the service:
 
 ```sh
@@ -172,7 +172,7 @@ OpenCode tools are registered through plugins (`plugins: (ctx) => [...]`), which
 <!-- from: packages/examples/docs/opencode-teller.ts#tool -->
 
 ```ts
-const transfer = (ctx: restate.SessionContext): Plugin.Plugin => ({
+const transfer = (ctx: restate.ActorContext): Plugin.Plugin => ({
   id: 'teller.tools',
   async setup(plugin) {
     const reg = await plugin.tool.transform((editor) => {
@@ -294,7 +294,7 @@ Observed under `strace` on Linux, OpenCode 2.4.5's runtime still performs these 
 | `config`  | no       | OpenCode configuration object (`provider`, `default_agent`, …), inline.                                                                                                                                                                                                                                                  |
 | `model`   | no       | `{ providerID, id }` passed when `ses_main` is created on the key's first turn; a key keeps it afterwards.                                                                                                                                                                                                               |
 | `agent`   | no       | Agent name passed when `ses_main` is created on the key's first turn; a key keeps it afterwards.                                                                                                                                                                                                                         |
-| `plugins` | no       | `Plugin.Plugin[]` or `(ctx: restate.SessionContext) => Plugin.Plugin[]`.                                                                                                                                                                                                                                                 |
+| `plugins` | no       | `Plugin.Plugin[]` or `(ctx: restate.ActorContext) => Plugin.Plugin[]`.                                                                                                                                                                                                                                                   |
 | `fetch`   | no       | Custom `fetch` wrapped with the host's abort signal for HTTP provider requests (default `globalThis.fetch`). OpenCode's OpenAI provider defaults to WebSocket (`transport: 'websocket'`), which connects directly via `ws` and bypasses `fetch` unless OpenCode falls back to HTTP or `transport: 'http'` is configured. |
 
 ## Exactly

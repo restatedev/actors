@@ -1,15 +1,15 @@
-// Test only: a plain session object running pi natively through @restatedev/agents/pi
+// Test only: a plain actor running pi natively through @restatedev/agents/pi
 // (`ask`, `messages`, `openStorage`), whose model takes SLOW_SECONDS (default 75) to answer.
 // With NO_KEEPALIVE=1 (opened by hand without `ctx.stoppable`), Restate shuts the attempt
 // down mid-request and runs it again from the start.
-import * as restate from '@restatedev/sessions';
+import * as restate from '@restatedev/actors';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { contentText, type Models } from '@earendil-works/pi-ai';
 import { createModels } from '@earendil-works/pi-ai/models';
 import { fauxProvider } from '@earendil-works/pi-ai/providers/faux';
 import { createRegistry, defineExtension, defineTool, Harness } from '@earendil-works/pi-durable';
 import { obj } from '@earendil-works/pi-schema';
-import { serveIfMain } from '@restatedev/sessions/test/faults';
+import { serveIfMain } from '@restatedev/actors/test/faults';
 import { ask, messages, openStorage } from '@restatedev/agents/pi';
 import { callTools, say, textOf, unavailable } from './fakes/pi.ts';
 import {
@@ -64,7 +64,7 @@ function slowModels(seconds: number, toolSeconds: number | undefined, naps = 1, 
 export const slowTool = napper('SlowTool');
 
 function napTool(
-  ctx: restate.SessionContext,
+  ctx: restate.ActorContext,
   toolSeconds = 0,
   workSeconds: number | undefined,
   heeds: boolean,
@@ -89,7 +89,7 @@ function napTool(
 }
 
 async function configureRoot(
-  ctx: restate.SessionContext,
+  ctx: restate.ActorContext,
   models: Models,
   agent: { model: { provider: string; modelId: string } },
 ) {
@@ -106,7 +106,7 @@ async function configureRoot(
 }
 
 export async function answer(
-  ctx: restate.SessionContext,
+  ctx: restate.ActorContext,
   message: string,
   {
     seconds = slowSeconds(),
@@ -176,30 +176,30 @@ export async function answer(
 
 const emptyModels = createModels();
 
-export async function chat(ctx: restate.SessionContext, input: string | Turn) {
+export async function chat(ctx: restate.ActorContext, input: string | Turn) {
   const turn = turnOf(input);
   attempted(ctx.request.id, turn);
   const { text, ...options } = turn;
   return answer(ctx, text, options);
 }
 
-export const history = async (ctx: restate.SessionContext) =>
+export const history = async (ctx: restate.ActorContext) =>
   (await messages(ctx, { models: emptyModels })).flatMap((m) =>
     m.role === 'user' || m.role === 'assistant' || m.role === 'toolResult'
       ? [{ role: m.role === 'toolResult' ? 'tool' : m.role, text: contentText(m.content, '') }]
       : [],
   );
 
-export const slow = restate.sessionObject({
+export const slow = restate.actor({
   name: 'Slow',
   handlers: {
     chat,
     asked: async () => asked,
     attempts: async () => attempts,
     held: async () => held,
-    release: async (_ctx: restate.SessionContext, key: string) => release(key),
+    release: async (_ctx: restate.ActorContext, key: string) => release(key),
     history,
-    twice: async (ctx: restate.SessionContext) => {
+    twice: async (ctx: restate.ActorContext) => {
       const tool = ctx.rpc(slowTool, ctx.key, { idempotencyKey: `${ctx.request.id}:twice` });
       return [await tool.nap(0.2), await tool.nap(0.4)];
     },

@@ -1,14 +1,14 @@
-// docs/applications/testing.md: a session object's handler, run attempt by attempt
+// docs/applications/testing.md: an actor's handler, run attempt by attempt
 // without Restate, over its state in memory.
 // #region imports
-import type * as restate from '@restatedev/sessions';
-import { invoke, Stop, type AttemptHost, type Store } from '@restatedev/sessions/internal';
+import type * as restate from '@restatedev/actors';
+import { invoke, Stop, type AttemptHost, type Store } from '@restatedev/actors/internal';
 import { expect, test } from 'vitest';
 import { points } from './testing.ts';
 // #endregion
 
 // #region host
-/** One attempt of invocation `id` on key `key` of `points`, over `state`, the object's state. */
+/** One attempt of invocation `id` on key `key` of `points`, over `state`, the actor's state. */
 function attempt(state: Map<string, Uint8Array>, id: string, key = 'alice'): AttemptHost {
   const store: Store = {
     get: async (name) => state.get(name),
@@ -20,7 +20,7 @@ function attempt(state: Map<string, Uint8Array>, id: string, key = 'alice'): Att
   const request = { id, target: { service: points.name, key }, attempt: 1, attemptCompletedSignal: signal };
   return {
     key,
-    request: request as unknown as restate.SessionRequest,
+    request: request as unknown as restate.ActorRequest,
     stop: new Stop(),
     store,
     call: () => {

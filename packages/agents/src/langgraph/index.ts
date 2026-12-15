@@ -3,10 +3,10 @@ import { ContextOverflowError } from '@langchain/core/errors';
 import { type AIMessage, type BaseMessage, HumanMessage, ToolMessage } from '@langchain/core/messages';
 import type { RunnableConfig } from '@langchain/core/runnables';
 import { EmptyInputError, GraphRecursionError, InvalidUpdateError, type StateSnapshot } from '@langchain/langgraph';
-import * as restate from '@restatedev/sessions';
-import { CONTEXT, SqlCheckpointSaver, sessionContext } from './checkpointer.ts';
+import * as restate from '@restatedev/actors';
+import { CONTEXT, SqlCheckpointSaver, actorContext } from './checkpointer.ts';
 
-export { SqlCheckpointSaver, sessionContext };
+export { SqlCheckpointSaver, actorContext };
 
 const CUT_OFF = 'This tool call was cancelled before it finished.';
 const RETRYABLE_4XX = new Set([408, 409, 425, 429]);
@@ -23,13 +23,13 @@ class SpanHandler extends BaseCallbackHandler {
   name = 'restate-spans';
   // Awaited so each span opens before its step runs and ends before the step returns.
   override awaitHandlers = true;
-  readonly #ctx: restate.SessionContext;
+  readonly #ctx: restate.ActorContext;
   readonly #signal: AbortSignal | undefined;
   readonly #open = new Map<string, (failure?: string) => void>();
   #closed = false;
   readonly llmErrors = new Set<unknown>();
 
-  constructor(ctx: restate.SessionContext, signal?: AbortSignal) {
+  constructor(ctx: restate.ActorContext, signal?: AbortSignal) {
     super();
     this.#ctx = ctx;
     this.#signal = signal;
@@ -157,9 +157,9 @@ class SpanHandler extends BaseCallbackHandler {
   }
 }
 
-/** Run config for a compiled graph: thread, session context, sync durability, stop signal, and spans. */
+/** Run config for a compiled graph: thread, actor context, sync durability, stop signal, and spans. */
 export function runConfig(
-  ctx: restate.SessionContext,
+  ctx: restate.ActorContext,
   options?: { thread?: string; signal?: AbortSignal },
 ): RunnableConfig & { durability: 'sync'; callbacks: BaseCallbackHandler[] } {
   const configurable = { thread_id: options?.thread ?? 'main', [CONTEXT]: ctx };
@@ -222,7 +222,7 @@ function lastMessageText(msgs: BaseMessage[]): string {
 
 /** Run one retry-safe turn on `app` and return the text of the run's last message. */
 export async function ask(
-  ctx: restate.SessionContext,
+  ctx: restate.ActorContext,
   app: {
     getState(config: RunnableConfig): Promise<StateSnapshot>;
     invoke(input: { messages: BaseMessage[] } | null, config: RunnableConfig): Promise<{ messages: BaseMessage[] }>;

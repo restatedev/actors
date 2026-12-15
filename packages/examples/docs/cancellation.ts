@@ -1,5 +1,5 @@
 /**
- * docs/sessions/cancellation.md: a handler that records its cancellation, a
+ * docs/actors/cancellation.md: a handler that records its cancellation, a
  * view that cancels it (a Stop button), and a handler that decides itself how
  * a cancellation ends it.
  *
@@ -8,7 +8,7 @@
  *   curl localhost:8080/shop/alice/stop --json '"inv_…"'        # that id: the checkout ends cancelled
  */
 import { setTimeout } from 'node:timers/promises';
-import * as restate from '@restatedev/sessions';
+import * as restate from '@restatedev/actors';
 
 const payments = restate.service({
   name: 'payments',
@@ -26,7 +26,7 @@ async function polish(word: string) {
 }
 
 // #region compensate
-async function checkout(ctx: restate.SessionContext, amount: number) {
+async function checkout(ctx: restate.ActorContext, amount: number) {
   // The checkout's row, under its invocation id: the Stop view cancels only a checkout it finds without a receipt.
   await ctx.db.execute('INSERT OR IGNORE INTO checkouts (id) VALUES (?)', [ctx.request.id]);
   try {
@@ -57,7 +57,7 @@ async function stop(ctx: restate.ViewContext, invocationId: string) {
 const draft = {
   // A cancellation only aborts the stop signal: the handler decides how it ends.
   explicitCancellation: true,
-  handler: async (ctx: restate.SessionContext, text: string) => {
+  handler: async (ctx: restate.ActorContext, text: string) => {
     const words: string[] = [];
     await ctx.stoppable(async (signal) => {
       for (const word of text.split(' ')) {
@@ -72,7 +72,7 @@ const draft = {
 };
 // #endregion
 
-const shop = restate.sessionObject({
+const shop = restate.actor({
   name: 'shop',
   schema: [
     'CREATE TABLE checkouts (id TEXT PRIMARY KEY, receipt TEXT)',

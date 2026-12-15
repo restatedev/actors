@@ -1,6 +1,6 @@
 # pi
 
-This page shows how to run a pi-durable agent on a session object with
+This page shows how to run a pi-durable agent on an actor with
 `openStorage`, `ask`, `messages` and `spans`: its turns, each under a request
 id, its history, its tools, and opening pi's Harness directly. It also says what
 a crash, a retry and a cancellation do to a pi turn. The code on this page is
@@ -18,11 +18,11 @@ curl localhost:8080/books/main/moves    # each transfer, recorded once
 
 ## Install
 
-In your project, install `@restatedev/agents` with `@restatedev/sessions` and
+In your project, install `@restatedev/agents` with `@restatedev/actors` and
 pi's packages:
 
 ```sh
-npm install @restatedev/agents @restatedev/sessions @earendil-works/pi-durable@~1.8.0 @earendil-works/pi-ai@~1.8.0 @earendil-works/chord@~1.8.0
+npm install @restatedev/agents @restatedev/actors @earendil-works/pi-durable@~1.8.0 @earendil-works/pi-ai@~1.8.0 @earendil-works/chord@~1.8.0
 ```
 
 The tool below builds its parameters with `@earendil-works/pi-schema`;
@@ -30,12 +30,12 @@ install it too if you import it, at the same version:
 `npm install @earendil-works/pi-schema@~1.8.0`.
 
 Restate runs from its image, and the service is registered as in getting started
-([run it](../start/first-session.md#run-it)).
+([run it](../start/first-actor.md#run-it)).
 
 ## The model's key
 
 pi's providers read their key from the environment of the process that
-serves the session object, not from Restate: `openaiProvider()` reads
+serves the actor, not from Restate: `openaiProvider()` reads
 `OPENAI_API_KEY`, and each other provider of `@earendil-works/pi-ai` its own
 variable (`ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, …). Set it where you start the
 service:
@@ -62,7 +62,7 @@ const models = createModels();
 models.setProvider(openaiProvider());
 
 const agent = { model: { provider: 'openai', modelId: 'gpt-6-sol' } };
-const pi = (ctx: restate.SessionContext) => ({ models, agent, tools: [transfer(ctx)] });
+const pi = (ctx: restate.ActorContext) => ({ models, agent, tools: [transfer(ctx)] });
 ```
 
 pi stores its tables in `ctx.db` under the prefix `restate_pi_`.
@@ -236,7 +236,7 @@ clears one. The next turn uses the new agent.
 <!-- from: packages/examples/docs/pi-teller.ts#tool -->
 
 ```ts
-const transfer = (ctx: restate.SessionContext) =>
+const transfer = (ctx: restate.ActorContext) =>
   defineTool({
     name: 'transfer',
     description: 'Move an amount of money from one account to another.',
@@ -244,7 +244,7 @@ const transfer = (ctx: restate.SessionContext) =>
     // A call a crash cut off runs again under the same call id.
     replay: 'safe',
     execute: async (move, { callId }) => {
-      // The session's key and the call id: the same in every invocation that runs or resumes this call.
+      // The actor's key and the call id: the same in every invocation that runs or resumes this call.
       const idempotencyKey = `${ctx.key}:${callId}`;
       const moved = await ctx.suspendable(() => ctx.rpc(books, 'main', { idempotencyKey }).transfer(move));
       return { output: [{ type: 'text', text: moved }] };
@@ -256,7 +256,7 @@ const transfer = (ctx: restate.SessionContext) =>
   selects extensions by name must include `tools`, or these tools are left out.
 - `ask` runs the whole turn inside one `ctx.stoppable` scope, keeping the
   attempt alive through model requests and tools.
-- The tool's idempotency key is the session's key and the tool call's id
+- The tool's idempotency key is the actor's key and the tool call's id
   (`${ctx.key}:${callId}`), never the invocation id: if an invocation is killed
   mid-turn and never retried, pi finishes that run on the next message, running
   its `replay: 'safe'` tool call again under the same `callId` in the next

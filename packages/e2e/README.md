@@ -18,7 +18,7 @@ Without `RESTATE_SERVER` a suite fails at once, saying so. `leak` and
 `packaging` start no server. Each package's own tests, which need no server,
 are in its `test/` directory (`pnpm test` at the root runs them all).
 
-- [`test/`](test): session objects on the explicit recovery protocol against
+- [`test/`](test): actors on the explicit recovery protocol against
   the runtime as a container image, through testcontainers
   (`pnpm --filter e2e test:e2e`, about 40 s): attempts and their record
   (restart, suspension, a SIGTERM, a call answered to the next attempt,
@@ -35,8 +35,8 @@ are in its `test/` directory (`pnpm test` at the root runs them all).
   `RESTATE_IMAGE` at it. Without Docker (or Podman's socket) or the image,
   the run fails under CI (`CI` set), since a run whose every test is skipped
   would pass; elsewhere it warns and skips every test.
-- [`crash.ts`](crash.ts): the sessions of
-  [`@restatedev/sessions`'s tests](../sessions/test) (the ledger, the shop, and
+- [`crash.ts`](crash.ts): the actors of
+  [`@restatedev/actors`'s tests](../actors/test) (the ledger, the shop, and
   the bank of one account per key), through crashes: the services abort at
   random, the server is killed twice, transfers are cancelled, and views are
   read all along (`pnpm --filter e2e crash`). The ledger and the shop's
@@ -48,13 +48,13 @@ are in its `test/` directory (`pnpm test` at the root runs them all).
   no answer fails with what holds its key: the invocation that started, those
   queued behind it, and what the one that started waits for.
   [`serve.ts`](serve.ts) serves them all, or some (`node serve.ts ledger shop`).
-- [`versions.ts`](versions.ts): a session object across deployments: an
+- [`versions.ts`](versions.ts): an actor across deployments: an
   invocation queued behind another runs on the deployment registered by the
   time it starts, a schema step runs once per key, and a rollback and a roll
   forward keep the database working (`pnpm --filter e2e versions`).
 - [`concurrency.ts`](concurrency.ts): the context without journal replay
   (`pnpm --filter e2e concurrency`).
-- [`explicit-recovery.ts`](explicit-recovery.ts): a session object on the
+- [`explicit-recovery.ts`](explicit-recovery.ts): an actor on the
   explicit recovery protocol: its commit is one atomic group, nothing runs as a journaled `run`,
   work in `ctx.working` past the inactivity timeout finishes in one attempt,
   and outside it the attempt is shut down
@@ -72,7 +72,7 @@ are in its `test/` directory (`pnpm test` at the root runs them all).
   `slow-langgraph.ts`), with scripted models, each in a process of its own,
   on ports 9185 and 9186. The
   server's inactivity timeout is 3 seconds and the services' heartbeat 750 ms
-  (`RESTATE_SESSIONS_HEARTBEAT`), in place of a minute and 20 seconds, so that
+  (`RESTATE_ACTORS_HEARTBEAT`), in place of a minute and 20 seconds, so that
   "longer than the inactivity timeout" is 6 seconds; the file's header says
   what must be longer than what for each check to keep its meaning. A failed
   run keeps the server's and the services' logs, and prints their directory.
@@ -81,8 +81,7 @@ are in its `test/` directory (`pnpm test` at the root runs them all).
   `concurrency.ts` and `crash.ts`'s tagged assertions; section 8 of the
   specification is generated from them (`packages/agents/test/semantics.test.ts`).
 - [`real-model.ts`](real-model.ts): the same shape with a real model (OpenAI,
-  as the example in `packages/examples/basic` is wired), not in CI: a session
-  object per integration with a tool that calls a slow callee, the turns,
+  as the example in `packages/examples/basic` is wired), not in CI: an actor per integration with a tool that calls a slow callee, the turns,
   cancellations and a crash whose histories a provider must accept
   (`OPENAI_API_KEY=… pnpm --filter e2e real-model`; without the key it says so
   and exits 0). Its services run on ports 9188 and 9189, with Restate's default
@@ -93,19 +92,19 @@ are in its `test/` directory (`pnpm test` at the root runs them all).
 - [`suspensions.ts`](suspensions.ts): what Restate recorded of suspensions
   (the attempt record): `turns` reads what woke each suspended invocation,
   and `crash` prints how many there were. `concurrency`, `crash` and `turns`
-  end by asking Restate whether an invocation of one of their session objects
+  end by asking Restate whether an invocation of one of their actors
   is left suspended, which would wait for a result nothing is left to send,
   or otherwise unfinished. `concurrency` gives its
   server an inactivity timeout of its own (1 second). `crash` passes its
   environment to the server unchanged, so a short timeout set there reaches
   it:
   `RESTATE_WORKER__INVOKER__INACTIVITY_TIMEOUT=40ms pnpm --filter e2e crash`.
-- [`bench.ts`](bench.ts): SQL in sessions: latency, throughput and stored
+- [`bench.ts`](bench.ts): SQL in actors: latency, throughput and stored
   bytes, for databases up to 100 MB (`pnpm --filter e2e bench [out.json]`).
 - [`packaging.ts`](packaging.ts): the packages as a user installs them,
   without a Restate server: packed, linted (publint, Are the Types Wrong?),
   and installed with npm into a project with pi, whose integration loads and
-  type-checks in a session object, while the LangGraph entry names the
+  type-checks in an actor, while the LangGraph entry names the
   package it lacks; then LangGraph's packages, after which `@restatedev/agents/langgraph`
   loads and type-checks too; then the tutorial, copied out of the tree
   and installed with npm from the same tarballs: its lessons type-check, and

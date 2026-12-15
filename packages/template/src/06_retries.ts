@@ -21,7 +21,7 @@
  *   curl localhost:8080/wallet/alice/deposit --json '{"id": "d1", "amount": 10, "note": "refund"}'   # counted once, though the first attempt failed
  *   curl localhost:8080/wallet/alice/deposit --json '{"id": "d1", "amount": 10, "note": "refund"}'   # sent again: the balance stays the same
  */
-import * as restate from '@restatedev/sessions';
+import * as restate from '@restatedev/actors';
 
 const balanceOf = async (db: restate.DatabaseReader) =>
   (await db.get<{ balance: number }>('SELECT coalesce(sum(amount), 0) AS balance FROM entries'))?.balance ?? 0;
@@ -29,13 +29,13 @@ const balanceOf = async (db: restate.DatabaseReader) =>
 const failed = new Set<string>();
 
 /** Fail the first attempt of a request, as a crash would. Restate then retries it. */
-function failFirstAttempt(ctx: restate.SessionContext) {
+function failFirstAttempt(ctx: restate.ActorContext) {
   if (failed.has(ctx.request.id)) return;
   failed.add(ctx.request.id);
   throw new Error('Simulated crash, after the deposit was committed');
 }
 
-const wallet = restate.sessionObject({
+const wallet = restate.actor({
   name: 'wallet',
   schema: [
     'CREATE TABLE entries (amount INTEGER NOT NULL)',

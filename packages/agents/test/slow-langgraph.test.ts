@@ -1,16 +1,16 @@
 // The slow service of test/slow-langgraph.ts (LangGraph), offline: a turn is answered
 // once, in one model request, which the record that its `asked` handler
 // returns lists, answered.
-import * as restate from '@restatedev/sessions';
+import * as restate from '@restatedev/actors';
 import { describe, expect, it } from 'vitest';
 import { answer, chat, history, slowLangGraph } from './slow-langgraph.ts';
 import { asked, attempts, FAILS } from './fakes/slow.ts';
-import { objectOf } from './attempt.ts';
+import { actorOf } from './attempt.ts';
 
 describe('the slow service of LangGraph', () => {
   it('answers a turn in one model request, which asked lists', async () => {
-    const object = objectOf(slowLangGraph, async () => undefined);
-    const answered = await object.run('inv1', (ctx) => answer(ctx, 'Hello', { seconds: 0.3 })).result;
+    const actor = actorOf(slowLangGraph, async () => undefined);
+    const answered = await actor.run('inv1', (ctx) => answer(ctx, 'Hello', { seconds: 0.3 })).result;
     expect(answered).toBe('Answered after 0.3 s (request 1 of this process)');
     expect(asked).toEqual([
       {
@@ -26,11 +26,11 @@ describe('the slow service of LangGraph', () => {
   });
 
   it('takes a turn of its own settings, counts its attempt, and reads the conversation back', async () => {
-    const object = objectOf(slowLangGraph, async () => undefined);
-    const answered = await object.run('turn-own', (ctx) => chat(ctx, { text: 'Hi', seconds: 0.05 })).result;
+    const actor = actorOf(slowLangGraph, async () => undefined);
+    const answered = await actor.run('turn-own', (ctx) => chat(ctx, { text: 'Hi', seconds: 0.05 })).result;
     expect(answered).toMatch(/^Answered after 0.05 s/);
     expect(attempts['turn-own']).toBe(1);
-    const read = (await object.read((ctx) => history(ctx))).filter((m) => m.role === 'user' || m.role === 'assistant');
+    const read = (await actor.read((ctx) => history(ctx))).filter((m) => m.role === 'user' || m.role === 'assistant');
     expect(read).toEqual([
       { role: 'user', text: 'Hi' },
       { role: 'assistant', text: answered },
@@ -38,8 +38,8 @@ describe('the slow service of LangGraph', () => {
   }, 60_000);
 
   it('with a model that fails, fails the attempt with a retryable error (T-24)', async () => {
-    const object = objectOf(slowLangGraph, async () => undefined);
-    const run = object.run('turn-fails', (ctx) => chat(ctx, { text: 'Hi', seconds: 0.05, fails: true }));
+    const actor = actorOf(slowLangGraph, async () => undefined);
+    const run = actor.run('turn-fails', (ctx) => chat(ctx, { text: 'Hi', seconds: 0.05, fails: true }));
     await expect(run.result).rejects.toThrow(FAILS);
     await expect(run.result).rejects.not.toBeInstanceOf(restate.TerminalError);
   });

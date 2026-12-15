@@ -1,7 +1,7 @@
 import { emptyCheckpoint } from '@langchain/langgraph-checkpoint';
 import { describe, expect, it } from 'vitest';
-import { asDatabase, open } from '@restatedev/sessions/internal';
-import { memoryStore } from '@restatedev/sessions/test/support';
+import { asDatabase, open } from '@restatedev/actors/internal';
+import { memoryStore } from '@restatedev/actors/test/support';
 import { SqlCheckpointSaver } from '@restatedev/agents/langgraph';
 
 describe('SqlCheckpointSaver binary writes', () => {

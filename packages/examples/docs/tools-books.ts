@@ -1,14 +1,14 @@
 /**
- * The service the docs' tools call: `books`, a session object that records a
+ * The service the docs' tools call: `books`, an actor that records a
  * move of money once per invocation, and a view that lists the moves.
  * docs/agents/tools.md.
  *
  *   curl localhost:8080/books/main/moves     # one row per transfer, however often a turn was retried
  */
-import * as restate from '@restatedev/sessions';
+import * as restate from '@restatedev/actors';
 
 // #region books
-export const books = restate.sessionObject({
+export const books = restate.actor({
   name: 'books',
   schema: ['CREATE TABLE moves (id TEXT PRIMARY KEY, from_account INTEGER, to_account INTEGER, amount INTEGER)'],
   handlers: {

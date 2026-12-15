@@ -1,14 +1,15 @@
-# Session objects on Restate
+# Actors on Restate
 
-![A session object: calls to a key wait in a queue in front of it while one handler at a time holds the key and reads and writes that key's SQL database](docs/images/session-object.svg)
+![An actor: calls to a key wait in a queue in front of it while one handler at a time holds the key and reads and writes that key's SQL database](docs/images/actor.svg)
 
-A _session object_ runs your code on [Restate](https://restate.dev) with a queue in front of it and a database inside
-it, one of each for every key (`alice`, `bob`, …).
+An _actor_ runs your code on [Restate](https://restate.dev) with a queue in front of it and a database inside
+it, one of each for every key (`alice`, `bob`, …). It is an actor in the virtual-actor sense: every key has one,
+there is no create or destroy, and Restate runs it when a call arrives.
 
 - **Sequential.** Calls to a key's handlers wait in a queue and run one at a time.
 - **Exclusive.** A handler holds its key for the whole call, so nothing else writes to that key while it runs. Views
   can run alongside it at any time and read what is committed.
-- **A local database.** `ctx.db` is the key's own SQL database, stored in Restate with the object, so there is no
+- **A local database.** `ctx.db` is the key's own SQL database, stored in Restate with the actor, so there is no
   database server to run.
 - **Stable ids and retries.** Every call has an id (`ctx.request.id`) that stays the same no matter how many times
   Restate retries it, so a handler can record what it has already done.
@@ -19,21 +20,21 @@ it, one of each for every key (`alice`, `bob`, …).
 
 This repository has two libraries:
 
-- **[`@restatedev/sessions`](packages/sessions/README.md)**: the Restate TypeScript SDK plus `restate.sessionObject`.
-- **[`@restatedev/agents`](packages/agents/README.md)**: agent frameworks on a session object — pi, LangGraph, and
+- **[`@restatedev/actors`](packages/actors/README.md)**: the Restate TypeScript SDK plus `restate.actor`.
+- **[`@restatedev/agents`](packages/agents/README.md)**: agent frameworks on an actor — pi, LangGraph, and
   OpenCode. The framework keeps its storage in the key's database; each turn survives a crash and stops on cancellation.
 
-Session objects run on Restate's explicit recovery protocol, so they need the
+Actors run on Restate's explicit recovery protocol, so they need the
 `ghcr.io/restatedev/restate:1.8.2-sessions` image. See [Getting started](#getting-started) to run it.
 
-## A session object
+## An actor
 
 This example keeps notes per user ([`basic/notes.ts`](packages/examples/basic/notes.ts)):
 
 ```ts
-import * as restate from '@restatedev/sessions';
+import * as restate from '@restatedev/actors';
 
-const notes = restate.sessionObject({
+const notes = restate.actor({
   name: 'notes',
   // Creates each key's database. Each statement runs once per key; append new ones later as needed.
   schema: ['CREATE TABLE notes (text TEXT NOT NULL)'],
@@ -62,7 +63,7 @@ Requires Node 24 and Docker. Copy the template and start it:
 npx degit restatedev/sdk-sessions/packages/template#v0.14.1 wallet
 cd wallet
 npm install
-node src/01_object.ts
+node src/01_actor.ts
 ```
 
 Start Restate:
@@ -85,8 +86,8 @@ The template is [a tutorial](packages/template/README.md): each lesson adds one 
 
 Restate's UI at <http://localhost:9070> shows each invocation and its attempts, including the handler's spans
 (`ctx.span`), commits, calls, and sends. In this example
-([`basic/orders.ts`](packages/examples/basic/orders.ts)), a handler on an `orders` object records an order, reserves
-stock by calling another session object, charges a card in `ctx.working`, books a courier by calling a service that
+([`basic/orders.ts`](packages/examples/basic/orders.ts)), a handler of the `orders` actor records an order, reserves
+stock by calling another actor, charges a card in `ctx.working`, books a courier by calling a service that
 waits on a durable timer, and commits the payment along with a send that ships the order later:
 
 ![Waterfall for an invocation of orders/place with one attempt, showing the record, reserve, charge, courier, and confirm spans on a timeline alongside the calls to stock/reserve and courier/book and the commits](docs/images/ui-steps-waterfall.png)
@@ -103,12 +104,12 @@ The same invocation as a waterfall, showing the backoff between attempts:
 
 ![Waterfall for the same invocation: three attempts, the first two failed in red and the last in green, with their spans, calls, commits, and the backoffs between them](docs/images/ui-retries-waterfall.png)
 
-## pi on a session object
+## pi on an actor
 
-Install `@restatedev/agents` with `@restatedev/sessions` and pi's packages ([pi](docs/integrations/pi.md#install)):
+Install `@restatedev/agents` with `@restatedev/actors` and pi's packages ([pi](docs/integrations/pi.md#install)):
 
 ```sh
-npm install @restatedev/agents @restatedev/sessions @earendil-works/pi-durable@~1.8.0 @earendil-works/pi-ai@~1.8.0 @earendil-works/chord@~1.8.0
+npm install @restatedev/agents @restatedev/actors @earendil-works/pi-durable@~1.8.0 @earendil-works/pi-ai@~1.8.0 @earendil-works/chord@~1.8.0
 ```
 
 Pass pi's models, agent, and tools to `ask` and `messages` from `@restatedev/agents/pi` to run a pi turn per invocation
@@ -116,28 +117,28 @@ and read its history ([`basic/pi.ts`](packages/examples/basic/pi.ts)):
 
 ```ts
 const model = { provider: 'openai', modelId: 'gpt-6-sol' };
-const pi = (ctx: restate.SessionContext) => ({ models, agent: { model }, tools: [transfer(ctx)] });
+const pi = (ctx: restate.ActorContext) => ({ models, agent: { model }, tools: [transfer(ctx)] });
 
 chat: (ctx, message: string) => ask(ctx, pi(ctx), message),
 ```
 
 In Restate's UI, each model request and tool call of a turn is a span of its own, beside pi's commits. Here a turn of
-an agent with a scripted model makes a model request, runs a tool that calls another session object, makes a second
+an agent with a scripted model makes a model request, runs a tool that calls another actor, makes a second
 request, runs two tools at once, and makes a last request:
 
 ![Waterfall for an invocation of planner/alice/chat with one attempt: the spans model scripted/planner, tool check_stock with its call to stock/count, model scripted/planner, tool quote and tool reserve side by side, and model scripted/planner again, among pi's commits](docs/images/ui-pi-turn-waterfall.png)
 
-## LangGraph on a session object
+## LangGraph on an actor
 
-Install `@restatedev/agents` with `@restatedev/sessions` and LangGraph's packages
+Install `@restatedev/agents` with `@restatedev/actors` and LangGraph's packages
 ([LangGraph](docs/integrations/langgraph.md#install)):
 
 ```sh
-npm install @restatedev/agents @restatedev/sessions @langchain/langgraph@^1.7.3 @langchain/langgraph-checkpoint@^1.2.2 @langchain/core@^1.4.0
+npm install @restatedev/agents @restatedev/actors @langchain/langgraph@^1.7.3 @langchain/langgraph-checkpoint@^1.2.2 @langchain/core@^1.4.0
 ```
 
 Compile your graph once with `SqlCheckpointSaver` from `@restatedev/agents/langgraph`, run turns with `ask` (tools read
-`ctx` via `sessionContext(config)`), and read the thread in a view with `messages`
+`ctx` via `actorContext(config)`), and read the thread in a view with `messages`
 ([`basic/langgraph.ts`](packages/examples/basic/langgraph.ts)):
 
 ```ts
@@ -169,13 +170,13 @@ commits of each step. Here the same turn as above, on LangGraph:
 
 ![Waterfall for an invocation of planner/alice/chat with one attempt: the spans node model and model scripted/planner, node tools and tool check_stock with its call to stock/count, node model again, node tools with tool quote and tool reserve side by side, and a last node model, with a commit after each step](docs/images/ui-langgraph-turn-waterfall.png)
 
-## OpenCode on a session object
+## OpenCode on an actor
 
-Install `@restatedev/agents` with `@restatedev/sessions` and OpenCode's packages, at exactly these versions
+Install `@restatedev/agents` with `@restatedev/actors` and OpenCode's packages, at exactly these versions
 ([OpenCode](docs/integrations/opencode.md#install)):
 
 ```sh
-npm install @restatedev/agents @restatedev/sessions @opencode/core@2.4.5 @opencode/plugin@2.4.5 @opencode/server@2.4.5 effect@4.1.0 zod
+npm install @restatedev/agents @restatedev/actors @opencode/core@2.4.5 @opencode/plugin@2.4.5 @opencode/server@2.4.5 effect@4.1.0 zod
 ```
 
 Configure `OpenCodeOptions` once, run turns with `ask`, and read the session's history with `messages`
@@ -212,23 +213,23 @@ discovery turned off, and records each model step and tool call as a span in Res
 ## Documentation
 
 [`docs/`](docs/README.md) is one book, read on GitHub: start with
-[the mental model](docs/start/mental-model.md) and [your first session object](docs/start/first-session.md), then go
-to the chapter your question is about (session objects, agents, integrations, applications, architecture, reference).
+[the mental model](docs/start/mental-model.md) and [your first actor](docs/start/first-actor.md), then go
+to the chapter your question is about (actors, agents, integrations, applications, architecture, reference).
 [The specification](docs/semantics.md) has every rule for handlers, views and turns, with the tests that cover them.
 
-- [The tutorial](packages/template/README.md): builds a wallet one idea per file, from a session object with one
+- [The tutorial](packages/template/README.md): builds a wallet one idea per file, from an actor with one
   handler to a pi assistant.
-- Package references: [`@restatedev/sessions`](packages/sessions/README.md), its
-  [storage addon](packages/sessions/native/README.md), and [`@restatedev/agents`](packages/agents/README.md), plus
+- Package references: [`@restatedev/actors`](packages/actors/README.md), its
+  [storage addon](packages/actors/native/README.md), and [`@restatedev/agents`](packages/agents/README.md), plus
   [the examples](packages/examples/README.md).
 
 ## Repository
 
 This is a pnpm workspace with five packages, each with its own README, plus a per-platform package for the addon in
-`packages/sessions/npm`:
+`packages/actors/npm`:
 
-- [`packages/sessions`](packages/sessions/README.md): `@restatedev/sessions`, with the Rust addon in
-  [`native/`](packages/sessions/native/README.md).
+- [`packages/actors`](packages/actors/README.md): `@restatedev/actors`, with the Rust addon in
+  [`native/`](packages/actors/native/README.md).
 - [`packages/agents`](packages/agents/README.md): `@restatedev/agents`.
 - [`packages/template`](packages/template/README.md): the tutorial.
 - [`packages/examples`](packages/examples/README.md): examples, each a file you can run with Node.

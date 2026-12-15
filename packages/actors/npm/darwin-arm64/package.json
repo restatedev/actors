@@ -1,0 +1,21 @@
+{
+  "name": "@restatedev/actors-darwin-arm64",
+  "version": "0.14.1",
+  "description": "@restatedev/actors addon for macOS on Apple silicon: installed with @restatedev/actors, on that platform alone",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/restatedev/sdk-sessions.git",
+    "directory": "packages/actors/npm/darwin-arm64"
+  },
+  "files": [
+    "actors.node"
+  ],
+  "os": [
+    "darwin"
+  ],
+  "cpu": [
+    "arm64"
+  ],
+  "main": "actors.node"
+}

@@ -1,6 +1,6 @@
 # Known limits
 
-This page lists what an agent on a session object does today that you may
+This page lists what an agent on an actor does today that you may
 not expect, grouped by framework, and what you can do about each now. An item
 with an id is stated exactly by that rule or assumption of the specification;
 the specification's
@@ -154,7 +154,7 @@ the thread's last message, the error answer goes after that message, not
 after the call. Today: nothing to do.
 
 **A `ctx.rpc` made by a tool or node after a delivered cancellation still runs**
-(S-19, C-5). `sessionContext(config)` throws if `config.signal` has already
+(S-19, C-5). `actorContext(config)` throws if `config.signal` has already
 aborted, so a tool or node starting after the cancellation gets no context; one
 that already got `ctx` before the cancellation, was busy with its own work, and
 makes a `ctx.rpc` after it still makes the call and leaves the callee running
@@ -252,5 +252,5 @@ paths must not be touched.
 ## Exactly
 
 [Section 7 of the specification](../semantics.md#7-known-limits-and-open-decisions)
-lists every limit, the sessions' own included, with the rule that decides
+lists every limit, the actors' own included, with the rule that decides
 it and the alternative.

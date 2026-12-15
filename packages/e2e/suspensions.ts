@@ -5,9 +5,9 @@
 // the next attempt's start says what woke the invocation (`wake_up`, by a
 // `result`, a `signal` or a `cancel`). So there is no suspension on the cancel
 // signal alone to look for. What each suite asks at its end instead is whether
-// an invocation of one of its session objects is left suspended, which would
+// an invocation of one of its actors is left suspended, which would
 // wait for a result nothing is left to send, or left otherwise unfinished
-// (`sessionObjectsLeft`). Journaled services are not asked: their sleeps and
+// (`assertActorsDone`). Journaled services are not asked: their sleeps and
 // calls are journaled, and some outlive a suite on purpose.
 import assert from 'node:assert/strict';
 
@@ -64,13 +64,13 @@ export interface Left {
 }
 
 /**
- * Fails if Restate at `admin` holds an invocation of one of the session objects `services` that has not completed
+ * Fails if Restate at `admin` holds an invocation of one of the actors `services` that has not completed
  * (`suspended`, `running`, `backing-off`, `ready`, …), but those `expected` keeps out, which a suite leaves on
  * purpose. Each is given until `ms` to complete, as a call that outlives the turn it served does, or a suspended
  * invocation whose result is on its way.
- * Only named columns are read: `SELECT *` fails on a suspended session object's row.
+ * Only named columns are read: `SELECT *` fails on a suspended actor's row.
  */
-export async function assertSessionObjectsDone(
+export async function assertActorsDone(
   admin: string,
   services: string[],
   { ms = 30_000, expected = () => false }: { ms?: number; expected?: (left: Left) => boolean } = {},

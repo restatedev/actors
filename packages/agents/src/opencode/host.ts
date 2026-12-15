@@ -13,7 +13,7 @@ import { Plugin as EffectPlugin } from '@opencode/plugin/effect';
 import { ServerFetch } from '@opencode/server/fetch';
 import { createEmbeddedRoutes } from '@opencode/server/routes';
 import { ServerWorkerd } from '@opencode/server/workerd';
-import type * as restate from '@restatedev/sessions';
+import type * as restate from '@restatedev/actors';
 import { Cause, Context, Effect, Exit, Layer, Logger, References, Scope } from 'effect';
 import type { SqlClient } from 'effect/sql';
 import { sqlClientLayer, unwrapTerminal } from './sql.ts';

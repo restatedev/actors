@@ -4,8 +4,8 @@ import type { RunnableConfig } from '@langchain/core/runnables';
 import type { Checkpoint, CheckpointMetadata } from '@langchain/langgraph-checkpoint';
 import type { Session } from '@opencode/core/session';
 import type { SessionMessage } from '@opencode/core/session/message';
-import * as restate from '@restatedev/sessions';
-import { database } from '@restatedev/sessions/internal';
+import * as restate from '@restatedev/actors';
+import { database } from '@restatedev/actors/internal';
 import { ask as langgraphAsk, runConfig, SqlCheckpointSaver } from '@restatedev/agents/langgraph';
 import { ask as opencodeAsk } from '@restatedev/agents/opencode';
 import { ask as piAsk, spans as piSpans, SqlDatabase } from '@restatedev/agents/pi';
@@ -16,13 +16,13 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { abortableFetch, bootOpenCode } from '../src/opencode/host.ts';
 import { SpanTracker } from '../src/opencode/spans.ts';
 import { unwrapTerminal } from '../src/opencode/sql.ts';
-import { endOf, objectOf, type Span, until } from './attempt.ts';
+import { endOf, actorOf, type Span, until } from './attempt.ts';
 import { MODEL, script, scriptedFetch, scriptedPlugin, teller } from './fakes/opencode.ts';
 import { callTools, fakeProvider } from './fakes/pi.ts';
 
-const lgObj = restate.sessionObject({ name: 'rf_langgraph', handlers: {} });
-const ocObj = restate.sessionObject({ name: 'rf_opencode', handlers: {} });
-const piObj = restate.sessionObject({ name: 'rf_pi', handlers: {} });
+const lgObj = restate.actor({ name: 'rf_langgraph', handlers: {} });
+const ocObj = restate.actor({ name: 'rf_opencode', handlers: {} });
+const piObj = restate.actor({ name: 'rf_pi', handlers: {} });
 
 beforeEach(() => {
   script.requests.length = 0;
@@ -45,7 +45,7 @@ const makeCheckpoint = (id: string, v = 4): Checkpoint => ({
 
 describe('LangGraph fixes (AG-1, M-AG1, M-AG2, M-AG3, L-AG1)', () => {
   it('AG-1: ask() throws CancelledError immediately when already cancelled, without returning cached answers or invoking the graph', async () => {
-    const object = objectOf(lgObj, async () => undefined);
+    const actor = actorOf(lgObj, async () => undefined);
     let getStateCalls = 0;
     let invokeCalls = 0;
     const app = {
@@ -62,7 +62,7 @@ describe('LangGraph fixes (AG-1, M-AG1, M-AG2, M-AG3, L-AG1)', () => {
       },
     };
     const gate = Promise.withResolvers<void>();
-    const run = object.run('inv1', async (ctx) => {
+    const run = actor.run('inv1', async (ctx) => {
       await gate.promise;
       return langgraphAsk(ctx, app, 'hi');
     });
@@ -75,10 +75,10 @@ describe('LangGraph fixes (AG-1, M-AG1, M-AG2, M-AG3, L-AG1)', () => {
 
   it('M-AG1: SpanHandler leaves spans open on attempt shutdown, ignores late callbacks after close, and closes on cancel for direct runConfig()', async () => {
     // 1. Attempt shutdown leaves open spans unended (not marked aborted).
-    const object1 = objectOf(lgObj, async () => undefined);
+    const actor1 = actorOf(lgObj, async () => undefined);
     const spans1: Span[] = [];
     const inModel = Promise.withResolvers<void>();
-    const run1 = object1.run(
+    const run1 = actor1.run(
       'inv1',
       async (ctx) => {
         const app = {
@@ -107,10 +107,10 @@ describe('LangGraph fixes (AG-1, M-AG1, M-AG2, M-AG3, L-AG1)', () => {
     expect(endOf(spans1[0]!)).toBeUndefined();
 
     // 2. Direct runConfig() caller cancelling via signal ends open spans as 'aborted'.
-    const object2 = objectOf(lgObj, async () => undefined);
+    const actor2 = actorOf(lgObj, async () => undefined);
     const spans2: Span[] = [];
     const inDirect = Promise.withResolvers<void>();
-    const run2 = object2.run(
+    const run2 = actor2.run(
       'inv2',
       (ctx) =>
         ctx.stoppable(async (signal) => {
@@ -138,8 +138,8 @@ describe('LangGraph fixes (AG-1, M-AG1, M-AG2, M-AG3, L-AG1)', () => {
   });
 
   it('M-AG2: SqlCheckpointSaver quotes filter keys, validates LIMIT, isolates v<4 sends by checkpoint_ns, and handles missing thread_id', async () => {
-    const object = objectOf(lgObj, async () => undefined);
-    await object.run('inv1', async (ctx) => {
+    const actor = actorOf(lgObj, async () => undefined);
+    await actor.run('inv1', async (ctx) => {
       const saver = new SqlCheckpointSaver(ctx.db);
       expect(await saver.getTuple({ configurable: {} })).toBeUndefined();
 
@@ -208,10 +208,10 @@ describe('LangGraph fixes (AG-1, M-AG1, M-AG2, M-AG3, L-AG1)', () => {
   });
 
   it('M-AG3 & L-AG1: answersToOpenCalls preserves tool name, terminalOf handles outer status wrapper, and empty messages throws TerminalError', async () => {
-    const object = objectOf(lgObj, async () => undefined);
+    const actor = actorOf(lgObj, async () => undefined);
     // 1. M-AG3: cut-off tool call synthetic ToolMessage carries `name: call.name`.
     const seenInputs: unknown[] = [];
-    await object.run('inv1', (ctx) =>
+    await actor.run('inv1', (ctx) =>
       langgraphAsk(
         ctx,
         {
@@ -244,7 +244,7 @@ describe('LangGraph fixes (AG-1, M-AG1, M-AG2, M-AG3, L-AG1)', () => {
 
     // 2. L-AG1: wrapper carrying status 400 around an llmErrors cause maps to TerminalError.
     await expect(
-      object.run('inv2', (ctx) =>
+      actor.run('inv2', (ctx) =>
         langgraphAsk(
           ctx,
           {
@@ -263,7 +263,7 @@ describe('LangGraph fixes (AG-1, M-AG1, M-AG2, M-AG3, L-AG1)', () => {
 
     // 3. L-AG1: empty messages returned by graph throws TerminalError instead of TypeError.
     await expect(
-      object.run('inv3', (ctx) =>
+      actor.run('inv3', (ctx) =>
         langgraphAsk(
           ctx,
           {
@@ -287,9 +287,9 @@ describe('OpenCode fixes (AG-2, AG-3, AG-4, AG-5, C1, M-AG5)', () => {
   });
 
   it('AG-3: fresh-cancelled key does not migrate opencode DB, and already-ended attempt throws attempt reason', async () => {
-    const object = objectOf(ocObj, async () => undefined);
+    const actor = actorOf(ocObj, async () => undefined);
     const gate = Promise.withResolvers<void>();
-    const run = object.run('inv1', async (ctx) => {
+    const run = actor.run('inv1', async (ctx) => {
       await gate.promise;
       return opencodeAsk(ctx, { config: { default_agent: 'build' }, model: MODEL, fetch: scriptedFetch }, 'hi');
     });
@@ -297,13 +297,13 @@ describe('OpenCode fixes (AG-2, AG-3, AG-4, AG-5, C1, M-AG5)', () => {
     gate.resolve();
     await expect(run.result).rejects.toBeInstanceOf(restate.CancelledError);
     // Verify opencode DB still has no tables (no unnecessary migration).
-    const tables = await object.run('check', (ctx) =>
+    const tables = await actor.run('check', (ctx) =>
       database(ctx.db, 'opencode').query("SELECT name FROM sqlite_master WHERE type = 'table'"),
     ).result;
     expect(tables).toEqual([]);
 
     // Already-ended attempt throws the attempt-end error without booting OpenCode.
-    const endedObj = objectOf(ocObj, async () => undefined);
+    const endedObj = actorOf(ocObj, async () => undefined);
     const endedGate = Promise.withResolvers<void>();
     const killed = endedObj.run('inv-ended', async (ctx) => {
       await endedGate.promise;
@@ -315,9 +315,9 @@ describe('OpenCode fixes (AG-2, AG-3, AG-4, AG-5, C1, M-AG5)', () => {
   });
 
   it('AG-4: SpanTracker handles step.failed without assistantMessageID, empty error message, and drains buffered step.ended on teardown', async () => {
-    const object = objectOf(ocObj, async () => undefined);
+    const actor = actorOf(ocObj, async () => undefined);
     const spans: Span[] = [];
-    await object.run(
+    await actor.run(
       'inv1',
       async (ctx) => {
         const tracker = new SpanTracker(ctx);
@@ -413,7 +413,7 @@ describe('OpenCode fixes (AG-2, AG-3, AG-4, AG-5, C1, M-AG5)', () => {
   });
 
   it('retry with prompt already in inbox succeeds without conflict', async () => {
-    const object = objectOf(ocObj, async () => undefined);
+    const actor = actorOf(ocObj, async () => undefined);
     const opts = {
       config: { default_agent: 'build' },
       model: MODEL,
@@ -422,7 +422,7 @@ describe('OpenCode fixes (AG-2, AG-3, AG-4, AG-5, C1, M-AG5)', () => {
       plugins: [scriptedPlugin],
     };
     // Queue prompt without running it (resume: false) to simulate retry while queued in inbox.
-    await object.run('seed', async (ctx) => {
+    await actor.run('seed', async (ctx) => {
       const host = await bootOpenCode(database(ctx.db, 'opencode'), opts);
       try {
         const sid = 'ses_main' as Session.ID;
@@ -449,13 +449,13 @@ describe('OpenCode fixes (AG-2, AG-3, AG-4, AG-5, C1, M-AG5)', () => {
     }).result;
 
     script.reply = () => ({ text: 'From inbox' });
-    const answer = await object.run('inv-queued', (ctx) => opencodeAsk(ctx, opts, 'Hello', { requestId: 'queued' }))
+    const answer = await actor.run('inv-queued', (ctx) => opencodeAsk(ctx, opts, 'Hello', { requestId: 'queued' }))
       .result;
     expect(answer).toBe('From inbox');
   }, 30_000);
 
   it('orphaned user message with no active execution rejects with unanswered: no active execution instead of hanging', async () => {
-    const object = objectOf(ocObj, async () => undefined);
+    const actor = actorOf(ocObj, async () => undefined);
     const opts = {
       config: { default_agent: 'build' },
       model: MODEL,
@@ -470,12 +470,12 @@ describe('OpenCode fixes (AG-2, AG-3, AG-4, AG-5, C1, M-AG5)', () => {
         inModel.resolve();
         signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
       });
-    const first = object.run('inv-seed', (ctx) => opencodeAsk(ctx, opts, 'Hello', { requestId: 'orphan' }));
+    const first = actor.run('inv-seed', (ctx) => opencodeAsk(ctx, opts, 'Hello', { requestId: 'orphan' }));
     await inModel.promise;
     first.kill();
     await first.result.catch(() => {});
 
-    await object.run('release-claim', async (ctx) => {
+    await actor.run('release-claim', async (ctx) => {
       const host = await bootOpenCode(database(ctx.db, 'opencode'), opts);
       try {
         await host.run(host.store.release('ses_main' as Session.ID));
@@ -485,7 +485,7 @@ describe('OpenCode fixes (AG-2, AG-3, AG-4, AG-5, C1, M-AG5)', () => {
     }).result;
 
     await expect(
-      object.run('inv-orphan', (ctx) => opencodeAsk(ctx, opts, 'Hello', { requestId: 'orphan' })).result,
+      actor.run('inv-orphan', (ctx) => opencodeAsk(ctx, opts, 'Hello', { requestId: 'orphan' })).result,
     ).rejects.toMatchObject({ name: 'TerminalError', message: 'unanswered: no active execution' });
   }, 30_000);
 });
@@ -496,7 +496,7 @@ describe('pi fixes (AG-6, AG-7, M-AG4)', () => {
     models.setProvider(fakeProvider('teller', 'teller', () => callTools([['stubborn', {}]])));
 
     // 1. Already-ended attempt throws without opening storage.
-    const endedObj = objectOf(piObj, async () => undefined);
+    const endedObj = actorOf(piObj, async () => undefined);
     const endedGate = Promise.withResolvers<void>();
     const endedRun = endedObj.run('inv-ended', async (ctx) => {
       await endedGate.promise;
@@ -519,7 +519,7 @@ describe('pi fixes (AG-6, AG-7, M-AG4)', () => {
         return { output: [{ type: 'text', text: 'done' }] };
       },
     });
-    const obj2 = objectOf(piObj, async () => undefined);
+    const obj2 = actorOf(piObj, async () => undefined);
     const run2 = obj2.run('inv-stubborn', (ctx) =>
       piAsk(ctx, { models, agent: { model: { provider: 'teller', modelId: 'teller' } }, tools: [stubborn] }, 'go'),
     );
@@ -533,7 +533,7 @@ describe('pi fixes (AG-6, AG-7, M-AG4)', () => {
 
   it('AG-7: pi spans() catches direct throws, marks cancelled returns as aborted, leaves shutdown open, and caps error text at 1000 chars', async () => {
     // 1. Direct throw without setStatus & long error truncation.
-    const obj1 = objectOf(piObj, async () => undefined);
+    const obj1 = actorOf(piObj, async () => undefined);
     const spans1: Span[] = [];
     const longMsg = 'e'.repeat(1200);
     await obj1.run(
@@ -551,7 +551,7 @@ describe('pi fixes (AG-6, AG-7, M-AG4)', () => {
     expect(spans1).toEqual([{ name: 'model p/m', failure: `${'e'.repeat(1000)}…` }]);
 
     // 2. Cleanly returning callback when signal aborted with CancelledError marks span as 'aborted'.
-    const obj2 = objectOf(piObj, async () => undefined);
+    const obj2 = actorOf(piObj, async () => undefined);
     const spans2: Span[] = [];
     await obj2.run(
       'inv2',
@@ -568,7 +568,7 @@ describe('pi fixes (AG-6, AG-7, M-AG4)', () => {
     expect(spans2).toEqual([{ name: 'model p/m', failure: 'aborted' }]);
 
     // 3. Attempt shutdown leaves span open (unended).
-    const obj3 = objectOf(piObj, async () => undefined);
+    const obj3 = actorOf(piObj, async () => undefined);
     const spans3: Span[] = [];
     const inSpan = Promise.withResolvers<void>();
     const finishSpan = Promise.withResolvers<void>();
@@ -592,8 +592,8 @@ describe('pi fixes (AG-6, AG-7, M-AG4)', () => {
   });
 
   it('M-AG4: Executor.runCounted() queues execute and SELECT changes() contiguously inside a transaction', async () => {
-    const object = objectOf(piObj, async () => undefined);
-    const counts = await object.run('inv1', async (ctx) => {
+    const actor = actorOf(piObj, async () => undefined);
+    const counts = await actor.run('inv1', async (ctx) => {
       const db = new SqlDatabase(ctx.db);
       await db.exec('CREATE TABLE items (id INTEGER PRIMARY KEY, v INTEGER)');
       await db.exec('INSERT INTO items (id, v) VALUES (1, 10), (2, 10), (3, 20)');

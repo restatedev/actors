@@ -1,16 +1,16 @@
 /**
- * SQL in a session object: every key has its own SQLite database, stored in
- * Restate with the object's state. No database to run.
+ * SQL in an actor: every key has its own SQLite database, stored in
+ * Restate with the actor's state. No database to run.
  *
  *   node basic/notes.ts
- *   # Restate, in another terminal, from its image: docs/start/first-session.md, "Run it"
+ *   # Restate, in another terminal, from its image: docs/start/first-actor.md, "Run it"
  *   npx @restatedev/restate -y deployments register http://host.docker.internal:9080
  *   curl localhost:8080/notes/alice/add --json '"Buy milk"'
  *   curl localhost:8080/notes/alice/list
  */
-import * as restate from '@restatedev/sessions';
+import * as restate from '@restatedev/actors';
 
-const notes = restate.sessionObject({
+const notes = restate.actor({
   name: 'notes',
   // Creates each key's database. Each statement runs once per key; append new ones later as needed.
   schema: ['CREATE TABLE notes (text TEXT NOT NULL)'],

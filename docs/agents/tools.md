@@ -1,6 +1,6 @@
 # Tools
 
-This page shows how to write a tool for an agent on a session object: one
+This page shows how to write a tool for an agent on an actor: one
 that calls another service exactly once across retries, one that works for a
 long time, one that waits and lets the invocation suspend, one that waits for
 a person's decision, and one that stops when the turn is cancelled. The same
@@ -9,13 +9,13 @@ tool is shown in pi, LangGraph and OpenCode, and a table says where they differ.
 ## Calling another service
 
 A retried attempt runs from its first line, so a tool call can run again.
-Give the call an idempotency key built from the session's key (`ctx.key`) and
+Give the call an idempotency key built from the actor's key (`ctx.key`) and
 the tool call's id (`${ctx.key}:${callId}` in pi, `${ctx.key}:${toolCall.id}`
 in LangGraph), never the invocation id: in both frameworks, a run left by a
 killed invocation can be resumed in a later invocation, where the invocation id
-differs while the session's key and the call id stay the same. A call made
+differs while the actor's key and the call id stay the same. A call made
 again with the same key reaches the same invocation and gets its result
-([calls and sends](../sessions/calls-and-sends.md#on-a-retry)), but for a
+([calls and sends](../actors/calls-and-sends.md#on-a-retry)), but for a
 workflow's `run` ([below](#waiting-for-a-person)).
 
 The callee records the move once per invocation:
@@ -23,7 +23,7 @@ The callee records the move once per invocation:
 <!-- from: packages/examples/docs/tools-books.ts#books -->
 
 ```ts
-export const books = restate.sessionObject({
+export const books = restate.actor({
   name: 'books',
   schema: ['CREATE TABLE moves (id TEXT PRIMARY KEY, from_account INTEGER, to_account INTEGER, amount INTEGER)'],
   handlers: {
@@ -51,7 +51,7 @@ run again under that id.
 <!-- from: packages/examples/docs/pi-teller.ts#tool -->
 
 ```ts
-const transfer = (ctx: restate.SessionContext) =>
+const transfer = (ctx: restate.ActorContext) =>
   defineTool({
     name: 'transfer',
     description: 'Move an amount of money from one account to another.',
@@ -59,7 +59,7 @@ const transfer = (ctx: restate.SessionContext) =>
     // A call a crash cut off runs again under the same call id.
     replay: 'safe',
     execute: async (move, { callId }) => {
-      // The session's key and the call id: the same in every invocation that runs or resumes this call.
+      // The actor's key and the call id: the same in every invocation that runs or resumes this call.
       const idempotencyKey = `${ctx.key}:${callId}`;
       const moved = await ctx.suspendable(() => ctx.rpc(books, 'main', { idempotencyKey }).transfer(move));
       return { output: [{ type: 'text', text: moved }] };
@@ -67,7 +67,7 @@ const transfer = (ctx: restate.SessionContext) =>
   });
 ```
 
-LangGraph: the call id is `config.toolCall.id`, and `sessionContext(config)`
+LangGraph: the call id is `config.toolCall.id`, and `actorContext(config)`
 reads the invocation's `ctx`; a retry runs the tool call again under that id.
 
 <!-- from: packages/examples/docs/langgraph-teller.ts#tool -->
@@ -75,9 +75,9 @@ reads the invocation's `ctx`; a retry runs the tool call again under that id.
 ```ts
 const transfer = tool(
   async (move, config) => {
-    const ctx = sessionContext(config);
+    const ctx = actorContext(config);
     if (!config.toolCall?.id) throw new Error('a tool call without an id');
-    // The session's key and the call id: the same in every invocation that runs or resumes this call.
+    // The actor's key and the call id: the same in every invocation that runs or resumes this call.
     const idempotencyKey = `${ctx.key}:${config.toolCall.id}`;
     return ctx.suspendable(() => ctx.rpc(books, 'main', { idempotencyKey }).transfer(move));
   },
@@ -97,7 +97,7 @@ fields that identify the effect (not `JSON.stringify` of raw model input):
 <!-- from: packages/examples/docs/opencode-teller.ts#tool -->
 
 ```ts
-const transfer = (ctx: restate.SessionContext): Plugin.Plugin => ({
+const transfer = (ctx: restate.ActorContext): Plugin.Plugin => ({
   id: 'teller.tools',
   async setup(plugin) {
     const reg = await plugin.tool.transform((editor) => {
@@ -131,7 +131,7 @@ model sends needs an idempotency check of its own at the callee.
 A tool that works for minutes needs nothing written: in pi, LangGraph and OpenCode,
 `ask` runs the whole turn inside one `ctx.stoppable` scope, which keeps the
 attempt alive
-([long work](../sessions/long-work.md#what-keeps-an-attempt-alive)). Hand the
+([long work](../actors/long-work.md#what-keeps-an-attempt-alive)). Hand the
 framework's signal to the work, so a cancellation stops it. If a tool's own
 long work may run at the same time as a sibling tool waiting in
 `ctx.suspendable`, wrap the long work in `ctx.working` so the paused turn scope
@@ -209,7 +209,7 @@ A tool whose call to another service takes long holds the process while it
 waits, kept alive. Await the call in `ctx.suspendable` instead, as the
 `transfer` tool above does: if nothing else keeps the attempt alive (no other
 scope open, no database call waiting), the invocation suspends on the call,
-holding no process ([long work](../sessions/long-work.md#what-suspends)). When
+holding no process ([long work](../actors/long-work.md#what-suspends)). When
 the call answers:
 
 - the next attempt resumes the turn and runs the tool call again under the
@@ -266,7 +266,7 @@ keyed call and gets the decision:
 <!-- from: packages/examples/docs/tools-approval.ts#tool -->
 
 ```ts
-export const requestApproval = (ctx: restate.SessionContext) =>
+export const requestApproval = (ctx: restate.ActorContext) =>
   defineTool({
     name: 'request_approval',
     description: 'Ask a supervisor to approve a transfer. Returns "approved" or "rejected: <why>".',
@@ -309,7 +309,7 @@ sequenceDiagram
   ([limits](limits.md#across-the-frameworks)). If a late decision must not count, record the cancelled turn and check
   it before acting.
 - A workflow fits a decision that outlives the turn and that others look up by its key. A signal to the invocation
-  ([signals](../sessions/signals.md)) fits events that belong to one invocation and end with it.
+  ([signals](../actors/signals.md)) fits events that belong to one invocation and end with it.
 - In OpenCode, the resumed turn asks the model again, which may answer without calling `request_approval` again
   ([waiting on another service](#waiting-on-another-service)).
 
@@ -318,7 +318,7 @@ sequenceDiagram
 A cancellation aborts the signal the framework hands the tool. A tool need
 not pass the signal to its `ctx.rpc` calls: a cancellation rejects and
 cancels the pending ones
-([cancellation](../sessions/cancellation.md#how-a-cancellation-reaches-the-handler)).
+([cancellation](../actors/cancellation.md#how-a-cancellation-reaches-the-handler)).
 
 | Framework | The signal                                        | A tool that ignores it                                                                        |
 | --------- | ------------------------------------------------- | --------------------------------------------------------------------------------------------- |
@@ -327,7 +327,7 @@ cancels the pending ones
 | OpenCode  | `signal` of the second argument (`{ signal }`)    | After OpenCode's ~5 s grace window, the turn ends cancelled; the tool runs on in the process. |
 
 A tool call that starts after the cancellation does not run: pi and OpenCode check the signal before each tool, and in
-LangGraph `sessionContext(config)` throws once `config.signal` has aborted.
+LangGraph `actorContext(config)` throws once `config.signal` has aborted.
 
 ## A tool that throws
 
@@ -354,7 +354,7 @@ beside it. A call cut off by a crash: [turns](turns.md#where-the-frameworks-diff
 |                    | pi                                                                 | LangGraph                                                         | OpenCode                                                                                                                              |
 | ------------------ | ------------------------------------------------------------------ | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
 | The call id        | `callId` of the second argument                                    | `toolCall.id` of the second argument                              | new id if the model retries on resume; key by invocation, tool name and explicit effect fields                                        |
-| The tool's `ctx`   | built per invocation and passed in `options.tools`                 | `sessionContext(config)` from the second argument                 | `plugins: (ctx) => [...]`                                                                                                             |
+| The tool's `ctx`   | built per invocation and passed in `options.tools`                 | `actorContext(config)` from the second argument                   | `plugins: (ctx) => [...]`                                                                                                             |
 | `ctx.suspendable`  | pauses the turn's scope; put concurrent long work in `ctx.working` | pauses the run's scope; put concurrent long work in `ctx.working` | pauses scope; resume asks the model again (may answer without re-calling); prefer awaiting directly; sibling work needs `ctx.working` |
 | A tool that throws | an error result the model sees, a `TerminalError` included         | `ToolNode`'s error message the model sees                         | an error result the model sees                                                                                                        |
 

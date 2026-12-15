@@ -6,7 +6,7 @@
 // under no span, as pi's commits are; one that fails ends with its error.
 import { setTimeout as sleep } from 'node:timers/promises';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import * as restate from '@restatedev/sessions';
+import * as restate from '@restatedev/actors';
 import { createModels } from '@earendil-works/pi-ai/models';
 import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from '@earendil-works/pi-ai/providers/faux';
 import { contentText } from '@earendil-works/pi-ai/utils/text';
@@ -45,13 +45,13 @@ function scripted() {
 
 const text = (t: string) => ({ output: [{ type: 'text' as const, text: t }] });
 
-const spanStock = restate.sessionObject({
+const spanStock = restate.actor({
   name: 'SpanStock',
-  handlers: { count: async (_ctx: restate.SessionContext, sku: string) => `${sku}: 7 in stock` },
+  handlers: { count: async (_ctx: restate.ActorContext, sku: string) => `${sku}: 7 in stock` },
 });
 
 const models = scripted();
-const piOptions = (ctx: restate.SessionContext) => ({
+const piOptions = (ctx: restate.ActorContext) => ({
   models,
   agent: { model: { provider: 'scripted', modelId: 'spans' } },
   tools: [
@@ -105,11 +105,11 @@ const piOptions = (ctx: restate.SessionContext) => ({
   ],
 });
 
-const spans = restate.sessionObject({
+const spans = restate.actor({
   name: 'Spans',
   schema: ['CREATE TABLE notes (sku TEXT NOT NULL)'],
   handlers: {
-    chat: async (ctx: restate.SessionContext, message: string) => ask(ctx, piOptions(ctx), message),
+    chat: async (ctx: restate.ActorContext, message: string) => ask(ctx, piOptions(ctx), message),
   },
 });
 

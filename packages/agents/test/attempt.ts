@@ -1,16 +1,16 @@
 // Test support for the integrations, without a Restate server: an attempt of
-// a plain session object's handler (@restatedev/sessions's own `sqlAttempt`), whose calls to
-// other objects (`ctx.rpc`) a test answers, and an object whose state lives
+// a plain actor's handler (@restatedev/actors's own `sqlAttempt`), whose calls to
+// other actors (`ctx.rpc`) a test answers, and an actor whose state lives
 // across attempts, through crashes. A cancellation fails the awaits of the
 // calls in flight with the `CancelledError`, as the attempt's driver does.
 // The driver also cancels their invocations, which no driver here does (the
-// sessions package's wire tests observe it): what an attempt asks to cancel
+// actors package's wire tests observe it): what an attempt asks to cancel
 // itself (`ctx.cancel`) is recorded.
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
-import * as restate from '@restatedev/sessions';
-import { type AttemptHost, contextOf } from '@restatedev/sessions/internal';
-import { type AttemptOptions, sqlAttempt } from '@restatedev/sessions/test/support';
+import * as restate from '@restatedev/actors';
+import { type AttemptHost, contextOf } from '@restatedev/actors/internal';
+import { type AttemptOptions, sqlAttempt } from '@restatedev/actors/test/support';
 
 /** Wait until `condition` holds, polling, or fail after `ms`: by default within vitest's 5 s, so the wait is named. */
 export async function until(condition: () => boolean, what: string, ms = 4_000) {
@@ -80,12 +80,12 @@ export interface Call {
 }
 
 /**
- * An attempt of a handler of `object`, whose calls and sends `route` answers:
+ * An attempt of a handler of `actor`, whose calls and sends `route` answers:
  * `ctx`, and `view`, a view's context; `cancel`, Restate's cancellation of its
  * invocation, and `cancelled`, the invocations the attempt asked to cancel.
  *
  * Each attempt is a database of its own in this process: its service is
- * `object`'s name with a suffix of its own, so its namespace in the process's
+ * `actor`'s name with a suffix of its own, so its namespace in the process's
  * page cache is too. An attempt a test killed goes on running, and its last
  * commit fails at the fence; under one namespace (`<name>/k`, the same in every
  * test of a file), a commit that fails after a later attempt opened refuses
@@ -94,7 +94,7 @@ export interface Call {
  */
 export function attempt(
   options: AttemptOptions & {
-    object: { readonly name: string };
+    actor: { readonly name: string };
     route?: (call: Call) => Promise<unknown>;
     /** Where the spans the attempt opens are recorded; without it, `ctx.span` just runs its function. */
     spans?: Span[];
@@ -102,7 +102,7 @@ export function attempt(
     events?: string[];
   },
 ) {
-  const base = sqlAttempt({ service: `${options.object.name}-${randomUUID()}`, ...options });
+  const base = sqlAttempt({ service: `${options.actor.name}-${randomUUID()}`, ...options });
   const route = (c: Call) => {
     if (!options.route) throw new Error(`no ${c.service} in this test`);
     return options.route({
@@ -178,7 +178,7 @@ export function attempt(
 }
 
 /**
- * A bank, the session object `bank`, whose calls answer `moved <amount>`, but those of the attempts in `dying`,
+ * A bank, the actor `bank`, whose calls answer `moved <amount>`, but those of the attempts in `dying`,
  * which never return: its calls with the attempt that made each, the attempt's open scopes at each, and `inTool(n)`,
  * which settles once attempt `n` is in its call.
  */
@@ -186,9 +186,9 @@ export function bankDyingIn(bank: { readonly name: string }, dying: number[]) {
   const calls: [number, Call][] = [];
   const keptInTool: number[] = [];
   const started = new Map(dying.map((n) => [n, Promise.withResolvers<void>()]));
-  const object = objectOf(bank, async (call, n) => {
+  const actor = actorOf(bank, async (call, n) => {
     calls.push([n, call]);
-    keptInTool.push(object.open());
+    keptInTool.push(actor.open());
     const dies = started.get(n);
     if (dies) {
       dies.resolve();
@@ -201,11 +201,11 @@ export function bankDyingIn(bank: { readonly name: string }, dying: number[]) {
     if (!dies) throw new Error(`attempt ${n} does not die in its call`);
     return dies.promise;
   };
-  return { object, calls, keptInTool, inTool };
+  return { actor, calls, keptInTool, inTool };
 }
 
 /**
- * A session object `object` at key `k`, its state living across attempts.
+ * An actor `actor` at key `k`, its state living across attempts.
  * `run` is an attempt of a handler; `kill` ends it as Restate's shutdown of
  * an attempt does: what it stored stays, it stores nothing more (its fence
  * closes), its stop signal and `attemptCompletedSignal` abort with the
@@ -215,8 +215,8 @@ export function bankDyingIn(bank: { readonly name: string }, dying: number[]) {
  * `open` is how many scopes keep the latest attempt alive (`ctx.working`, `ctx.stoppable`, the integrations'
  * hooks), but those a `ctx.suspendable` stops.
  */
-export function objectOf(
-  object: { readonly name: string },
+export function actorOf(
+  actor: { readonly name: string },
   route: (call: Call, attempt: number) => Promise<unknown>,
   key = 'k',
 ) {
@@ -228,7 +228,7 @@ export function objectOf(
     open: () => latest?.stop.alive ?? 0,
     run<T>(
       id: string,
-      handler: (ctx: restate.SessionContext) => Promise<T>,
+      handler: (ctx: restate.ActorContext) => Promise<T>,
       {
         onSync,
         cancelled = false,
@@ -248,7 +248,7 @@ export function objectOf(
     ) {
       const n = ++attempts;
       const fence = { closed: false };
-      const sql = attempt({ map, fence, key, id, object, onSync, spans, events, route: (call) => route(call, n) });
+      const sql = attempt({ map, fence, key, id, actor, onSync, spans, events, route: (call) => route(call, n) });
       latest = sql;
       if (cancelled) sql.cancel();
       const result = sql.end(() => handler(sql.ctx));
@@ -266,7 +266,7 @@ export function objectOf(
     },
     /** A view, in an attempt of its own: `open` is how many scopes keep that attempt alive. */
     read<T>(view: (ctx: restate.ViewContext, open: () => number) => Promise<T>) {
-      const sql = attempt({ map, key, id: `read${++attempts}`, object, shared: true });
+      const sql = attempt({ map, key, id: `read${++attempts}`, actor, shared: true });
       return sql.end(() => view(sql.view, () => sql.stop.alive));
     },
   };
