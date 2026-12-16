@@ -27,15 +27,33 @@ This repository has two libraries:
 
 ## An actor
 
-Define an actor with `restate.actor` and serve it with `restate.serve`. This example keeps notes per user
-([`basic/notes.ts`](packages/examples/basic/notes.ts)):
+Define an actor with `restate.actor` and serve it with `restate.serve`. The smallest actor is a name and a handler
+([`01_actor.ts`](packages/template/src/01_actor.ts), the tutorial's first lesson):
 
 ```ts
 import * as restate from '@restatedev/actors';
 
+const wallet = restate.actor({
+  name: 'wallet',
+  handlers: {
+    // `ctx.key` is the key the request was sent to: the wallet's owner.
+    hello: async (ctx) => `Hello, ${ctx.key}!`,
+  },
+});
+
+await restate.serve(wallet);
+```
+
+`restate.serve` listens on port 9080 (or `PORT`) and serves actors beside regular Restate services, virtual objects, and
+workflows. You call the actor through Restate, by key: `curl localhost:8080/wallet/alice/hello` answers
+`"Hello, alice!"`, and `wallet/bob` is another instance of the same actor.
+
+Every key also has a database, `ctx.db`. An actor that uses it lists the statements that create its tables in `schema`.
+This one keeps notes per user ([`basic/notes.ts`](packages/examples/basic/notes.ts)):
+
+```ts
 const notes = restate.actor({
   name: 'notes',
-  // Creates each key's database. Each statement runs once per key; append new ones later as needed.
   schema: ['CREATE TABLE notes (text TEXT NOT NULL)'],
   handlers: {
     add: async (ctx, note: string) => {
@@ -50,15 +68,12 @@ const notes = restate.actor({
     },
   },
 });
-
-await restate.serve(notes);
 ```
 
-- `schema` creates each key's tables in one transaction before its first handler statement runs.
+- `schema` creates each key's tables in one transaction before its first handler statement runs. Each statement runs
+  once per key; to change the tables later, append a statement.
 - `add` is a handler: Restate runs one handler invocation per key at a time, and its statements commit to `ctx.db`.
 - `list` is a view: it runs alongside `add` on a read-only snapshot of `ctx.db`.
-- `restate.serve` listens on port 9080 (or `PORT`) and serves actors beside regular Restate services, virtual objects,
-  and workflows.
 
 ## When an attempt fails
 
