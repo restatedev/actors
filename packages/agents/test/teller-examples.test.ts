@@ -123,27 +123,14 @@ const appOf = (model: Teller) => {
     .compile({ checkpointer: new SqlCheckpointSaver() });
 };
 
-type HistoryRow = { role: 'user' | 'assistant' | 'tool call'; text: string };
-
-function formatLangGraphHistory(thread: readonly BaseMessage[]): HistoryRow[] {
-  const rows: HistoryRow[] = [];
-  for (const message of thread) {
-    if (HumanMessage.isInstance(message)) {
-      rows.push({ role: 'user', text: message.text });
-      continue;
-    }
-    if (!AIMessage.isInstance(message)) continue;
-    if (message.text !== '') {
-      rows.push({ role: 'assistant', text: message.text });
-    }
-    for (const call of message.tool_calls ?? []) {
-      rows.push({ role: 'tool call', text: call.name });
-    }
-  }
-  return rows;
-}
-
-const history = async (ctx: restate.ViewContext) => formatLangGraphHistory(await messages(ctx.db));
+const history = async (ctx: restate.ViewContext) =>
+  (await messages(ctx.db)).flatMap((m) => {
+    if (HumanMessage.isInstance(m)) return [{ role: 'user', text: m.text }];
+    if (!AIMessage.isInstance(m)) return [];
+    const rows = (m.tool_calls ?? []).map((call) => ({ role: 'tool call', text: call.name }));
+    if (m.text !== '') rows.unshift({ role: 'assistant', text: m.text });
+    return rows;
+  });
 
 describe("LangGraph's teller (packages/examples/docs/langgraph-teller.ts)", () => {
   const bank = restate.actor({ name: 'langgraph_teller', handlers: {} });
@@ -192,24 +179,6 @@ describe("LangGraph's teller (packages/examples/docs/langgraph-teller.ts)", () =
   });
 });
 
-describe("LangGraph's basic example (packages/examples/basic/langgraph.ts)", () => {
-  const bank = restate.actor({ name: 'langgraph_basic', handlers: {} });
-
-  it('history: the user and assistant messages with their text and a row per tool call, no empty rows, after two turns', async () => {
-    const app = appOf(new QuietTeller({}));
-    const { actor } = bankDyingIn(bank, []);
-    await actor.run('inv1', (ctx) => ask(ctx, app, 'Please move 5 from 1 to 2')).result;
-    await actor.run('inv2', (ctx) => ask(ctx, app, 'Hello')).result;
-    expect(await actor.read(history)).toEqual([
-      { role: 'user', text: 'Please move 5 from 1 to 2' },
-      { role: 'tool call', text: 'transfer' },
-      { role: 'assistant', text: 'Done: moved 5' },
-      { role: 'user', text: 'Hello' },
-      { role: 'assistant', text: 'Ask me to "move 5 from 1 to 2", or to "audit" the books.' },
-    ]);
-  });
-});
-
 function opencodeTransferPlugin(ctx: restate.ActorContext): Plugin.Plugin {
   return {
     id: 'teller.tools',
@@ -233,28 +202,15 @@ function opencodeTransferPlugin(ctx: restate.ActorContext): Plugin.Plugin {
   };
 }
 
-function opencodeHistoryRows(session: readonly OpenCodeMessage[]): HistoryRow[] {
-  const rows: HistoryRow[] = [];
-  for (const message of session) {
-    if (message.type === 'user') {
-      rows.push({ role: 'user', text: message.text });
-      continue;
-    }
-    if (message.type !== 'assistant') continue;
-    let text = '';
-    const toolNames: string[] = [];
-    for (const part of message.content) {
-      if (part.type === 'text') text += part.text;
-      else if (part.type === 'tool') toolNames.push(part.name);
-    }
-    if (text !== '') {
-      rows.push({ role: 'assistant', text });
-    }
-    for (const name of toolNames) {
-      rows.push({ role: 'tool call', text: name });
-    }
-  }
-  return rows;
+function opencodeHistoryRows(all: OpenCodeMessage[]) {
+  return all.flatMap((m) => {
+    if (m.type === 'user') return [{ role: 'user', text: m.text }];
+    if (m.type !== 'assistant') return [];
+    const text = m.content.flatMap((part) => (part.type === 'text' ? [part.text] : [])).join('');
+    const rows = m.content.flatMap((part) => (part.type === 'tool' ? [{ role: 'tool call', text: part.name }] : []));
+    if (text !== '') rows.unshift({ role: 'assistant', text });
+    return rows;
+  });
 }
 
 describe("OpenCode's teller (packages/examples/docs/opencode-teller.ts)", () => {
@@ -303,6 +259,8 @@ const bookings = restate.actor({
   },
 });
 
+type HistoryRow = { role: 'user' | 'assistant' | 'tool call'; text: string };
+
 function formatPiHistory(conversation: readonly Message[]): HistoryRow[] {
   const rows: HistoryRow[] = [];
   for (const message of conversation) {
@@ -317,6 +275,48 @@ function formatPiHistory(conversation: readonly Message[]): HistoryRow[] {
       } else if (part.type === 'toolCall') {
         rows.push({ role: 'tool call', text: part.name });
       }
+    }
+  }
+  return rows;
+}
+
+function formatLangGraphHistory(thread: readonly BaseMessage[]): HistoryRow[] {
+  const rows: HistoryRow[] = [];
+  for (const message of thread) {
+    if (HumanMessage.isInstance(message)) {
+      rows.push({ role: 'user', text: message.text });
+      continue;
+    }
+    if (!AIMessage.isInstance(message)) continue;
+    if (message.text !== '') {
+      rows.push({ role: 'assistant', text: message.text });
+    }
+    for (const call of message.tool_calls ?? []) {
+      rows.push({ role: 'tool call', text: call.name });
+    }
+  }
+  return rows;
+}
+
+function formatOpenCodeHistory(session: readonly OpenCodeMessage[]): HistoryRow[] {
+  const rows: HistoryRow[] = [];
+  for (const message of session) {
+    if (message.type === 'user') {
+      rows.push({ role: 'user', text: message.text });
+      continue;
+    }
+    if (message.type !== 'assistant') continue;
+    let text = '';
+    const toolNames: string[] = [];
+    for (const part of message.content) {
+      if (part.type === 'text') text += part.text;
+      else if (part.type === 'tool') toolNames.push(part.name);
+    }
+    if (text !== '') {
+      rows.push({ role: 'assistant', text });
+    }
+    for (const name of toolNames) {
+      rows.push({ role: 'tool call', text: name });
     }
   }
   return rows;
@@ -459,14 +459,15 @@ describe('basic agent examples (packages/examples/basic/{pi,langgraph,opencode}.
     expect(calls).toEqual([
       { service: 'bookings', method: 'book', key: 'office', parameter: booking, idempotencyKey: 'alice:call_book_1' },
     ]);
-    expect(await actor.read(history)).toEqual([
+    const rows = await actor.read(async (ctx) => formatLangGraphHistory(await messages(ctx.db)));
+    expect(rows).toEqual([
       { role: 'user', text: 'Book room A on 2026-12-18 at 14:00' },
       { role: 'tool call', text: 'book_room' },
       { role: 'assistant', text: confirmation },
     ]);
   });
 
-  it('OpenCode: bookRoomPlugin exposes only book_room, keys by invocation and effect fields, and formats history', async () => {
+  it('OpenCode: bookRoomPlugin removes the built-in coding tools, keys by invocation and effect fields, and formats history', async () => {
     ocScript.requests.length = 0;
     ocScript.response = 'streams';
     ocScript.lead = undefined;
@@ -507,7 +508,7 @@ describe('basic agent examples (packages/examples/basic/{pi,langgraph,opencode}.
       },
     ]);
     const stored = await actor.run('read', (ctx) => ocMessages(ctx, agentOptions)).result;
-    expect(opencodeHistoryRows(stored)).toEqual([
+    expect(formatOpenCodeHistory(stored)).toEqual([
       { role: 'user', text: 'Book room A on 2026-12-18 at 14:00' },
       { role: 'tool call', text: 'book_room' },
       { role: 'assistant', text: confirmation },
