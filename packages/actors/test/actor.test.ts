@@ -471,3 +471,39 @@ test("calls: a typed one takes its handler's serdes; a literal one JSON, or thos
     ],
   );
 });
+
+test('restate.ctx resolves to the active handler context across awaits and concurrent keys, and refuses views or outside calls', async () => {
+  assert.throws(() => restate.ctx.key, /only available inside an actor handler/);
+
+  const aliceIn = Promise.withResolvers<void>();
+  const bobIn = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const readKey = async () => {
+    const before = restate.ctx.key;
+    if (before === 'alice') aliceIn.resolve();
+    else bobIn.resolve();
+    await release.promise;
+    return `${before}:${restate.ctx.key}:${restate.ctx.invocation.id}`;
+  };
+
+  const ambient = restate.actor({
+    name: 'ambient',
+    handlers: {
+      who: async () => readKey(),
+    },
+    views: {
+      whoView: async () => restate.ctx.key,
+    },
+  });
+
+  const alice = invoke(ambient, 'who', fakeHost({ map: new Map(), service: 'ambient', key: 'alice', id: 'inv-a' }));
+  const bob = invoke(ambient, 'who', fakeHost({ map: new Map(), service: 'ambient', key: 'bob', id: 'inv-b' }));
+  await Promise.all([aliceIn.promise, bobIn.promise]);
+  release.resolve();
+  assert.deepEqual(await Promise.all([alice, bob]), ['alice:alice:inv-a', 'bob:bob:inv-b']);
+
+  await assert.rejects(
+    invoke(ambient, 'whoView', fakeHost({ map: new Map(), service: 'ambient', key: 'alice' })),
+    /not a view/,
+  );
+});

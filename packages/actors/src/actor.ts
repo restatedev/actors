@@ -1,6 +1,7 @@
 // Actors on Restate: the state of each key is a SQL database. Handlers
 // run one at a time per key, and views run beside them. Each gets a context
 // with the key, the invocation, the database and calls.
+import { AsyncLocalStorage } from 'node:async_hooks';
 import * as restate from '@restatedev/restate-sdk';
 import { millisOrDurationToMillis, type Serde, type VirtualObjectDefinition } from '@restatedev/restate-sdk-core';
 import { type Rpc, rpcOf, type Send, sendOf } from './calls.ts';
@@ -450,6 +451,59 @@ export async function withAttempt<T>(
   return session.end({ value });
 }
 
+const currentActorContext = new AsyncLocalStorage<ActorContext | 'view'>();
+
+/** Run `fn` with `context` bound to {@link ctx}. Used by actor invocations, integrations, and tests. */
+export function runWithContext<T>(context: ActorContext | 'view', fn: () => T): T {
+  return currentActorContext.run(context, fn);
+}
+
+function activeActorContext(): ActorContext {
+  const store = currentActorContext.getStore();
+  if (store === undefined) {
+    throw new Error('restate.ctx is only available inside an actor handler');
+  }
+  if (store === 'view') {
+    throw new Error('restate.ctx is only available inside an actor handler, not a view');
+  }
+  return store;
+}
+
+/**
+ * The current actor handler's {@link ActorContext}, backed by `AsyncLocalStorage`.
+ * Use inside module-scope helpers or agent tools without threading `ctx` through every call.
+ * Throws if accessed outside an actor handler or inside a view.
+ */
+export const ctx: ActorContext = Object.freeze({
+  get key() {
+    return activeActorContext().key;
+  },
+  get invocation() {
+    return activeActorContext().invocation;
+  },
+  get db() {
+    return activeActorContext().db;
+  },
+  get rpc() {
+    return activeActorContext().rpc;
+  },
+  get send() {
+    return activeActorContext().send;
+  },
+  get cancel() {
+    return activeActorContext().cancel;
+  },
+  get working() {
+    return activeActorContext().working;
+  },
+  span<T>(name: string, fn: () => Promise<T>): Promise<T> {
+    return activeActorContext().span(name, fn);
+  },
+  get invocationOf() {
+    return activeActorContext().invocationOf;
+  },
+});
+
 function attempt(entry: HandlerEntry, host: AttemptHost, input: unknown, run: ResolvedEntry): Promise<unknown> {
   const { fn, view, config } = entry;
   const { defaultSerde: serde } = run;
@@ -457,7 +511,9 @@ function attempt(entry: HandlerEntry, host: AttemptHost, input: unknown, run: Re
   session.openNow();
   if (entry.query) return withAttempt(() => runQuery(session, input), session, host.stop);
   const context = view ? contextOf(host, session.db, { view: true, serde }) : contextOf(host, session.db, { serde });
-  return withAttempt(async () => fn(context as never, input), session, host.stop);
+  return runWithContext(view ? 'view' : (context as ActorContext), () =>
+    withAttempt(async () => fn(context as never, input), session, host.stop),
+  );
 }
 
 /**

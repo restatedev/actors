@@ -10,6 +10,7 @@ export type { Database, DatabaseReader, DatabaseWriter, Row, SqlParam, SqlValue,
 export type { Step } from './schema.ts';
 export {
   actor,
+  ctx,
   type ActorContext,
   type Cancel,
   type Entry,
