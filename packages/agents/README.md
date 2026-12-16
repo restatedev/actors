@@ -68,11 +68,11 @@ Example: [`basic/pi.ts`](../examples/basic/pi.ts).
 `@restatedev/agents/pi` exports five things: `SqlDatabase`, `openStorage`, `ask`, `messages`, and `spans` (plus the `PiOptions` and `AskOptions` types).
 
 ```ts
-const pi = (ctx: restate.ActorContext) => ({ models, agent: { model }, tools: [transfer(ctx)] });
+const agentOptions = (ctx: restate.ActorContext) => ({ models, agent: { model }, tools: [bookRoomTool(ctx)] });
 
 handlers: {
-  chat: (ctx, message: string) => ask(ctx, pi(ctx), message),
-  history: (ctx) => messages(ctx, pi(ctx)),
+  chat: (ctx, message: string) => ask(ctx, agentOptions(ctx), message),
+  history: (ctx) => messages(ctx, agentOptions(ctx)),
 },
 ```
 
@@ -118,19 +118,19 @@ Example: [`basic/opencode.ts`](../examples/basic/opencode.ts). Guide: [`docs/int
 `@restatedev/agents/opencode` exports two functions (`ask`, `messages`) and three types (`OpenCodeOptions`, `AskOptions`, `OpenCodeMessage`).
 
 ```ts
-const options: OpenCodeOptions = {
+const agentOptions: OpenCodeOptions = {
   config: {
     default_agent: 'build',
     provider: { openai: { options: { apiKey: '{env:OPENAI_API_KEY}' } } },
   },
   model: { providerID: 'openai', id: 'gpt-6-sol' },
   agent: 'build',
-  plugins: (ctx) => [transfer(ctx)],
+  plugins: (ctx) => [bookRoomPlugin(ctx)],
 };
 
 handlers: {
-  chat: (ctx, message: string) => ask(ctx, options, message),
-  history: (ctx) => messages(ctx, options),
+  chat: (ctx, message: string) => ask(ctx, agentOptions, message),
+  history: (ctx) => messages(ctx, agentOptions),
 },
 ```
 

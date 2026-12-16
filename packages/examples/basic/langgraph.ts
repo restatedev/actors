@@ -1,96 +1,113 @@
 /**
- * LangGraph on an actor: a tool-calling graph whose checkpoints are in
- * the key's database, with a `transfer` tool that moves money through another
- * actor, `books`. A retry resumes the run from its last step and runs a
- * cut-off tool call again under the same id.
+ * A LangGraph agent running on a Restate actor.
+ * Each user key stores its graph checkpoints in its own SQLite database, and
+ * the `book_room` tool calls a separate `bookings` actor with an idempotency
+ * key so each booking is recorded once even if a turn is retried.
  *
- *   OPENAI_API_KEY=… node basic/langgraph.ts   # LangChain's OpenAI model reads its key from this process's environment
- *   # Restate, in another terminal, from its image: docs/start/first-actor.md, "Run it"
+ *   OPENAI_API_KEY=... node basic/langgraph.ts
+ *   # Start Restate in another terminal: see docs/start/first-actor.md ("Run it")
  *   npx @restatedev/restate -y deployments register http://host.docker.internal:9080
- *   curl localhost:8080/langgraph_teller/alice/chat --json '"Please move 5 from account 1 to account 2"'
- *   curl localhost:8080/langgraph_teller/alice/history    # a view: reads the thread as stored, beside a running turn
- *   curl localhost:8080/books/main/moves                  # the transfer, recorded once however often the turn was retried
+ *   curl localhost:8080/assistant/alice/chat --json '"Book Room A on 2026-12-18 at 14:00"'
+ *     # => the assistant's answer, in the model's words
+ *   curl localhost:8080/assistant/alice/history
+ *     # => [{"role":"user","text":"..."},{"role":"tool call","text":"book_room"},{"role":"assistant","text":"..."}]
+ *   curl localhost:8080/bookings/office/list
+ *     # => [{"id":"inv_...","room":"Room A","date":"2026-12-18","time":"14:00"}]
  */
 import * as restate from '@restatedev/actors';
-import { AIMessage, HumanMessage } from '@langchain/core/messages';
+import { actorContext, ask, messages, SqlCheckpointSaver } from '@restatedev/agents/langgraph';
+import { AIMessage, type BaseMessage, HumanMessage } from '@langchain/core/messages';
 import { tool } from '@langchain/core/tools';
 import { MessagesAnnotation, StateGraph } from '@langchain/langgraph';
 import { ToolNode, toolsCondition } from '@langchain/langgraph/prebuilt';
 import { ChatOpenAI } from '@langchain/openai';
 import { z } from 'zod';
-import { ask, messages, actorContext, SqlCheckpointSaver } from '@restatedev/agents/langgraph';
 
-const books = restate.actor({
-  name: 'books',
-  schema: ['CREATE TABLE moves (id TEXT PRIMARY KEY, from_account INTEGER, to_account INTEGER, amount INTEGER)'],
+const assistant = restate.actor({
+  name: 'assistant',
   handlers: {
-    transfer: async (ctx, move: { from: number; to: number; amount: number }) => {
-      // The request id is the same on every attempt, so a retry finds this row.
-      await ctx.db.execute('INSERT OR IGNORE INTO moves VALUES (?, ?, ?, ?)', [
-        ctx.invocation.id,
-        move.from,
-        move.to,
-        move.amount,
-      ]);
-      return `moved ${move.amount} from account ${move.from} to account ${move.to}`;
-    },
+    chat: (ctx, message: string) => ask(ctx, agent, message),
   },
   views: {
-    // Reads only, beside the handlers: the moves recorded, one per invocation of `transfer`.
-    moves: (ctx) => ctx.db.query('SELECT id, from_account, to_account, amount FROM moves ORDER BY rowid'),
+    history: async (ctx) => formatHistory(await messages(ctx.db)),
   },
 });
 
 const model = new ChatOpenAI({ model: 'gpt-6-sol', useResponsesApi: true });
-
-/** The teller's tool: moves money through `books`. */
-const transfer = tool(
-  async (move, config) => {
-    const ctx = actorContext(config);
-    // A retry runs this call again under the same tool call id, and so does a later invocation that resumes the run
-    // (an `ask` under the same request id): the key is built from what they all share, the actor's key and the
-    // call id, never the invocation id, so it reaches the same `books` invocation. Without an id, calls would share a key.
-    if (!config.toolCall?.id) throw new Error('a tool call without an id');
-    const idempotencyKey = `${ctx.key}:${config.toolCall.id}`;
-    // Awaited outside `ctx.working`: Restate may suspend the invocation here instead of holding a process.
-    return ctx.rpc(books, 'main', { idempotencyKey }).transfer(move);
-  },
-  {
-    name: 'transfer',
-    description: 'Move an amount of money from one account to another.',
-    schema: z.object({ from: z.number(), to: z.number(), amount: z.number().min(1) }),
-  },
-);
-
-// The model, and the tools it calls, until it answers. Compiled once at module scope.
-const tools = [transfer];
+const tools = [bookRoomTool()];
 const modelWithTools = model.bindTools(tools);
-const app = new StateGraph(MessagesAnnotation)
-  .addNode('model', async ({ messages: thread }) => ({ messages: [await modelWithTools.invoke(thread)] }))
+
+const agent = new StateGraph(MessagesAnnotation)
+  .addNode('model', async (state) => ({ messages: [await modelWithTools.invoke(state.messages)] }))
   .addNode('tools', new ToolNode(tools))
   .addEdge('__start__', 'model')
   .addConditionalEdges('model', toolsCondition)
   .addEdge('tools', 'model')
   .compile({ checkpointer: new SqlCheckpointSaver() });
 
-const teller = restate.actor({
-  name: 'langgraph_teller',
+function bookRoomTool() {
+  return tool(
+    async (booking, config) => {
+      const ctx = actorContext(config);
+      if (!config.toolCall?.id) {
+        throw new Error('Tool call is missing an id.');
+      }
+      // ctx.key and toolCall.id stay the same on every retry and resumed turn, so bookings records each call once.
+      const idempotencyKey = `${ctx.key}:${config.toolCall.id}`;
+      return ctx.rpc(bookings, 'office', { idempotencyKey }).book(booking);
+    },
+    {
+      name: 'book_room',
+      description: 'Book a meeting room for a date and time.',
+      schema: z.object({ room: z.string(), date: z.string(), time: z.string() }),
+    },
+  );
+}
+
+type HistoryRow = { role: 'user' | 'assistant' | 'tool call'; text: string };
+
+function formatHistory(thread: readonly BaseMessage[]): HistoryRow[] {
+  const rows: HistoryRow[] = [];
+  for (const message of thread) {
+    if (HumanMessage.isInstance(message)) {
+      rows.push({ role: 'user', text: message.text });
+      continue;
+    }
+    if (!AIMessage.isInstance(message)) continue;
+    if (message.text !== '') {
+      rows.push({ role: 'assistant', text: message.text });
+    }
+    for (const call of message.tool_calls ?? []) {
+      rows.push({ role: 'tool call', text: call.name });
+    }
+  }
+  return rows;
+}
+
+interface Booking {
+  room: string;
+  date: string;
+  time: string;
+}
+
+const bookings = restate.actor({
+  name: 'bookings',
+  schema: ['CREATE TABLE bookings (id TEXT PRIMARY KEY, room TEXT NOT NULL, date TEXT NOT NULL, time TEXT NOT NULL)'],
   handlers: {
-    // The message's id is the request id: a retry finds it in the thread, and resumes its run or returns its answer.
-    chat: (ctx, message: string) => ask(ctx, app, message),
+    book: async (ctx, booking: Booking) => {
+      // ctx.invocation.id stays the same across retries, so a duplicate attempt writes nothing new.
+      await ctx.db.execute('INSERT OR IGNORE INTO bookings (id, room, date, time) VALUES (?, ?, ?, ?)', [
+        ctx.invocation.id,
+        booking.room,
+        booking.date,
+        booking.time,
+      ]);
+      return `Booked ${booking.room} on ${booking.date} at ${booking.time}.`;
+    },
   },
   views: {
-    history: async (ctx) =>
-      (await messages(ctx.db)).flatMap((m) => {
-        if (HumanMessage.isInstance(m)) return [{ role: 'user', text: m.text }];
-        // The tools' results are left out.
-        if (!AIMessage.isInstance(m)) return [];
-        const rows = (m.tool_calls ?? []).map((call) => ({ role: 'tool call', text: call.name }));
-        // One that only calls tools often has no text: its calls are its rows.
-        if (m.text !== '') rows.unshift({ role: 'assistant', text: m.text });
-        return rows;
-      }),
+    list: (ctx) => ctx.db.query('SELECT id, room, date, time FROM bookings ORDER BY rowid'),
   },
 });
 
-await restate.serve(teller, books);
+await restate.serve(assistant, bookings);
