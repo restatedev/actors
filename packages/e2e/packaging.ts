@@ -375,7 +375,7 @@ writeFileSync(
   `import * as restate from '@restatedev/actors';
 import type { Plugin } from '@opencode/plugin';
 import { z } from 'zod';
-import { ask, messages, type OpenCodeOptions } from '@restatedev/agents/opencode';
+import { messages, opencode } from '@restatedev/agents/opencode';
 
 const double = (ctx: restate.ActorContext): Plugin.Plugin => ({
   id: 'packaging.double',
@@ -394,28 +394,33 @@ const double = (ctx: restate.ActorContext): Plugin.Plugin => ({
   },
 });
 
-const options: OpenCodeOptions = {
+const agent = opencode({
   config: { default_agent: 'build' },
   model: { providerID: 'openai', id: 'gpt-6-sol' },
   agent: 'build',
   plugins: (ctx) => [double(ctx)],
-};
+});
 
 export const teller = restate.actor({
   name: 'opencode_teller',
   handlers: {
-    chat: (ctx, message: string) => ask(ctx, options, message, { requestId: ctx.invocation.id }),
-    history: async (ctx) => (await messages(ctx, options)).map((m) => m.type),
+    chat: (ctx, message: string) => agent.ask(ctx, message, { requestId: ctx.invocation.id }),
+    history: async (ctx) => (await agent.messages(ctx)).map((m) => m.type),
+    rawHistory: async (ctx) => (await messages(ctx)).map((m) => m.type),
+    inspect: async (ctx) => {
+      await using session = await agent.open(ctx);
+      return (await session.messages()).length;
+    },
   },
 });
-const loaded = [ask, messages].every((f) => typeof f === 'function');
+const loaded = [opencode, messages].every((f) => typeof f === 'function');
 console.log(loaded && Object.keys(teller).length > 0 ? '@restatedev/agents/opencode runs' : 'no OpenCode integration');
 
 // Types, not run: a view's context cannot be passed to \`ask\` or \`messages\`.
 // @ts-expect-error
-export const noAsk = (ctx: restate.ViewContext) => ask(ctx, options, 'Hello');
+export const noAsk = (ctx: restate.ViewContext) => agent.ask(ctx, 'Hello');
 // @ts-expect-error
-export const noMessages = (ctx: restate.ViewContext) => messages(ctx, options);
+export const noMessages = (ctx: restate.ViewContext) => messages(ctx);
 `,
 );
 run(process.execPath, ['opencode.ts'], { cwd: app });

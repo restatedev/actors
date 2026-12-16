@@ -51,7 +51,7 @@ import { ChatOpenAI } from '@langchain/openai';
 import { z } from 'zod';
 import { actorContext as piActorContext, pi } from '@restatedev/agents/pi';
 import { actorContext, langgraph } from '@restatedev/agents/langgraph';
-import { ask as opencodeAsk, messages as opencodeMessages, type OpenCodeOptions } from '@restatedev/agents/opencode';
+import { opencode } from '@restatedev/agents/opencode';
 import type { Plugin } from '@opencode/plugin';
 import { spawnServer } from './restate-server.ts';
 import {
@@ -194,7 +194,7 @@ const realLangGraph = restate.actor({
 
 // OpenCode, wired as examples/basic/opencode.ts.
 const openCodeNapper = napperOf('RealOpenCodeNap');
-const openCodeOptions: OpenCodeOptions = {
+const openCodeAgent = opencode({
   config: {
     default_agent: 'build',
     provider: {
@@ -230,13 +230,13 @@ const openCodeOptions: OpenCodeOptions = {
       },
     } satisfies Plugin.Plugin,
   ],
-};
+});
 const realOpenCode = restate.actor({
   name: 'RealOpenCode',
   handlers: {
-    chat: (ctx, message: string) => opencodeAsk(ctx, openCodeOptions, message),
+    chat: (ctx, message: string) => openCodeAgent.ask(ctx, message),
     history: async (ctx) =>
-      (await opencodeMessages(ctx, openCodeOptions))
+      (await openCodeAgent.messages(ctx))
         .filter((m) => m.type === 'user' || m.type === 'assistant')
         .map((m) => ({
           role: m.type,

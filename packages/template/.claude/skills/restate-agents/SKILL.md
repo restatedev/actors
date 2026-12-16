@@ -118,5 +118,5 @@ needs its own id (`${ctx.invocation.id}:check`); never a random one.
 
 - [LangGraph](https://github.com/restatedev/actors/blob/main/docs/integrations/langgraph.md): `langgraph(graph)`
   with `agent.ask(ctx, message)`; its `agent.messages(ctx)` can be read in a view.
-- [OpenCode](https://github.com/restatedev/actors/blob/main/docs/integrations/opencode.md): `ask(ctx, options, message)`
-  with your tools in plugins, and its session in a database of its own beside `ctx.db`.
+- [OpenCode](https://github.com/restatedev/actors/blob/main/docs/integrations/opencode.md): `opencode(options)`
+  with `agent.ask(ctx, message)`, tools in plugins, and its session in a database of its own beside `ctx.db`.

@@ -12,12 +12,7 @@ import { createModels } from '@earendil-works/pi-ai/models';
 import { int, obj, str } from '@earendil-works/pi-schema';
 import { defineTool } from '@earendil-works/pi-durable';
 import { actorContext, langgraph, messages } from '@restatedev/agents/langgraph';
-import {
-  ask as ocAsk,
-  messages as ocMessages,
-  type OpenCodeMessage,
-  type OpenCodeOptions,
-} from '@restatedev/agents/opencode';
+import { opencode, type OpenCodeMessage } from '@restatedev/agents/opencode';
 import type { Plugin } from '@opencode/plugin';
 import { actorContext as piActorContext, pi } from '@restatedev/agents/pi';
 import { Teller } from './fakes/langgraph.ts';
@@ -216,13 +211,13 @@ function opencodeHistoryRows(all: OpenCodeMessage[]) {
 
 describe("OpenCode's teller (packages/examples/docs/opencode-teller.ts)", () => {
   const bank = restate.actor({ name: 'opencode_teller', handlers: {} });
-  const options: OpenCodeOptions = {
+  const agent = opencode({
     config: { default_agent: 'build' },
     model: OC_MODEL,
     agent: 'build',
     fetch: scriptedFetch,
     plugins: (ctx) => [scriptedPlugin, opencodeTransferPlugin(ctx)],
-  };
+  });
 
   it('chatWithId, asked twice under one id by two invocations: one answer, one model turn, one transfer', async () => {
     ocScript.requests.length = 0;
@@ -230,14 +225,14 @@ describe("OpenCode's teller (packages/examples/docs/opencode-teller.ts)", () => 
     ocScript.lead = undefined;
     ocScript.reply = ocTeller;
     const { actor, calls } = bankDyingIn(bank, []);
-    const first = await actor.run('inv1', (ctx) => ocAsk(ctx, options, ORDER.message, { requestId: ORDER.id })).result;
+    const first = await actor.run('inv1', (ctx) => agent.ask(ctx, ORDER.message, { requestId: ORDER.id })).result;
     const requestsAfterFirst = ocScript.requests.length;
-    const second = await actor.run('inv2', (ctx) => ocAsk(ctx, options, ORDER.message, { requestId: ORDER.id })).result;
+    const second = await actor.run('inv2', (ctx) => agent.ask(ctx, ORDER.message, { requestId: ORDER.id })).result;
     expect(first).toBe('Done: moved 4');
     expect(second).toBe(first);
     expect(ocScript.requests.length).toBe(requestsAfterFirst);
     expect(calls).toHaveLength(1);
-    const stored = await actor.run('read', (ctx) => ocMessages(ctx, options)).result;
+    const stored = await actor.run('read', (ctx) => agent.messages(ctx)).result;
     expect(opencodeHistoryRows(stored)).toEqual([
       { role: 'user', text: 'Please move 4 from 1 to 3' },
       { role: 'assistant', text: 'On it.' },
@@ -475,13 +470,13 @@ describe('basic agent examples (packages/examples/basic/{pi,langgraph,opencode}.
       if (last.role === 'tool') return { text: confirmation };
       return { call: { id: 'call_oc_1', name: 'book_room', input: booking } };
     };
-    const agentOptions: OpenCodeOptions = {
+    const agent = opencode({
       config: { default_agent: 'build' },
       model: OC_MODEL,
       agent: 'build',
       fetch: scriptedFetch,
       plugins: (ctx) => [scriptedPlugin, opencodeBookRoomPlugin(ctx)],
-    };
+    });
     const calls: Call[] = [];
     const actor = actorOf(
       assistant,
@@ -491,8 +486,7 @@ describe('basic agent examples (packages/examples/basic/{pi,langgraph,opencode}.
       },
       'alice',
     );
-    const answer = await actor.run('inv1', (ctx) => ocAsk(ctx, agentOptions, 'Book room A on 2026-12-18 at 14:00'))
-      .result;
+    const answer = await actor.run('inv1', (ctx) => agent.ask(ctx, 'Book room A on 2026-12-18 at 14:00')).result;
     expect(answer).toBe(confirmation);
     expect(ocScript.requests[0]?.tools).toContain('book_room');
     expect(ocScript.requests[0]?.tools).not.toContain('bash');
@@ -506,7 +500,7 @@ describe('basic agent examples (packages/examples/basic/{pi,langgraph,opencode}.
         idempotencyKey: 'inv1:book_room:Room A:2026-12-18:14:00',
       },
     ]);
-    const stored = await actor.run('read', (ctx) => ocMessages(ctx, agentOptions)).result;
+    const stored = await actor.run('read', (ctx) => agent.messages(ctx)).result;
     expect(formatOpenCodeHistory(stored)).toEqual([
       { role: 'user', text: 'Book room A on 2026-12-18 at 14:00' },
       { role: 'tool call', text: 'book_room' },

@@ -907,27 +907,29 @@ ends (a suspension or crash) has no end in that attempt's record. Source:
 
 ### OpenCode
 
-**T-41.** `ask(ctx, options, message, { requestId? }?)` uses
-`ctx.invocation.cancelSignal`. It boots a fresh embedded OpenCode host
-over `database(ctx.db, 'opencode')` (session `ses_main`). If `cancelSignal` is
-already aborted with `CancelledError`, it ends any claimed turn as interrupted
-while releasing its claim (`interruptClaimed`, C-7) without running
-`SessionRestart.sweep()` or asking the model, and throws `cancelSignal.reason`;
-if `cancelSignal` is aborted for any other reason, it closes without storing
-and throws `cancelSignal.reason`. Otherwise it runs `turn`:
-`SessionRestart.sweep()` (with `maxAttempts: Infinity`), checks the session's
-stored messages for `msg_${requestId}` (`requestId` defaults to
+**T-41.** `agent = opencode(options?)` configures an OpenCode agent once at
+module scope. `agent.ask(ctx, message, { requestId? }?)` opens a scoped session
+via `agent.open(ctx)` using `ctx.invocation.cancelSignal`, booting an embedded
+OpenCode host over `database(ctx.db, 'opencode')` (session `ses_main`). If
+`cancelSignal` is already aborted with `CancelledError`, it short-circuits on
+an empty `opencode` database (no tables yet) or otherwise boots, ends any
+claimed turn as interrupted while releasing its claim (`interruptClaimed`, C-7)
+without running `SessionRestart.sweep()` or asking the model, and throws
+`cancelSignal.reason`; if `cancelSignal` is aborted for any other reason, it
+throws `cancelSignal.reason` without booting or storing. Otherwise it runs
+`turn`: `SessionRestart.sweep()` (with `maxAttempts: Infinity`), checks the
+session's stored messages for `msg_${requestId}` (`requestId` defaults to
 `ctx.invocation.id`), submits `msg_${requestId}` if absent, waits via
 OpenCode's `Bus` (`Execution.Succeeded`, `Failed`, `Interrupted`) and `Queue`
-until settled (T-42), and closes the host before returning. While the turn
-runs, `SpanTracker` keeps each model step and each tool run alive in
+until settled (T-42), and closes the host when the session disposes. While the
+turn runs, `SpanTracker` keeps each model step and each tool run alive in
 `ctx.working` (T-47). When resuming a cut-off tool call after a crash or
 shutdown, `SessionRestart.sweep()` marks the call interrupted, appends a
 synthetic restart notice, and makes one model request after the resume (A-56,
 U-10); whether the model calls the tool again is the model's choice (the
 scripted tests re-call it; observed with `gpt-6-sol` in one kill run and one
 suspension run, the model answered without re-calling it). Source:
-`packages/agents/src/opencode/index.ts` `ask`, `turn`, `interruptClaimed`;
+`packages/agents/src/opencode/index.ts` `opencode`, `turn`, `interruptClaimed`;
 `packages/agents/src/opencode/host.ts` `bootOpenCode`.
 
 **T-42.** `ask` extracts the answer of `msg_${requestId}` positionally: from
@@ -951,13 +953,16 @@ as `SqlError`, and unwraps `TerminalError` through Effect/`SqlError` wrappers
 `TerminalError`. Source: `packages/agents/src/opencode/sql.ts`
 `sqlClientLayer`, `runTransaction`, `unwrapTerminal`.
 
-**T-44.** `messages(ctx, options)` boots an embedded OpenCode host over
-`database(ctx.db, 'opencode')` without calling `SessionRestart.sweep()`, reads
+**T-44.** `messages(ctx, options?)` (and `agent.messages(ctx)`) checks
+`sqlite_master` on `database(ctx.db, 'opencode')` first and returns `[]`
+immediately without booting or writing when no tables exist yet. Otherwise it
+boots an embedded OpenCode host over `database(ctx.db, 'opencode')` without
+calling `SessionRestart.sweep()`, reads
 `Session.Service.messages({ sessionID: 'ses_main', order: 'asc' })`, returns
 `[]` when the session does not exist yet, and closes the host before returning.
 It requires a handler context (not a view) because booting OpenCode runs its
-SQLite migrations (A-53). Source: `packages/agents/src/opencode/index.ts`
-`messages`.
+SQLite migrations once tables exist (A-53). Source:
+`packages/agents/src/opencode/index.ts` `messages`.
 
 **T-45.** Booting on a non-empty `opencode` database that has no `session`
 table fails cleanly without hanging (A-53). When the attempt ends or is killed,

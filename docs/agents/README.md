@@ -19,7 +19,7 @@ chat: (ctx, message: string) => agent.ask(ctx, message),
 <!-- from: packages/examples/docs/opencode-teller.ts#chat -->
 
 ```ts
-chat: (ctx, message: string) => ask(ctx, options, message),
+chat: (ctx, message: string) => agent.ask(ctx, message),
 ```
 
 ## The layers
@@ -39,7 +39,7 @@ flowchart TD
   the caller receives, and who may call it.
 - **The integration:** `pi`, `actorContext`, and `messages` from `@restatedev/agents/pi`;
   `langgraph`, `actorContext`, `messages`, and `SqlCheckpointSaver` from `@restatedev/agents/langgraph`; and
-  `ask` and `messages` from `@restatedev/agents/opencode`. Each connects its framework to the key's database and
+  `opencode` and `messages` from `@restatedev/agents/opencode`. Each connects its framework to the key's database and
   provides retry-safe turns under a request id (default `ctx.invocation.id`), history reads, keep-alive, cancellation
   handling, and UI spans.
 - **The framework:** runs the model and tools, storing the conversation in its own tables and format. Use the

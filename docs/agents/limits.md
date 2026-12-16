@@ -112,9 +112,10 @@ for the limits that have one.
 - **A key keeps the `model` and `agent` from its first turn.** `options.model` and `options.agent` are applied when
   `ses_main` is created on a key's first `ask`; deploying or calling `ask` later with different values does not update
   existing keys.
-- **`messages()` runs OpenCode's migrations and must run in a handler** (T-6, T-44, A-53). Booting OpenCode runs its
-  SQLite migrations on the `opencode` database, so `messages(ctx, options)` fails in a read-only view. Today: call
-  `messages(ctx, options)` from a handler.
+- **`messages()` cannot run in a view once OpenCode's tables exist** (T-6, T-44, A-53). On an unwritten key `messages`
+  returns `[]` without writing, but once OpenCode's tables exist booting OpenCode runs its SQLite migrations on the
+  `opencode` database, which a view's read-only database refuses. Today: call `agent.messages(ctx)` (or `messages(ctx)`)
+  from a handler.
 - **A cut-off tool call is not re-run directly; the model decides whether to call it again** (T-41, U-9, U-10, A-56).
   OpenCode keeps model steps and tool runs alive, so tools do not suspend. After a crash, `SessionRestart` marks the
   cut-off call as interrupted, appends a synthetic restart notice, and makes one model request (`Tool.durable` and

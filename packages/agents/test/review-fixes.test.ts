@@ -7,7 +7,7 @@ import type { SessionMessage } from '@opencode/core/session/message';
 import * as restate from '@restatedev/actors';
 import { database } from '@restatedev/actors/internal';
 import { langgraph, SqlCheckpointSaver } from '@restatedev/agents/langgraph';
-import { ask as opencodeAsk } from '@restatedev/agents/opencode';
+import { opencode } from '@restatedev/agents/opencode';
 import { pi } from '@restatedev/agents/pi';
 import { SqlDatabase } from '../src/pi/storage.ts';
 import { createTelemetry } from '../src/pi/telemetry.ts';
@@ -284,9 +284,10 @@ describe('OpenCode fixes (AG-2, AG-3, AG-4, AG-5, C1, M-AG5)', () => {
   it('AG-3: fresh-cancelled key does not migrate opencode DB, and already-ended attempt throws attempt reason', async () => {
     const actor = actorOf(ocObj, async () => undefined);
     const gate = Promise.withResolvers<void>();
+    const ocAgent = opencode({ config: { default_agent: 'build' }, model: MODEL, fetch: scriptedFetch });
     const run = actor.run('inv1', async (ctx) => {
       await gate.promise;
-      return opencodeAsk(ctx, { config: { default_agent: 'build' }, model: MODEL, fetch: scriptedFetch }, 'hi');
+      return ocAgent.ask(ctx, 'hi');
     });
     run.cancel();
     gate.resolve();
@@ -302,7 +303,7 @@ describe('OpenCode fixes (AG-2, AG-3, AG-4, AG-5, C1, M-AG5)', () => {
     const endedGate = Promise.withResolvers<void>();
     const killed = endedObj.run('inv-ended', async (ctx) => {
       await endedGate.promise;
-      return opencodeAsk(ctx, { config: { default_agent: 'build' }, model: MODEL, fetch: scriptedFetch }, 'hi');
+      return ocAgent.ask(ctx, 'hi');
     });
     killed.kill();
     endedGate.resolve();
@@ -444,7 +445,7 @@ describe('OpenCode fixes (AG-2, AG-3, AG-4, AG-5, C1, M-AG5)', () => {
     }).result;
 
     script.reply = () => ({ text: 'From inbox' });
-    const answer = await actor.run('inv-queued', (ctx) => opencodeAsk(ctx, opts, 'Hello', { requestId: 'queued' }))
+    const answer = await actor.run('inv-queued', (ctx) => opencode(opts).ask(ctx, 'Hello', { requestId: 'queued' }))
       .result;
     expect(answer).toBe('From inbox');
   }, 30_000);
@@ -465,7 +466,8 @@ describe('OpenCode fixes (AG-2, AG-3, AG-4, AG-5, C1, M-AG5)', () => {
         inModel.resolve();
         signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
       });
-    const first = actor.run('inv-seed', (ctx) => opencodeAsk(ctx, opts, 'Hello', { requestId: 'orphan' }));
+    const ocAgent = opencode(opts);
+    const first = actor.run('inv-seed', (ctx) => ocAgent.ask(ctx, 'Hello', { requestId: 'orphan' }));
     await inModel.promise;
     first.kill();
     await first.result.catch(() => {});
@@ -480,7 +482,7 @@ describe('OpenCode fixes (AG-2, AG-3, AG-4, AG-5, C1, M-AG5)', () => {
     }).result;
 
     await expect(
-      actor.run('inv-orphan', (ctx) => opencodeAsk(ctx, opts, 'Hello', { requestId: 'orphan' })).result,
+      actor.run('inv-orphan', (ctx) => ocAgent.ask(ctx, 'Hello', { requestId: 'orphan' })).result,
     ).rejects.toMatchObject({ name: 'TerminalError', message: 'unanswered: no active execution' });
   }, 30_000);
 });

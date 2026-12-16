@@ -15,20 +15,20 @@
  *     # => [{"id":"inv_...","room":"Room A","date":"2026-12-18","time":"14:00"}]
  */
 import * as restate from '@restatedev/actors';
-import { ask, messages, type OpenCodeMessage, type OpenCodeOptions } from '@restatedev/agents/opencode';
+import { opencode, type OpenCodeMessage } from '@restatedev/agents/opencode';
 import type { Plugin } from '@opencode/plugin';
 import { z } from 'zod';
 
 const assistant = restate.actor({
   name: 'assistant',
   handlers: {
-    chat: (ctx, message: string) => ask(ctx, agentOptions, message),
-    // A handler, not a view: OpenCode runs migrations on startup, which a view's read-only database refuses.
-    history: async (ctx) => formatHistory(await messages(ctx, agentOptions)),
+    chat: (ctx, message: string) => agent.ask(ctx, message),
+    // A handler, not a view: once OpenCode's tables exist, booting OpenCode runs migrations, which a view refuses.
+    history: async (ctx) => formatHistory(await agent.messages(ctx)),
   },
 });
 
-const agentOptions: OpenCodeOptions = {
+const agent = opencode({
   config: {
     default_agent: 'build',
     provider: { openai: { options: { apiKey: '{env:OPENAI_API_KEY}' } } },
@@ -36,7 +36,7 @@ const agentOptions: OpenCodeOptions = {
   model: { providerID: 'openai', id: 'gpt-6-sol' },
   agent: 'build',
   plugins: (ctx) => [bookRoomPlugin(ctx)],
-};
+});
 
 function bookRoomPlugin(ctx: restate.ActorContext): Plugin.Plugin {
   return {

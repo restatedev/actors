@@ -14,7 +14,7 @@
  */
 import type { Plugin } from '@opencode/plugin';
 import * as restate from '@restatedev/actors';
-import { ask, messages, type OpenCodeOptions } from '@restatedev/agents/opencode';
+import { opencode } from '@restatedev/agents/opencode';
 import { z } from 'zod';
 import { books } from './tools-books.ts';
 
@@ -44,7 +44,7 @@ const transfer = (ctx: restate.ActorContext): Plugin.Plugin => ({
 // #endregion
 
 // #region options
-const options: OpenCodeOptions = {
+const agent = opencode({
   config: {
     default_agent: 'build',
     provider: { openai: { options: { apiKey: '{env:OPENAI_API_KEY}' } } },
@@ -52,20 +52,21 @@ const options: OpenCodeOptions = {
   model: { providerID: 'openai', id: 'gpt-6-sol' },
   agent: 'build',
   plugins: (ctx) => [transfer(ctx)],
-};
+});
 // #endregion
 
 const teller = restate.actor({
   name: 'opencode_teller',
   handlers: {
     // #region chat
-    chat: (ctx, message: string) => ask(ctx, options, message),
+    chat: (ctx, message: string) => agent.ask(ctx, message),
     // #endregion
     // #region confirm
-    // Two turns in one invocation: the second `ask` has an id of its own, the same on every attempt.
+    // Two turns in one invocation on one booted host: the second `ask` has an id of its own, the same on every attempt.
     confirm: async (ctx, message: string) => {
-      const answer = await ask(ctx, options, message);
-      const check = await ask(ctx, options, 'In one line: which accounts and amounts did you just move?', {
+      await using session = await agent.open(ctx);
+      const answer = await session.ask(message);
+      const check = await session.ask('In one line: which accounts and amounts did you just move?', {
         requestId: `${ctx.invocation.id}:check`,
       });
       return { answer, check };
@@ -74,12 +75,11 @@ const teller = restate.actor({
     // #region request-id
     // The caller's own id (an order number): asked again under it, by a retry or by another invocation,
     // the message gets the answer of its first run, and makes no second turn.
-    chatWithId: (ctx, { id, message }: { id: string; message: string }) =>
-      ask(ctx, options, message, { requestId: id }),
+    chatWithId: (ctx, { id, message }: { id: string; message: string }) => agent.ask(ctx, message, { requestId: id }),
     // #endregion
     // #region history
     history: async (ctx) =>
-      (await messages(ctx, options)).flatMap((m) => {
+      (await agent.messages(ctx)).flatMap((m) => {
         if (m.type === 'user') return [{ role: 'user', text: m.text }];
         if (m.type !== 'assistant') return [];
         const text = m.content.flatMap((part) => (part.type === 'text' ? [part.text] : [])).join('');

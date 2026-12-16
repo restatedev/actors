@@ -17,7 +17,7 @@ import { ChatOpenAI } from '@langchain/openai';
 import { z } from 'zod';
 import { actorContext as piActorContext, pi } from '@restatedev/agents/pi';
 import { actorContext, langgraph, SqlCheckpointSaver } from '@restatedev/agents/langgraph';
-import { ask as openCodeAsk, type OpenCodeOptions } from '@restatedev/agents/opencode';
+import { opencode } from '@restatedev/agents/opencode';
 import type { Plugin } from '@opencode/plugin';
 
 const LIMIT = 10_000;
@@ -110,7 +110,7 @@ const langGraphReader = restate.actor({
   name: 'langgraph_reader',
   handlers: { chat: (ctx, message: string) => langGraphAgent.ask(ctx, message) },
 });
-const openCodeOptions: OpenCodeOptions = {
+const openCodeAgent = opencode({
   config: {
     default_agent: 'build',
     provider: { openai: { options: { apiKey: '{env:OPENAI_API_KEY}' } } },
@@ -118,9 +118,9 @@ const openCodeOptions: OpenCodeOptions = {
   model: { providerID: 'openai', id: 'gpt-6-sol' },
   agent: 'build',
   plugins: [openCodeReadPage],
-};
+});
 const openCodeReader = restate.actor({
   name: 'opencode_reader',
-  handlers: { chat: (ctx, message: string) => openCodeAsk(ctx, openCodeOptions, message) },
+  handlers: { chat: (ctx, message: string) => openCodeAgent.ask(ctx, message) },
 });
 await restate.serve(piReader, langGraphReader, openCodeReader);

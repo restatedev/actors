@@ -98,12 +98,14 @@ with its callee's outcome. Send options do not take `cancelSignal`.
 
 ### `@restatedev/agents/opencode`
 
-| Export            | Signature                                                                                                  | Purpose                                                                                            |
-| ----------------- | ---------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| `ask`             | `(ctx, options: OpenCodeOptions, message: string, askOptions?: { requestId?: string }) => Promise<string>` | Boot embedded OpenCode on `database(ctx.db, 'opencode')`, sweep, prompt `ses_main`, return answer. |
-| `messages`        | `(ctx, options?: OpenCodeOptions) => Promise<OpenCodeMessage[]>`                                           | Read ascending `SessionMessage.Info[]` from `ses_main` without sweeping (exclusive handler only).  |
-| `OpenCodeOptions` | `{ config?, model?, agent?, plugins?: Plugin[] \| ((ctx) => Plugin[]), fetch? }`                           | Inline OpenCode config, model/agent selection, per-ctx plugins, and custom HTTP `fetch`.           |
-| `OpenCodeMessage` | `type OpenCodeMessage = SessionMessage.Info`                                                               | Native OpenCode session message record.                                                            |
+| Export            | Signature                                                                                   | Purpose                                                                                           |
+| ----------------- | ------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `opencode`        | `(options?: OpenCodeOptions) => OpenCodeAgent`                                              | Configure an OpenCode agent once at module scope (`ask`, `open`, `messages`).                     |
+| `messages`        | `(ctx, options?: Pick<OpenCodeOptions, 'config' \| 'fetch'>) => Promise<OpenCodeMessage[]>` | Read ascending `SessionMessage.Info[]` from `ses_main` without sweeping (exclusive handler only). |
+| `OpenCodeOptions` | `{ config?, model?, agent?, plugins?: Plugin[] \| ((ctx) => Plugin[]), fetch? }`            | Inline OpenCode config, model/agent selection, per-ctx plugins, and custom HTTP `fetch`.          |
+| `OpenCodeAgent`   | `{ ask(ctx, message, opts?), open(ctx), messages(ctx) }`                                    | Configured OpenCode agent handle returned by `opencode()`.                                        |
+| `OpenCodeSession` | `AsyncDisposable & { session, ask(message, opts?), messages(), close() }`                   | Scoped Restate-wired OpenCode host (`await using session = await agent.open(ctx)`).               |
+| `OpenCodeMessage` | `type OpenCodeMessage = SessionMessage.Info`                                                | Native OpenCode session message record.                                                           |
 
 Sources: [`packages/actors/src/index.ts`](../../packages/actors/src/index.ts),
 [`internal.ts`](../../packages/actors/src/internal.ts), and
