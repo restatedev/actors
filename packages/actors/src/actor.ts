@@ -473,7 +473,7 @@ function activeActorContext(): ActorContext {
     throw new Error('restate.ctx is only available inside an actor handler');
   }
   if (store === 'view') {
-    throw new Error('restate.ctx is only available inside an actor handler, not a view');
+    throw new restate.TerminalError('restate.ctx is only available inside an actor handler, not a view');
   }
   return store;
 }
@@ -481,7 +481,7 @@ function activeActorContext(): ActorContext {
 /**
  * The current actor handler's {@link ActorContext}, backed by `AsyncLocalStorage`.
  * Use inside module-scope helpers or agent tools without threading `ctx` through every call.
- * Throws if accessed outside an actor handler or inside a view.
+ * Throws if accessed outside an actor handler; inside a view it throws a `TerminalError`, which fails the view once.
  */
 export const ctx: ActorContext = Object.freeze({
   get key() {

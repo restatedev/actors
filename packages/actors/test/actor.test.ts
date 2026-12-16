@@ -531,6 +531,17 @@ test("[S-45] a listener of cancelSignal sees restate.ctx as its attempt's, also 
   assert.equal(await answer, 'alice:inv-a');
 });
 
+test('[S-46] restate.ctx throws a TerminalError in a view, and a plain Error outside a handler', async () => {
+  const peeking = restate.actor({ name: 'peeking', views: { key: async () => restate.ctx.key } });
+  const failure = await invoke(peeking, 'key', fakeHost({ map: new Map(), service: 'peeking' })).catch((e) => e);
+  assert.ok(failure instanceof restate.TerminalError);
+  assert.match(failure.message, /not a view/);
+  assert.throws(
+    () => restate.ctx.key,
+    (error) => error instanceof Error && !(error instanceof restate.TerminalError),
+  );
+});
+
 test('runWithContext and unwrapContext handle ambient restate.ctx without recursion', async () => {
   assert.throws(() => runWithContext(restate.ctx, () => restate.ctx.key), /only available inside an actor handler/);
   assert.throws(() => unwrapContext(restate.ctx), /only available inside an actor handler/);
