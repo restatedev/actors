@@ -10,7 +10,8 @@
 // docs/integrations/langgraph.md names them, let LangGraph with a tool load and
 // type-check in an actor too. Then the tutorial
 // (packages/template) as a reader copies it, installed with npm from the
-// same tarballs: its lessons type-check, and lesson 1 serves and answers
+// same tarballs: its lessons type-check, its two skills for coding agents are
+// in the copy, each named after its folder, and lesson 1 serves and answers
 // Restate's discovery request.
 //
 //   pnpm --filter @restatedev/actors build:dist   # the addon as a package ships it
@@ -431,6 +432,13 @@ cpSync(join(root, 'packages/template'), tutorial, {
   recursive: true,
   filter: (source) => basename(source) !== 'node_modules',
 });
+// Its skills for coding agents: each SKILL.md's frontmatter names the skill's folder.
+for (const skill of ['restate-actors', 'restate-agents']) {
+  const text = readFileSync(join(tutorial, '.claude/skills', skill, 'SKILL.md'), 'utf8');
+  const name = /^---\nname: (.+)\n/.exec(text)?.[1];
+  if (name !== skill) throw new Error(`the tutorial's skill ${skill} is named ${name}`);
+}
+console.log("the tutorial's skills for coding agents are in the copy");
 const manifest = JSON.parse(readFileSync(join(tutorial, 'package.json'), 'utf8')) as {
   dependencies: Record<string, string>;
   optionalDependencies?: Record<string, string>;

@@ -81,6 +81,14 @@ Lesson 09 uses OpenAI's models, with your API key in `OPENAI_API_KEY`.
 - To start over with empty wallets, stop Restate and start it again: the
   container keeps its data only while it runs (`docker run --rm`).
 
+## With a coding agent
+
+This project carries skills for coding agents, in `.claude/skills/`:
+[`restate-actors`](.claude/skills/restate-actors/SKILL.md) for building
+with actors, and [`restate-agents`](.claude/skills/restate-agents/SKILL.md)
+for pi on an actor. An agent that does not read `.claude/skills` finds them
+through [`AGENTS.md`](AGENTS.md).
+
 ## Next
 
 - [`@restatedev/actors`](https://github.com/restatedev/actors/blob/main/packages/actors/README.md) covers everything the
