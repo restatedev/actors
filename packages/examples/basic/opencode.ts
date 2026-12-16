@@ -1,14 +1,14 @@
 /**
  * An OpenCode agent running on a Restate actor.
- * Each user key stores its OpenCode session in its own SQLite database, and the
- * `book_room` tool calls a separate `bookings` actor with an idempotency key so
- * each booking is recorded once even if a turn is retried.
+ * Each user key stores its OpenCode session in its own `opencode` database, and
+ * the `book_room` tool calls a separate `bookings` actor with an idempotency key
+ * so each booking is recorded once even if a turn is retried.
  *
  *   OPENAI_API_KEY=... node basic/opencode.ts
  *   # Start Restate in another terminal: see docs/start/first-actor.md ("Run it")
  *   npx @restatedev/restate -y deployments register http://host.docker.internal:9080
  *   curl localhost:8080/assistant/alice/chat --json '"Book Room A on 2026-12-18 at 14:00"'
- *     # => "Booked Room A on 2026-12-18 at 14:00."
+ *     # => the assistant's answer, in the model's words
  *   curl localhost:8080/assistant/alice/history
  *     # => [{"role":"user","text":"..."},{"role":"tool call","text":"book_room"},{"role":"assistant","text":"..."}]
  *   curl localhost:8080/bookings/office/list
