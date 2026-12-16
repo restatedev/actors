@@ -11,9 +11,6 @@ server to run: Restate routes by key and runs the actor when an invocation arriv
   writes; views run alongside it at any time and read what is committed.
 - **A database per key.** `ctx.db` is the key's own SQLite-compatible database, stored in Restate with the actor's
   state.
-- **Retries without replay.** Restate runs each invocation in attempts on its explicit recovery protocol. After a crash
-  or error, the next attempt runs the handler again from its first line against what the database has committed, so you
-  write handlers to be safe to run again.
 - **Stable ids and suspension.** `ctx.invocation.id` stays the same across attempts so a handler can record what it has
   already done; while waiting on another service, an invocation can suspend without holding a process.
 
