@@ -1,12 +1,12 @@
 # Testing
 
-This page shows how to test an actor: its handlers attempt by attempt without a Restate server, and the whole
-program against a real Restate. The first is fast and shows what a retry finds; only the second shows keep-alive,
-suspension and cancellation as Restate does them.
+Test an actor's handlers attempt by attempt in memory without Restate, or run the full program against a real Restate
+container. In-memory tests run fast and verify what a retry finds; testing against Restate verifies keep-alive,
+suspension, and cancellation.
 
 ## Without Restate
 
-Keep the actor in a module that does not serve it, so that a test can import it:
+Export the actor from a module that does not serve it, so a test file can import it directly:
 
 <!-- from: packages/examples/docs/testing.ts#actor -->
 
@@ -24,9 +24,9 @@ export const points = restate.actor({
 });
 ```
 
-`invoke` of `@restatedev/actors/internal` runs one attempt of a handler or view over a host you give it: the key,
-the invocation, a `Stop` (the attempt's cancellation and keep-alive), the actor's state as a `Store`, and what calls,
-sends and cancellations do. This host keeps the state in a `Map`:
+`invoke` from `@restatedev/actors/internal` runs a single attempt of a handler or view against a host you supply: the
+key, the invocation metadata, a `Stop` controller, a key/value `Store` for the actor's state, and callbacks for `call`,
+`send`, and `cancel`. This helper stores the actor's state in a `Map`:
 
 <!-- from: packages/examples/docs/testing.test.ts#imports -->
 
@@ -76,7 +76,7 @@ function attempt(state: Map<string, Uint8Array>, id: string, key = 'alice'): Att
 }
 ```
 
-Give the same `Map` to every attempt, and the same request id to the attempts of one invocation:
+Pass the same `Map` across attempts, and reuse the invocation id to simulate a retry of the same invocation:
 
 <!-- from: packages/examples/docs/testing.test.ts#test -->
 
@@ -91,37 +91,39 @@ test('an award counts once, however many attempts run it', async () => {
 });
 ```
 
-- The handler runs with its real `ctx.db`, over the native addon, so the test needs the addon installed (or built,
-  in this repository).
-- `invoke` resolves with the handler's result once the attempt's database is saved, and rejects as the handler would
-  end: an SQL error as a `TerminalError`, an error you throw as it is.
-- To test what a retry finds after a failure, run an attempt that fails (with a host whose `call` throws, say), then
-  the next attempt over the same `Map`.
-- `call` must return a promise of the answer with an `invocationId` promise on it; `send` and `cancel` receive what the
-  handler sends and cancels. A `tx.send` reaches `send` at its transaction's commit.
-- There is no VM here: nothing heartbeats, nothing suspends, and a cancellation happens only if the test calls the
-  `Stop`'s `cancel`.
-- `@restatedev/actors/internal` exists for tests and for the libraries of this repository. Inside the repository,
-  `@restatedev/actors/test/support` (`fakeHost`, `sqlAttempt`, `memoryStore`) has richer hosts; the published package
-  does not include it.
+- The handler runs against a real `ctx.db` backed by the native addon, so the addon must be installed (or built locally
+  when working in this repository).
+- `invoke` resolves with the handler's return value after saving the database, or rejects with the error that ended the
+  attempt (converting SQL errors to `TerminalError`s and passing thrown errors through unchanged).
+- To test recovery after a mid-attempt failure, run one attempt whose host throws from `call`, then run a second
+  attempt with the same invocation id over the same `Map`.
+- `call` must return a promise of the result with an `invocationId` promise property; `send` and `cancel` receive
+  outgoing sends and cancellations. A `tx.send` reaches `send` only when its transaction commits.
+- Because no VM runs in this mode, no heartbeats are sent, attempts do not suspend, and cancellation fires only when
+  the test calls the `Stop`'s `cancel`.
+- `@restatedev/actors/internal` is exported for unit tests and sibling packages in this repository. Inside this
+  repository, `@restatedev/actors/test/support` (`fakeHost`, `sqlAttempt`, `memoryStore`) provides higher-level test
+  hosts that are not published to npm.
 
 ## Agents without a model
 
-A test of an agent's turns needs a model that answers the same every run, with no key and no network: a turn cut off
-in a tool call must call the same tool when run again. Each framework has a way to plug one in:
+Testing an agent's retry behaviour requires a deterministic fake model that runs without an API key or network access
+and emits the same tool calls on retry. Each framework supports a fake model:
 
-- **pi**: pi-ai's `fauxProvider` (`@earendil-works/pi-ai/providers/faux`), set on the `models` you give `ask`.
-- **LangGraph**: a `BaseChatModel` of your own whose `_generate` returns `AIMessage`s with fixed `tool_calls`.
-- **OpenCode**: an HTTP provider, with `options.fetch` answering its requests from a script.
+- **pi:** register `fauxProvider` (`@earendil-works/pi-ai/providers/faux`) on the `models` registry passed to `ask`.
+- **LangGraph:** subclass `BaseChatModel` and return scripted `AIMessage` instances with fixed `tool_calls` from
+  `_generate`.
+- **OpenCode:** configure an HTTP model provider and pass a custom `options.fetch` that returns scripted responses.
 
-This repository's own fakes are in [`packages/agents/test/fakes`](../../packages/agents/test/fakes). With them, a test
-can end an attempt in the middle of a tool (its `Stop`'s `end`) and check what the next attempt does: the same call id
-in pi and LangGraph, the restart notice in OpenCode ([turns](../agents/turns.md#a-turn-cut-off-in-a-tool-call-and-resumed)).
+See [`packages/agents/test/fakes`](../../packages/agents/test/fakes) for the fakes used in this repository's test
+suite. By calling its `Stop`'s `end` mid-tool, a test can cut off an attempt and verify how the next attempt resumes:
+re-running the tool under the same call id in pi and LangGraph, or sending a restart notice in OpenCode
+([turns](../agents/turns.md#a-turn-cut-off-in-a-tool-call-and-resumed)).
 
 ## Against a real Restate
 
-Run the program and a Restate server, register the program, and call it through Restate's ingress. Restate runs from
-its image for actors ([getting started](../start/first-actor.md#run-it)):
+Start your service and the Restate actor container, register the deployment, and send requests through the ingress
+([your first actor](../start/first-actor.md#run-it)):
 
 ```sh
 node notes.ts
@@ -131,23 +133,23 @@ npx @restatedev/restate -y deployments register http://host.docker.internal:9080
 curl localhost:8080/notes/alice/add --json '"Buy milk"'
 ```
 
-- Restate's UI, at <http://localhost:9070>, shows each invocation, its attempts and its errors.
-- To see an attempt shut down or suspend without waiting a minute, shorten Restate's inactivity timeout and the
-  heartbeat with it: the repository's tests run Restate with `RESTATE_WORKER__INVOKER__INACTIVITY_TIMEOUT` set to 3
-  seconds (`-e RESTATE_WORKER__INVOKER__INACTIVITY_TIMEOUT=3s` on `docker run`) and the services with
-  `RESTATE_ACTORS_HEARTBEAT=750`.
-- What needs Restate: heartbeats, suspension, cancellations from Restate, `ctx.invocation.storage` and signals (which
-  throw a `TerminalError` without a VM), and a SIGTERM.
-- [`packages/e2e`](../../packages/e2e/README.md) holds this repository's tests against a real server, a model for your
-  own: [`crash.ts`](../../packages/e2e/crash.ts) kills services and the server mid-transfer and checks the balances,
-  [`concurrency.ts`](../../packages/e2e/concurrency.ts) awaits calls and database calls together, and
-  [`explicit-recovery.ts`](../../packages/e2e/explicit-recovery.ts) checks keep-alive and shutdowns.
+- Inspect invocations, attempts, spans, and errors in Restate's UI at <http://localhost:9070>.
+- To test inactivity shutdowns and suspension without waiting a full minute, lower Restate's inactivity timeout and the
+  actor heartbeat together: this repository's end-to-end tests set `RESTATE_WORKER__INVOKER__INACTIVITY_TIMEOUT` to 3
+  seconds (`-e RESTATE_WORKER__INVOKER__INACTIVITY_TIMEOUT=3s` on `docker run`) and set `RESTATE_ACTORS_HEARTBEAT=750`
+  on the service process.
+- Features that require a real Restate server: heartbeats, suspension, server-driven cancellation,
+  `ctx.invocation.storage` and signals (which throw a `TerminalError` without a VM), and SIGTERM draining.
+- [`packages/e2e`](../../packages/e2e/README.md) contains this repository's end-to-end suites against a real Restate
+  container: [`crash.ts`](../../packages/e2e/crash.ts) kills processes and the server mid-transfer and verifies account
+  balances, [`concurrency.ts`](../../packages/e2e/concurrency.ts) interleaves RPCs and database operations, and
+  [`explicit-recovery.ts`](../../packages/e2e/explicit-recovery.ts) tests keep-alive and shutdowns.
 
 ## Exactly
 
-- [S-1](../semantics.md#attempts), [S-2](../semantics.md#attempts): an attempt runs from the first line, over the
-  state as committed, which is what the `Map` carries.
-- [S-31](../semantics.md#calls-and-sends-across-attempts): a transaction's sends are made once it commits.
+- [S-1](../semantics.md#attempts), [S-2](../semantics.md#attempts): each attempt starts from the first line over the
+  committed state held in the `Map`.
+- [S-31](../semantics.md#calls-and-sends-across-attempts): transaction sends fire only when the transaction commits.
 - [S-33](../semantics.md#how-an-attempt-ends), [S-34](../semantics.md#how-an-attempt-ends): how an attempt ends.
-- [S-9](../semantics.md#keep-alive), [A-4](../semantics.md#restate): the heartbeat and the inactivity timeout, which
-  only a real Restate applies.
+- [S-9](../semantics.md#keep-alive), [A-4](../semantics.md#restate): heartbeats and the inactivity timeout, enforced
+  only by a real Restate server.

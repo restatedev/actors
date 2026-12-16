@@ -1,14 +1,15 @@
 # Choose an integration
 
-`@restatedev/agents` has one integration per framework: `@restatedev/agents/pi`, `@restatedev/agents/langgraph` and
-`@restatedev/agents/opencode`. Each runs the framework in your handler, with its storage in the key's database, and
-gives a turn (`ask`) and the history (`messages`). They share what actors give: a database and a queue per
-key, retries from the first line, keep-alive, suspension, cancellation and spans. This page shows where they differ.
+`@restatedev/agents` provides one integration per framework: `@restatedev/agents/pi`, `@restatedev/agents/langgraph`,
+and `@restatedev/agents/opencode`. Each runs its framework inside your handler, stores conversations in the key's
+database, and exposes `ask` for turns and `messages` for history. All three share what actors provide: a database and
+queue per key, retries from the first line, keep-alive, suspension, cancellation, and UI spans.
 
-- **pi** runs the loop: you write tools and the agent's settings. It compacts long conversations, and runs a tool
-  cut off by a crash again when you declare it safe to.
-- **LangGraph** runs your graph, compiled once at module scope. Its history can be read in a view, while a turn runs.
-- **OpenCode** runs its own loop, with your tools in plugins, in a database of its own beside `ctx.db`.
+- **pi:** runs the agent loop while you define tools and agent settings. It compacts long conversations and re-runs
+  tools cut off by a crash when marked safe to replay.
+- **LangGraph:** runs a graph compiled once at module scope. Its history can be read in a view while a turn runs.
+- **OpenCode:** runs its own loop with your tools registered as plugins, storing state in a separate database beside
+  `ctx.db`.
 
 ```mermaid
 flowchart TB
@@ -19,6 +20,6 @@ flowchart TB
     Q2 -->|no| PI["pi: the loop, compaction, tools that run again"]
 ```
 
-[Turns](../agents/turns.md#where-the-frameworks-differ) and [tools](../agents/tools.md#where-the-frameworks-differ)
-compare the three in detail, [conversations](../agents/conversations.md#where-each-framework-keeps-it) says where each
-stores its conversation, and [limits](../agents/limits.md) lists what each does that you may not expect.
+See [turns](../agents/turns.md#where-the-frameworks-differ) and [tools](../agents/tools.md#where-the-frameworks-differ)
+for a side-by-side comparison, [conversations](../agents/conversations.md#where-each-framework-keeps-it) for storage
+layout, and [limits](../agents/limits.md) for current framework limitations.

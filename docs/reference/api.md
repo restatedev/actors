@@ -1,11 +1,13 @@
 # API map
 
-The exports of `@restatedev/actors` and `@restatedev/agents`, with where each is explained. The package
-[README](../../packages/actors/README.md) and the source's comments have each in full.
+Every public export of `@restatedev/actors` and `@restatedev/agents`, with its signature and purpose. For full API
+details, see the [`@restatedev/actors` README](../../packages/actors/README.md) and source docstrings.
 
 ## `@restatedev/actors`
 
-Re-exports `@restatedev/restate-sdk` (including `service`, `object`, `workflow`, `endpoint`, `serde`, `TerminalError`, `CancelledError`), overriding `serve`, `connect`, `Client`, `SendClient`, and `Target`, and adding the actor API below.
+Re-exports `@restatedev/restate-sdk` (including `service`, `object`, `workflow`, `endpoint`, `serde`, `TerminalError`,
+and `CancelledError`), overrides `serve`, `connect`, `Client`, `SendClient`, and `Target`, and adds the actor exports
+below.
 
 ### Defining and serving actors
 
@@ -37,9 +39,9 @@ Re-exports `@restatedev/restate-sdk` (including `service`, `object`, `workflow`,
 | `ctx.span(name, fn)`                   | Yes                  | No                     | `<T>(name: string, fn: () => Promise<T>) => Promise<T>` — a span in Restate's UI, with what `fn` does under it.                                               |
 | `ctx.invocationOf(id).signal<T>(name)` | Yes                  | No                     | `{ resolve(payload?: T): Promise<void>, reject(reason: string \| TerminalError): Promise<void> }`.                                                            |
 
-Call options, and a signal read's (`readAt(index, { cancelSignal })`), take `cancelSignal?: boolean`: with `false`, a
-cancellation neither rejects the wait nor refuses it before it is made, and a call settles as its callee ends. Send
-options take none.
+Call options and signal reads (`readAt(index, { cancelSignal })`) accept `cancelSignal?: boolean`. When `false`,
+cancellation neither rejects a pending wait nor blocks one made after cancellation, and a call settles with its
+callee's outcome. Send options do not take `cancelSignal`.
 
 ### `ctx.invocation` (`ViewInvocation` / `Invocation`)
 
@@ -100,4 +102,6 @@ options take none.
 | `OpenCodeOptions` | `{ config?, model?, agent?, plugins?: Plugin[] \| ((ctx) => Plugin[]), fetch? }`                           | Inline OpenCode config, model/agent selection, per-ctx plugins, and custom HTTP `fetch`.           |
 | `OpenCodeMessage` | `type OpenCodeMessage = SessionMessage.Info`                                                               | Native OpenCode session message record.                                                            |
 
-Sources: [`packages/actors/src/index.ts`](../../packages/actors/src/index.ts), [`internal.ts`](../../packages/actors/src/internal.ts), [`packages/agents/package.json`](../../packages/agents/package.json).
+Sources: [`packages/actors/src/index.ts`](../../packages/actors/src/index.ts),
+[`internal.ts`](../../packages/actors/src/internal.ts), and
+[`packages/agents/package.json`](../../packages/agents/package.json).

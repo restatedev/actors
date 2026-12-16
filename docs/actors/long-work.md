@@ -1,12 +1,12 @@
 # Long work
 
-Restate shuts down an attempt it hears nothing from for its inactivity timeout (a minute by default). Wrap long work of
-your own in `ctx.working(fn)` to keep the attempt alive; await waits on Restate outside it so the invocation can
-suspend.
+Restate shuts down an attempt that stays silent for its inactivity timeout (one minute by default). Wrap slow work of
+your own in `ctx.working(fn)` to keep the attempt alive; await Restate calls and signal reads outside `ctx.working` so
+the invocation can suspend.
 
 ## Example
 
-Pass `ctx.invocation.cancelSignal` to work in `ctx.working` so a cancellation or attempt end can stop it:
+Pass `ctx.invocation.cancelSignal` to work inside `ctx.working` so a cancellation or attempt shutdown stops it:
 
 <!-- from: packages/examples/docs/long-work.ts#working -->
 
@@ -19,7 +19,7 @@ async function summarize(ctx: restate.ActorContext, text: string) {
 }
 ```
 
-Await a long wait on Restate outside `ctx.working` to let the invocation suspend:
+Await a slow `ctx.rpc` call outside `ctx.working` so the invocation can suspend while the callee runs:
 
 <!-- from: packages/examples/docs/long-work.ts#suspend -->
 
@@ -35,17 +35,17 @@ async function order(ctx: restate.ActorContext, prompt: string) {
 
 ## What keeps an attempt alive
 
-- **Kept alive:** open `ctx.working` calls and database calls waiting on Restate. While any runs, the attempt sends a
-  heartbeat whenever it has been silent for a whole interval (`RESTATE_ACTORS_HEARTBEAT` ms if set; else a third of the
-  handler's, actor's, or endpoint's `inactivityTimeout`, or 20 s). A server-only timeout is not seen — set
-  `RESTATE_ACTORS_HEARTBEAT` below half of it.
-- **Not kept alive:** a pending `ctx.rpc`, a signal read, a timer, a promise, or JavaScript work.
-- **`ctx.working(fn)`** passes `fn` no argument, settles as `fn` does, is never paused, and adds no cancellation
-  behaviour of its own.
-- **Calls inside vs outside `ctx.working`:** inside `ctx.working`, a `ctx.rpc` holds the process for as long as it
-  takes; outside it, the invocation can suspend.
-- **Unkept work:** waiting past the inactivity timeout on a timer or work of your own with no Restate wait outstanding
-  restarts the handler from line 1 and logs a warning each time. Put such work in `ctx.working`.
+- **Kept alive:** open `ctx.working` calls and database calls waiting on Restate. While either runs, the attempt sends a
+  heartbeat whenever it has been silent for a full heartbeat interval (`RESTATE_ACTORS_HEARTBEAT` ms if set; otherwise a
+  third of the handler's, actor's, or endpoint's `inactivityTimeout`, or 20 s). Because the process cannot see a timeout
+  configured only on the server, set `RESTATE_ACTORS_HEARTBEAT` below half of any server-only timeout.
+- **Not kept alive:** a pending `ctx.rpc`, a signal read, a timer, an arbitrary promise, or plain JavaScript work.
+- **`ctx.working(fn)`:** calls `fn` with no arguments, settles as `fn` settles, is never paused, and adds no
+  cancellation behaviour of its own.
+- **Calls inside vs. outside `ctx.working`:** inside `ctx.working`, a `ctx.rpc` call holds the process for its entire
+  duration; outside `ctx.working`, the invocation can suspend.
+- **Unkept work:** waiting past the inactivity timeout on a timer or local work with no Restate wait outstanding
+  restarts the handler from line 1 and logs a warning each time. Wrap such work in `ctx.working`.
 
 ## What suspends
 
@@ -65,23 +65,23 @@ sequenceDiagram
     R-->>A2: the first call's result
 ```
 
-- Shut down with a Restate wait outstanding (a `ctx.rpc` result, awaited or not, or a signal read), the invocation
-  suspends and resumes on a new attempt when a result arrives or on cancellation
-  ([cancellation](cancellation.md#a-cancellation-of-a-suspended-invocation)). With no wait outstanding, the next
-  attempt starts at once.
-- A suspended invocation still holds its key; views and other keys keep running.
-- The resumed attempt runs from its first line, so any call that may suspend needs an idempotency key.
-- After an attempt ends, the function runs until it settles, and nothing it does reaches Restate (`ctx.rpc` rejects,
-  sends and cancels are dropped, its result is ignored). `ctx.invocation.cancelSignal` aborts with the end's error
-  before `ctx.invocation.abortSignal`.
-- `@restatedev/agents` keeps model requests (and OpenCode tool runs) alive for you
+- When Restate shuts down an attempt that has a Restate wait outstanding (a `ctx.rpc` result, awaited or not, or a
+  signal read), the invocation suspends and resumes on a new attempt when the result arrives or on cancellation
+  ([cancellation](cancellation.md#a-cancellation-of-a-suspended-invocation)). With no Restate wait outstanding, the next
+  attempt starts immediately.
+- A suspended invocation still holds its key; views on that key and handlers on other keys continue to run.
+- The resumed attempt starts from the handler's first line, so every call that may suspend needs an idempotency key.
+- After an attempt ends, the handler function runs until it settles, and nothing it does reaches Restate (`ctx.rpc`
+  rejects, sends and cancels are dropped, and its return value is ignored). `ctx.invocation.cancelSignal` aborts with
+  the attempt-end error before `ctx.invocation.abortSignal`.
+- `@restatedev/agents` wraps model requests (and OpenCode tool runs) in `ctx.working` automatically
   ([tools](../agents/tools.md#waiting-on-another-service)).
 
 ## Exactly
 
 - [S-8](../semantics.md#keep-alive)–[S-13](../semantics.md#keep-alive), [S-40](../semantics.md#how-an-attempt-ends):
-  keep-alive, heartbeats, shutdown, attempt end, unkept warning.
+  keep-alive, heartbeats, shutdown, attempt end, and the unkept-work warning.
 - [S-15](../semantics.md#the-signals), [S-25](../semantics.md#suspension), [S-27](../semantics.md#suspension),
-  [S-28](../semantics.md#suspension): signals, suspension, `ctx.working`, resumption.
+  [S-28](../semantics.md#suspension): signals, suspension, `ctx.working`, and resumption.
 - [A-4](../semantics.md#restate), [A-6](../semantics.md#restate),
   [Known limits](../semantics.md#7-known-limits-and-open-decisions) (S-12).

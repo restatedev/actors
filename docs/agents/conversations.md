@@ -1,8 +1,8 @@
 # Conversations
 
-A conversation is what a framework stores in a key's database: the messages, the model's replies, its tool calls and
-their results, and the framework's own state. Each integration keeps the framework's own records and returns them as
-they are. This page says where each stores them, who can read them while a turn runs, and what a conversation is not.
+A conversation is what an agent framework stores in a key's database: user messages, model replies, tool calls, tool
+results, and framework state. Each integration stores and returns the framework's native records without converting
+them.
 
 ## Where each framework keeps it
 
@@ -22,13 +22,12 @@ flowchart TB
 | LangGraph | `ctx.db`, `langgraph_checkpoints`, `langgraph_writes` | a thread (`main` by default) | LangChain's `BaseMessage[]` | a handler or a view |
 | OpenCode  | its own database beside `ctx.db`, `opencode`          | the session `ses_main`       | `OpenCodeMessage[]`         | a handler           |
 
-- pi's and OpenCode's `messages` open the framework's storage, which runs its migrations: a view's read-only database
-  refuses them. Read their history in a handler, which waits while a turn of the key runs or is suspended.
-- LangGraph's `messages(ctx.db)` reads the thread's latest checkpoint and writes nothing, so it works in a view, beside
-  a running turn. Each step is stored before the next starts, so a view sees the model's tool calls, then their
-  results, as they land.
-- To show a pi or OpenCode turn while it runs, record what you need in a table of your own from the handler, and read
-  it in a view ([turns](turns.md#what-a-turn-is) has one).
+- In pi and OpenCode, `messages` opens the framework's storage and runs its migrations, which a view's read-only
+  database refuses. Call `messages` in a handler, which waits while a turn on that key runs or is suspended.
+- In LangGraph, `messages(ctx.db)` reads the thread's latest checkpoint without writing, so it works in a view beside a
+  running turn. Because each step commits before the next starts, a view sees tool calls and their results as they land.
+- To show progress for a running pi or OpenCode turn, record what you need in your own table from the handler and read
+  that table in a view ([turns](turns.md#what-a-turn-is)).
 
 ## Across turns
 
@@ -45,32 +44,33 @@ sequenceDiagram
     H-->>C: "50, from account 1 to account 2."
 ```
 
-A turn may make several model requests and tool calls before it answers; `ask` returns the answer's text, and the
-conversation holds the rest.
+A turn may make several model requests and tool calls before answering; `ask` returns the final answer's text, while
+the conversation retains all intermediate steps.
 
 ## What a conversation is not
 
-- **Not the record of what happened.** A tool's result in the conversation is what the model saw. A crash between a
-  tool's call and the storing of its result leaves the call unanswered, though the callee did its work; LangGraph
-  answers such a call with an error message before the next turn ([limits](limits.md#langgraph)). Keep what happened
-  in the callee's tables, and read it there.
-- **Not your settings.** A user's limits or preferences that your code acts on belong in a table of your own:
-  compaction can drop an old message, and a trimmed thread loses it.
-- **Not an audit log.** pi compacts a long conversation, and LangGraph's `deleteThread` drops a thread. Record what
-  must be kept in a table of your own, as it happens.
-- **Not the turn's status.** A turn cancelled, failed or killed leaves the conversation ending in a message with no
-  answer, or an error answer to a tool call. Tell a turn's outcome from its invocation (`attach`, or a table of your
-  own), not from the last message.
+- **Not the record of what happened.** A tool result in the conversation records what the model saw, not what committed
+  externally. If a crash happens after a tool's call completes at the callee but before the tool result is stored, the
+  call remains open in the conversation (and LangGraph answers it with an error message before the next turn:
+  [limits](limits.md#langgraph)). Store authoritative state in the callee's own tables and read it there.
+- **Not your settings.** Store user limits and preferences that your code enforces in your own tables: compaction can
+  summarize away old messages, and trimming a thread drops them.
+- **Not an audit log.** pi compacts long conversations, and LangGraph's `deleteThread` deletes a thread's rows. Write
+  audit records to your own tables as events happen.
+- **Not the turn's status.** A cancelled, failed, or killed turn leaves the conversation ending in an unanswered user
+  message or an error tool message. Determine a turn's outcome from its invocation (`attach` or your own table), not
+  from the last message.
 
 ## Growth and change
 
-- **pi** keeps the agent a conversation was created with, and compacts a long conversation with a summarization
-  request to the model ([pi](../integrations/pi.md#the-agent-of-a-conversation), [limits](limits.md#pi)).
-- **LangGraph** keeps every checkpoint, each with the whole state: a thread grows with its length. Call
-  `new SqlCheckpointSaver(ctx.db).deleteThread(thread)` when it is no longer needed. Trim what the model sees inside
-  your model node, and keep the turn's human message in the state: `ask` finds a turn by it
+- **pi** retains the agent configuration a conversation was created with and compacts long conversations by sending a
+  summarization request to the model ([pi](../integrations/pi.md#the-agent-of-a-conversation), [limits](limits.md#pi)).
+- **LangGraph** retains every checkpoint with its full state, so a thread grows with its step count. Call
+  `new SqlCheckpointSaver(ctx.db).deleteThread(thread)` when a thread is no longer needed. When trimming messages inside
+  your model node, keep the turn's human message in the state so `ask` can find the turn on retry
   ([limits](limits.md#langgraph)).
-- **OpenCode** makes one more model request on a session's first turn, to title it; it has no span.
+- **OpenCode** makes one extra background model request on a session's first turn to generate its title; that request
+  produces no span.
 
 A key's database holds up to 10 GiB ([limits](../reference/configuration.md#limits)).
 
@@ -87,7 +87,7 @@ A key's database holds up to 10 GiB ([limits](../reference/configuration.md#limi
 
 ## Exactly
 
-- [T-6](../semantics.md#turns): `messages`, and where each can run.
-- [T-21](../semantics.md#langgraph), [T-26](../semantics.md#langgraph): LangGraph finds a turn by its message, and
-  answers open tool calls.
-- [T-44](../semantics.md#opencode), [T-47](../semantics.md#opencode): OpenCode's `messages`, and its spans.
+- [T-6](../semantics.md#turns): `messages` and where each integration can run it.
+- [T-21](../semantics.md#langgraph), [T-26](../semantics.md#langgraph): LangGraph locates a turn by its human message
+  and answers open tool calls.
+- [T-44](../semantics.md#opencode), [T-47](../semantics.md#opencode): OpenCode's `messages` and step spans.

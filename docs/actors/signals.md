@@ -1,13 +1,12 @@
 # Invocation storage and signals
 
-A handler's `ctx.invocation` holds the invocation's metadata, lifetime signals, a key/value storage that every attempt
-of the invocation finds, and the signals the invocation received. `ctx.invocationOf(invocationId)` sends another
-invocation a signal. This page shows how to wait for signals and handle each once, keeping the position in that storage,
-and how to send one.
+A handler's `ctx.invocation` exposes invocation metadata, lifetime signals, a key/value `storage` shared across attempts
+of that invocation, and named `signal` queues. `ctx.invocationOf(invocationId)` sends a signal to another invocation.
 
 ## Example
 
-`collect` counts the votes sent to its invocation as signals named `vote`, one per voter, until `voters` have voted:
+`collect` reads votes sent to its invocation on the signal `vote`, storing the next unread index in
+`ctx.invocation.storage` until `voters` have voted:
 
 <!-- from: packages/examples/docs/signals.ts#collect -->
 
@@ -34,7 +33,7 @@ async function collect(ctx: restate.ActorContext, voters: number) {
 }
 ```
 
-A voter sends its vote to the poll's invocation, by its id:
+A voter sends its vote to the poll's invocation by id:
 
 <!-- from: packages/examples/docs/signals.ts#cast -->
 
@@ -57,13 +56,15 @@ export const poll = restate.actor({
 export const voter = restate.actor({ name: 'voter', handlers: { cast } });
 ```
 
+Start the poll, cast votes, and attach to the poll's invocation:
+
 ```sh
 curl localhost:8080/poll/lunch/collect/send --json '3'  # answers with the invocation's id, inv_…
 curl localhost:8080/voter/alice/cast --json '{"invocationId": "inv_…", "choice": "pizza"}'  # once per voter
 curl localhost:8080/restate/invocation/inv_…/attach     # the count, once three have voted
 ```
 
-Restate's admin API sends a signal too, with the payload as its body:
+Restate's admin API can also send a signal with the payload as the request body:
 `curl localhost:9070/invocations/inv_…/signals/vote --json '{"voter": "dave", "choice": "sushi"}'`.
 
 |            | The key's database (`ctx.db`)                       | Invocation storage (`ctx.invocation.storage`) |
@@ -93,62 +94,61 @@ sequenceDiagram
     R-->>A2: bob: sushi, at once
 ```
 
-- `ctx.invocation.signal(name)` reads the signals of that name the invocation received: one queue per name, in the
-  order they arrived, from 0, kept for as long as the invocation runs. `readAt(i)` is the signal at `i`, for every
-  attempt that asks, as often as it asks: reading consumes nothing.
-- `readAt(i)` waits for that signal, and is answered at once if it has arrived. It is a wait on Restate, as a call is:
-  an attempt that waits past the inactivity timeout outside `ctx.working` is shut down, the
-  invocation suspends, and the signal starts the next attempt from the handler's first line
-  ([long work](long-work.md#what-suspends)). A cancellation rejects it with a `CancelledError`
-  ([cancellation](cancellation.md)), unless it is read with `readAt(i, { cancelSignal: false })`: then it keeps
-  waiting ([a wait that opts out](cancellation.md#a-wait-that-opts-out)).
-- The receiver keeps no position. A handler that handles each signal once keeps its own, as `collect` keeps
-  `position` in `ctx.invocation.storage`.
-- Storing the position and committing the row are two writes. An attempt that ends between them (a crash, a SIGTERM)
-  leaves the row without the position, and the next attempt reads that signal again: `collect` keys its row by the
-  voter, so the second insert does nothing. Work that is a database write can keep its position in a table of its own
-  instead, in the same transaction: then the two are one commit.
-- The index is an integer from 0 to 2^32−1; another rejects with a `TerminalError` of code 400.
-- Send a signal from another key or service, not from a handler of the waiting invocation's own
-  key: that handler waits in the key's queue until the waiting invocation ends, which waits for the signal.
-- A payload is read as JSON, whatever the handler's `serde` option. A signal that carries nothing reads as
-  `undefined`; one that carries a failure rejects `readAt` with its `TerminalError`.
+- `ctx.invocation.signal(name)` reads signals of that name received by the invocation: one zero-indexed queue per name,
+  ordered by arrival and kept for the lifetime of the invocation. `readAt(i)` returns the signal at index `i` on every
+  attempt and every call: reading never consumes a signal.
+- `readAt(i)` resolves immediately if signal `i` has arrived, or waits for it. Like a call, it is a Restate wait:
+  waiting past the inactivity timeout outside `ctx.working` shuts down the attempt, suspends the invocation, and starts
+  the next attempt from the handler's first line when the signal arrives
+  ([long work](long-work.md#what-suspends)). Cancellation rejects `readAt(i)` with `CancelledError`
+  ([cancellation](cancellation.md)), unless called with `readAt(i, { cancelSignal: false })`
+  ([a wait that opts out](cancellation.md#a-wait-that-opts-out)).
+- Restate tracks no reader position. Track the index yourself in `ctx.invocation.storage` (as `collect` does with
+  `position`) or in `ctx.db`.
+- Committing a database row and updating `ctx.invocation.storage` are two separate writes. If the attempt ends between
+  them (on a crash or SIGTERM), the next attempt reads the same signal again; `collect` deduplicates by `(invocation,
+  voter)` so the repeated insert is ignored. To update the row and the position in one atomic commit, store the position
+  in a table in `ctx.db` inside the same transaction.
+- Signal index `i` must be an integer from 0 to 2^32−1; any other value rejects with a `TerminalError` of code 400.
+- Send signals from another key or service, never from a handler on the waiting invocation's own key: that handler
+  would wait in the key's queue behind the invocation waiting for its signal.
+- Signal payloads are serialized as JSON regardless of the handler's `serde` option. An empty signal reads as
+  `undefined`; a rejected signal rejects `readAt` with its `TerminalError`.
 
 ## Sending
 
-- An actor's context has `invocationOf(invocationId)`, while a regular service's context keeps the Restate
-  SDK's `ctx.invocation(id)`. `ctx.invocationOf(invocationId).signal(name)` has `resolve(payload)` and
-  `reject(reason)`. Each returns a promise that resolves once Restate applied the send: it is on record, and on its
-  way to the invocation, which keeps it. The payload is written as JSON; a `reason` that is a string is the message of a
-  `TerminalError` of code 500.
-- Every attempt that reaches a send sends again, and each send adds a signal to the target's queue: `cast` makes a
-  retry's second vote harmless because `collect` counts one vote per voter.
-- A send to an invocation that already ended resolves, and nothing receives it. An id that is not an invocation id
-  rejects with a `TerminalError` (400), and nothing is sent.
-- A send is not part of a transaction: made in a transaction's body, it is sent at once, and stays sent if the
-  transaction rolls back.
-- A cancellation of the sender neither refuses a send nor fails one that waits: a send that was applied cannot be taken
-  back.
+- An actor context provides `invocationOf(invocationId)` (whereas a regular service context uses the Restate SDK's
+  `ctx.invocation(id)`). `ctx.invocationOf(invocationId).signal(name)` exposes `resolve(payload)` and `reject(reason)`.
+  Both return a promise that resolves once Restate has applied the send. Payloads are serialized as JSON; a string
+  `reason` becomes a `TerminalError` of code 500.
+- Every attempt that reaches a signal send sends again, appending another entry to the target's signal queue. In `cast`,
+  a retry's duplicate vote is harmless because `collect` records one vote per voter.
+- Sending to an invocation that has already ended resolves and is ignored. Passing an invalid invocation id rejects with
+  a `TerminalError` (400) and sends nothing.
+- Signal sends do not participate in database transactions: a signal sent inside a transaction body goes out immediately
+  and remains sent if the transaction rolls back.
+- Cancelling the sender neither blocks a signal send nor rejects one in flight; once applied, a signal send cannot be
+  undone.
 
 ## The storage
 
-- `get(key)` answers `null` for a key never set or cleared, and `keys()` lists the keys that have a value.
-  `set(key, value)` and `clear(key)` return nothing, and Restate applies them in the order the attempt made its
-  actions. Values are read and written as JSON, whatever the handler's `serde` option.
-- Every attempt of the invocation finds it. Another invocation, of the same key or not, does not, and it ends with the
-  invocation. It is not part of the key's database.
-- A view's `ctx.invocation` has no `storage` or `signal`, and a view has no `ctx.invocationOf`. On an attempt not served by Restate (a test's host, see [testing](../applications/testing.md)), their
-  calls throw a `TerminalError`.
+- `get(key)` returns `null` for an unset or cleared key, and `keys()` lists keys that currently hold a value.
+  `set(key, value)` and `clear(key)` return nothing and are applied by Restate in action order. Values are read and
+  written as JSON regardless of the handler's `serde` option.
+- Every attempt of the invocation sees the same `ctx.invocation.storage`. Other invocations (even on the same key)
+  cannot see it, it is separate from `ctx.db`, and it is deleted when the invocation ends.
+- A view's `ctx.invocation` has no `storage` or `signal`, and a view has no `ctx.invocationOf`. Calling them on an
+  attempt not served by Restate (such as a unit test host: [testing](../applications/testing.md)) throws a
+  `TerminalError`.
 
 ## Exactly
 
-- [S-41](../semantics.md#invocation-storage-and-signals): the storage, and the two writes.
-- [S-42](../semantics.md#invocation-storage-and-signals): a signal read, its payload, and how a cancellation and a
-  shutdown take it.
-- [S-43](../semantics.md#invocation-storage-and-signals): a signal sent, awaited until applied.
-- [S-18](../semantics.md#cancellation), [S-19](../semantics.md#cancellation), [S-20](../semantics.md#cancellation): a
-  read and a send under a cancellation.
-- [S-25](../semantics.md#suspension), [S-28](../semantics.md#suspension): suspension, and the attempt that resumes.
+- [S-41](../semantics.md#invocation-storage-and-signals): invocation storage and the two-write window.
+- [S-42](../semantics.md#invocation-storage-and-signals): signal reads, payloads, cancellation, and shutdown.
+- [S-43](../semantics.md#invocation-storage-and-signals): signal sends awaited until applied.
+- [S-18](../semantics.md#cancellation), [S-19](../semantics.md#cancellation), [S-20](../semantics.md#cancellation):
+  signal reads and sends under cancellation.
+- [S-25](../semantics.md#suspension), [S-28](../semantics.md#suspension): suspension and resumption.
 - [A-50](../semantics.md#restate), [A-51](../semantics.md#restate), [A-52](../semantics.md#restate): what Restate
-  keeps of an invocation's storage and signals, and what an applied send is.
-- [Known limits](../semantics.md#7-known-limits-and-open-decisions): the S-41 row.
+  retains for invocation storage and signals, and what an applied send guarantees.
+- [Known limits](../semantics.md#7-known-limits-and-open-decisions): row S-41.

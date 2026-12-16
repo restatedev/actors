@@ -1,9 +1,10 @@
 # Your first actor
 
-This page takes you from an empty directory to an actor that answers requests through Restate. It assumes
-Node 24 or later and Docker (for Restate).
+Build and run an actor from an empty directory. You need Node 24 or later and Docker to run Restate.
 
 ## Make a project
+
+Create the directory and install `@restatedev/actors`:
 
 ```sh
 mkdir notes && cd notes
@@ -12,13 +13,13 @@ npm pkg set type=module
 npm install @restatedev/actors
 ```
 
-The package comes with its native addon, built for Linux on x64 and on arm64 (both glibc 2.35 or later) and for macOS
-on arm64. On another machine, run the program from [`packages/examples`](../../packages/examples/README.md) instead, in a
-checkout of this repository, after `pnpm install && pnpm build`.
+The package includes its prebuilt native addon for Linux on x64 and arm64 (glibc 2.35 or later) and macOS on arm64. On
+other platforms, check out this repository, run `pnpm install && pnpm build`, and run the example from
+[`packages/examples`](../../packages/examples/README.md).
 
 ## Write an actor
 
-Save this as `notes.ts`. Node 24 runs TypeScript files as they are.
+Save this as `notes.ts` (Node 24 runs TypeScript files directly):
 
 <!-- from: packages/examples/docs/getting-started.ts#program -->
 
@@ -44,14 +45,14 @@ const notes = restate.actor({
 await restate.serve(notes);
 ```
 
-- `@restatedev/actors` is the Restate TypeScript SDK (1.18.2) plus `actor`: import it in place of
-  `@restatedev/restate-sdk`. It also serves the actors' handlers on the explicit recovery protocol.
+- `@restatedev/actors` re-exports the Restate TypeScript SDK (1.18.2), adds `actor`, and serves actor handlers on the
+  explicit recovery protocol. Import it in place of `@restatedev/restate-sdk`.
 - Every key of `notes` (`alice`, `bob`, …) has its own SQLite database, `ctx.db`, stored in Restate with the actor's
   state.
-- `schema` creates each key's tables. Each step runs once per key, before the handler's first statement.
-- `add` is a handler: it runs one at a time per key, and it may write.
-- `list` is a view: it runs beside the handlers, and only reads.
-- `restate.serve` serves the actor on port 9080, or on `PORT`.
+- `schema` creates each key's tables. Each step runs once per key before the handler's first statement.
+- `add` is a handler: Restate runs one at a time per key, and it may write.
+- `list` is a view: it runs beside the handlers and only reads.
+- `restate.serve` listens on port 9080, or on `PORT`.
 
 ## Run it
 
@@ -61,19 +62,19 @@ Start the service:
 node notes.ts                                   # the service, on port 9080
 ```
 
-In another terminal, start Restate. Actors run on Restate's explicit recovery protocol, which no released
-Restate serves yet: run the runtime's image for actors, `ghcr.io/restatedev/restate:1.8.2-actors`.
+In a second terminal, start Restate. Actors require the explicit recovery protocol, which no released Restate version
+serves yet; run the actor runtime image `ghcr.io/restatedev/restate:1.8.2-actors`:
 
 ```sh
 docker run --rm -p 8080:8080 -p 9070:9070 --add-host=host.docker.internal:host-gateway \
   ghcr.io/restatedev/restate:1.8.2-actors
 ```
 
-Port 8080 is Restate's ingress, where requests go. Port 9070 is its admin API and its UI, <http://localhost:9070>,
-which shows each invocation, its attempts and its spans. `--add-host` lets Restate, in Docker, reach the service on
-your machine at `host.docker.internal`.
+Port 8080 is Restate's ingress for requests. Port 9070 serves the admin API and UI (<http://localhost:9070>), which
+shows each invocation, its attempts, and its spans. `--add-host` lets the container reach your host service at
+`host.docker.internal`.
 
-In a third terminal, tell Restate where the service is, then call it:
+In a third terminal, register the service and call it:
 
 ```sh
 npx @restatedev/restate -y deployments register http://host.docker.internal:9080
@@ -83,12 +84,11 @@ curl localhost:8080/notes/alice/list           # ["Buy milk","Call the dentist"]
 curl localhost:8080/notes/bob/list             # []: bob's database is not alice's
 ```
 
-`bob` was never written: the view applies the schema in its own session, which stores nothing, and reads empty
-tables.
+`bob` was never written: the view applies the schema in its own session without storing it, then reads empty tables.
 
-Without the CLI, register through Restate's admin API:
-`curl localhost:9070/deployments --json '{"uri": "http://host.docker.internal:9080"}'`. Restate keeps its data in the
-container: a new container starts empty.
+Without the CLI, register through the admin API with
+`curl localhost:9070/deployments --json '{"uri": "http://host.docker.internal:9080"}'`. Restate keeps its data inside
+the container, so a new container starts empty.
 
 ## What happened
 
@@ -105,34 +105,34 @@ sequenceDiagram
     R-->>C: result
 ```
 
-- Restate queued the request on the key `notes/alice` and started an attempt on the process, sending the head of
-  alice's database with it.
-- The handler's database opened at that head. Finding no tables, it applied the schema and committed it.
-- The `INSERT` committed on its own: its changed pages and a new head, in one write that Restate acknowledged.
+- Restate queued the request on `notes/alice` and started an attempt on your process, sending the head of alice's
+  database with it.
+- The handler opened the database at that head, found no tables, and committed the schema.
+- The `INSERT` committed on its own, sending its changed pages and a new head in one write that Restate acknowledged.
 
-[The storage engine](../architecture/storage-engine.md) shows how the pages are kept.
+See [the storage engine](../architecture/storage-engine.md) for how pages are stored.
 
 ## When something goes wrong
 
-- If the process dies while `add` runs, Restate runs `add` again from its first line, against what the database holds.
-  The insert committed before the crash stays, so this `add` can store a note twice. [Retries](../actors/retries.md)
-  shows how to make a handler safe to run again.
-- A statement the database rejects (SQL with an error) fails the request with a `TerminalError`, which Restate does not
-  retry. See [the database](../actors/database.md#errors).
-- A Restate without the explicit recovery protocol (any release so far) cannot run an actor: registering the
-  service fails with "the Restate server is too old", and an invocation of another protocol is answered with an HTTP 415.
+- **The process dies while `add` runs.** Restate runs `add` again from its first line against the committed database.
+  Because an `INSERT` committed before the crash stays, this `add` can store a note twice
+  ([retries](../actors/retries.md)).
+- **The database rejects a statement.** An SQL error fails the invocation with a `TerminalError`, which Restate does
+  not retry ([the database](../actors/database.md#errors)).
+- **Restate lacks the explicit recovery protocol.** Any released Restate version fails deployment registration with
+  "the Restate server is too old" and answers invocations of another protocol with HTTP 415.
 
 ## Next
 
-- [Your first agent turn](first-agent.md): an assistant on pi, in an actor.
-- [The tutorial](../../packages/template/README.md): a wallet built one idea per file.
+- [Your first agent turn](first-agent.md): a pi assistant running on an actor.
+- [The tutorial](../../packages/template/README.md): a wallet built one concept per file.
 
 ## Exactly
 
-- [S-4](../semantics.md#attempts): a handler is exclusive per key, a view is shared.
+- [S-4](../semantics.md#attempts): a handler is exclusive per key; a view is shared.
 - [S-1](../semantics.md#attempts): every attempt runs the function from its first line.
 - [S-5](../semantics.md#attempts), [S-7](../semantics.md#attempts): a view's schema steps are never stored; an
   exclusive attempt opens the database as it starts.
 - [S-34](../semantics.md#how-an-attempt-ends): an SQL error becomes a `TerminalError`.
-- [S-38](../semantics.md#how-an-attempt-ends): another protocol is answered 415.
-- [A-12](../semantics.md#restate): the head sent with the invocation's start.
+- [S-38](../semantics.md#how-an-attempt-ends): another protocol is answered with 415.
+- [A-12](../semantics.md#restate): the database head is sent when the invocation starts.

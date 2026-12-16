@@ -1,13 +1,12 @@
 # Retries
 
-An actor's handler is not replayed from a journal: when an attempt fails, Restate runs the handler again from
-its first line, against what its database holds. This page shows how to write a handler that gives the same result
-however many times it runs.
+An actor's handler is not replayed from a journal: when an attempt fails, Restate runs the handler again from its first
+line against the committed database. Record a stable id with each write and pass an idempotency key to each call so
+every retry produces the same result.
 
 ## Example
 
-Record an id that is the same on every attempt together with the write, and let the database skip a write it already
-has:
+Record an id that stays constant across attempts alongside the write, and let the database ignore a duplicate row:
 
 <!-- from: packages/examples/docs/retries.ts#award -->
 
@@ -21,19 +20,19 @@ async function award(ctx: restate.ActorContext, points: number) {
 }
 ```
 
-`ctx.invocation.id` is the invocation id. An id from the input (an order id, a transfer id) works the same way, and also
-makes a request the caller sends twice count once:
+`ctx.invocation.id` identifies the current invocation. Recording an id from the input (such as an order id or transfer
+id) works the same way and also deduplicates requests that a caller sends twice:
 
 | Record the write under | It counts once across                                                                              |
 | ---------------------- | -------------------------------------------------------------------------------------------------- |
 | `ctx.invocation.id`    | the attempts of one invocation: crashes, shutdowns, suspensions                                    |
 | an id from the input   | those, and the invocations a caller sends with the same id, beyond Restate's idempotency retention |
 
-A row found under an id from the input may hold other values than the request: compare them, and refuse a request that
-reuses an id for something else, rather than answering it with the first one's result.
+When a row already exists under an input id, compare its stored columns with the incoming request and reject requests
+that reuse an id for different arguments.
 
-A call is made again by every attempt that reaches it. Give it an idempotency key built from a stable id, so that a
-retry reaches the first attempt's call and gets its result:
+Every attempt that reaches a call makes it again. Pass an idempotency key built from a stable id so a retry attaches to
+the first attempt's call and gets its result:
 
 <!-- from: packages/examples/docs/retries.ts#redeem -->
 
@@ -65,22 +64,22 @@ sequenceDiagram
     A2-->>R: the total, counting 10 once
 ```
 
-- Each attempt runs the function from its first line, with a new context. Nothing of an earlier attempt's JavaScript
-  state carries over.
-- What an attempt finds of earlier attempts is the database as committed. It does not get the results of the calls an
-  earlier attempt made: it makes them again.
+- Each attempt runs the function from its first line with a fresh context. No in-memory JavaScript state carries over
+  from an earlier attempt.
+- An attempt sees what earlier attempts committed to the database, and nothing else. It does not receive the results of
+  earlier calls automatically: it issues those calls again.
 
 ## What starts another attempt
 
-- A crash: the process dies, or its connection to Restate breaks.
-- An error that is not a `TerminalError`. Restate retries after the error's `retryAfter` (milliseconds or a
-  `Duration`), or as Restate's retry policy says, which can pause the invocation.
-- A shutdown: Restate closes an attempt it has heard nothing from for its inactivity timeout (a minute by default). The
-  next attempt starts when a call it waited for answers, or at once if it waited for none. See
-  [long work](long-work.md).
+- **A crash:** the process dies, or its connection to Restate drops.
+- **A non-terminal error:** any error that is not a `TerminalError`. Restate retries after the error's `retryAfter`
+  (milliseconds or a `Duration`), or according to Restate's retry policy, which can pause the invocation.
+- **A shutdown:** Restate closes an attempt that stays silent for its inactivity timeout (one minute by default). The
+  next attempt starts when a waited-on call answers, or immediately if none is pending ([long work](long-work.md)).
 
-A `TerminalError` ends the invocation with that error, and no attempt follows. The handler option `asTerminalError`
-maps errors of your choice to terminal ones. Neither kind of error undoes what the handler committed.
+A `TerminalError` ends the invocation with that error and starts no further attempt. The handler option
+`asTerminalError` maps chosen errors to terminal errors. Neither terminal nor retryable errors undo committed database
+writes.
 
 ## Each operation on a new attempt
 
@@ -92,13 +91,13 @@ maps errors of your choice to terminal ones. Neither kind of error undoes what t
 | `tx.send`     | A committed transaction's sends are not made again. A retry that runs the transaction again records new sends: check for the work first ([on a retry](calls-and-sends.md#on-a-retry)). |
 | `ctx.working` | Runs its work again.                                                                                                                                                                   |
 
-Restate keeps an idempotency key for the target's idempotency retention, one day by default. A retry after that makes
-the call again.
+Restate retains an idempotency key for the target's idempotency retention period (one day by default). A retry after
+that period starts a new call.
 
 ## A handler of several steps
 
-An order that records itself, reserves stock, charges a card, books a courier and confirms, from
-[`basic/orders.ts`](../../packages/examples/basic/orders.ts). Each step is safe to reach again:
+This handler from [`basic/orders.ts`](../../packages/examples/basic/orders.ts) records an order, reserves stock, charges
+a card, books a courier, and confirms the order, with every step safe to run again:
 
 <!-- from: packages/examples/basic/orders.ts#place -->
 
@@ -131,25 +130,26 @@ async function place(ctx: restate.ActorContext, { sku, qty }: Order) {
 }
 ```
 
-- A crash before the first commit: the next attempt records the order.
-- After it: `INSERT OR IGNORE` finds the row, and the keyed calls reach the first attempt's invocations and get their
-  results.
-- The charge runs again: `chargeCard` stands for a provider that charges an order once, by its id.
-- After the confirming transaction committed: the next attempt finds the order paid, and sends nothing more.
+- **Crash before the first commit:** the next attempt inserts the order.
+- **Crash after the first commit:** `INSERT OR IGNORE` skips the existing row, and the keyed calls attach to the first
+  attempt's invocations and return their results.
+- **Crash during or after the charge:** `chargeCard` runs again, passing the order id to a payment provider that
+  deduplicates charges by id.
+- **Crash after the confirming transaction:** the next attempt finds the order paid and returns without sending more.
 
-Each `ctx.span` is a bar in Restate's UI, with the calls and commits made inside it under it.
+Each `ctx.span` renders as a bar in Restate's UI with the calls and commits made inside it nested underneath.
 
 ## Exactly
 
-- [S-1](../semantics.md#attempts), [S-2](../semantics.md#attempts): an attempt starts from the first line, and finds
-  the database as committed and no call results.
-- [S-3](../semantics.md#attempts): `ctx.invocation.id` is the invocation id, the same on every attempt.
-- [S-11](../semantics.md#keep-alive): a shutdown with nothing pending starts the next attempt at once.
+- [S-1](../semantics.md#attempts), [S-2](../semantics.md#attempts): an attempt starts from the first line and finds the
+  committed database and no prior call results.
+- [S-3](../semantics.md#attempts): `ctx.invocation.id` stays constant across every attempt of the invocation.
+- [S-11](../semantics.md#keep-alive): a shutdown with no pending Restate wait starts the next attempt immediately.
 - [S-28](../semantics.md#suspension), [S-29](../semantics.md#calls-and-sends-across-attempts),
   [S-30](../semantics.md#calls-and-sends-across-attempts), [S-31](../semantics.md#calls-and-sends-across-attempts):
-  calls and sends on a new attempt.
+  calls and sends across attempts.
 - [S-33](../semantics.md#how-an-attempt-ends): how the function's outcome ends the attempt; `retryAfter` and
   `asTerminalError`.
-- [S-39](../semantics.md#spans): a span, and what is nested under it.
+- [S-39](../semantics.md#spans): spans and what nests under them.
 - [A-2](../semantics.md#restate), [A-3](../semantics.md#restate), [A-9](../semantics.md#restate): the invocation id,
-  Restate's retries, idempotency keys.
+  Restate's retries, and idempotency keys.

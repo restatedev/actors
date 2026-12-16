@@ -1,11 +1,8 @@
 # Agents on actors
 
-`@restatedev/agents` runs three agent frameworks on actors — pi, LangGraph and OpenCode — each with its
-storage in the key's database. This page shows the layers a turn passes through and who owns each, so you can tell
-where a behaviour comes from and which part to use, and how to choose the key.
-
-A turn in each, from the [pi](../integrations/pi.md), [LangGraph](../integrations/langgraph.md) and
-[OpenCode](../integrations/opencode.md) pages:
+`@restatedev/agents` runs three agent frameworks on actors — pi, LangGraph, and OpenCode — storing each conversation in
+the key's database. A turn in each framework is one `ask` call in a handler, as shown in [pi](../integrations/pi.md),
+[LangGraph](../integrations/langgraph.md), and [OpenCode](../integrations/opencode.md):
 
 <!-- from: packages/examples/docs/pi-teller.ts#chat -->
 
@@ -38,28 +35,26 @@ flowchart TD
     H --> F --> W --> P --> S --> R
 ```
 
-**Your handler** is a handler of a `restate.actor`. It decides what a turn is asked, which tools the agent
-has, what the caller gets back, and who may call it.
-
-**The integration** (`openStorage`, `ask`, `messages`, `spans` from `@restatedev/agents/pi`, `SqlCheckpointSaver`,
-`ask`, `messages`, `runConfig`, `actorContext` from `@restatedev/agents/langgraph`, and `ask`, `messages` from
-`@restatedev/agents/opencode`) connects the framework to the key's database and provides a retry-safe turn under a
-request id (by default `ctx.invocation.id`), history reading, keep-alive and stop handling, and spans.
-
-**The framework** runs the model and the tools, and keeps the conversation in its own tables and its own format. You
-use its API for tools, models and anything beyond one turn.
-
-**`@restatedev/actors`** gives each key its own SQLite database (`ctx.db`) and runs handlers without replay: a
-retried attempt runs from its first line against what the database holds
-([the mental model](../start/mental-model.md#invocation-and-attempt)). It gives `ctx.invocation`, `ctx.working` to keep
-an attempt alive ([long work](../actors/long-work.md)), and cancellation ([cancellation](../actors/cancellation.md)).
-
-**Restate** runs one handler invocation per key at a time, retries an invocation whose attempt died, suspends an
-invocation that waits, cancels, and deduplicates calls by idempotency key.
+- **Your handler:** a handler on a `restate.actor`. It decides what a turn is asked, which tools the agent has, what
+  the caller receives, and who may call it.
+- **The integration:** `openStorage`, `ask`, `messages`, and `spans` from `@restatedev/agents/pi`;
+  `SqlCheckpointSaver`, `ask`, `messages`, `runConfig`, and `actorContext` from `@restatedev/agents/langgraph`; and
+  `ask` and `messages` from `@restatedev/agents/opencode`. Each connects its framework to the key's database and
+  provides retry-safe turns under a request id (default `ctx.invocation.id`), history reads, keep-alive, cancellation
+  handling, and UI spans.
+- **The framework:** runs the model and tools, storing the conversation in its own tables and format. Use the
+  framework's own API for tools, models, and anything beyond a single turn.
+- **`@restatedev/actors`:** gives each key its own SQLite database (`ctx.db`) and runs handlers without replay, so a
+  retried attempt starts from its first line against the committed database
+  ([the mental model](../start/mental-model.md#invocation-and-attempt)). It also provides `ctx.invocation`,
+  `ctx.working` for keep-alive ([long work](../actors/long-work.md)), and cancellation
+  ([cancellation](../actors/cancellation.md)).
+- **Restate:** runs one handler invocation per key at a time, retries failed attempts, suspends waiting invocations,
+  cancels invocations, and deduplicates calls by idempotency key.
 
 ## Choosing the key
 
-The key is the unit of a conversation, of its storage, and of its queue: one turn at a time per key.
+The key is the unit of conversation, storage, and queueing: Restate runs one turn at a time per key.
 
 | The product                | The key       | So                                                            |
 | -------------------------- | ------------- | ------------------------------------------------------------- |
@@ -67,9 +62,9 @@ The key is the unit of a conversation, of its storage, and of its queue: one tur
 | one assistant per user     | the user's id | one memory, one turn at a time                                |
 | a case, ticket or incident | the case's id | the people on the case share one conversation                 |
 
-LangGraph can keep several threads in a key's database, but they share the key's queue: for conversations that run at
-the same time, use keys. Restate routes by key and checks no caller: decide who may call which key in your own
-backend ([clients](../applications/clients.md)).
+LangGraph can store multiple threads in one key's database, but those threads still share the key's queue; use separate
+keys for conversations that must run concurrently. Restate routes by key and does not authenticate callers, so check
+who may call each key in your backend ([clients](../applications/clients.md)).
 
 ## A waiting turn holds the key
 
@@ -92,32 +87,32 @@ sequenceDiagram
     K->>K: turn B runs
 ```
 
-- Put what the waiting turn waits for elsewhere: a workflow, another key, another service
-  ([tools](tools.md#waiting-for-a-person)). A handler of the same key waits behind the turn.
-- A Stop button is a view, which runs beside the turn ([turns](turns.md#stopping-a-turn)).
-- A handler that reads the key's history waits until the turn ends; a view does not
+- Put whatever a waiting turn awaits on another target — a workflow, another key, or another service
+  ([tools](tools.md#waiting-for-a-person)). A handler on the same key waits in the queue behind the suspended turn.
+- Implement a Stop button as a view so it runs beside the turn ([turns](turns.md#stopping-a-turn)).
+- A handler that reads the key's history waits until the turn ends; a view runs immediately
   ([conversations](conversations.md)).
 
 ## What this package does not give
 
-- **No agent of its own.** The agent is the framework's: its loop, its tools, its model providers.
-- **No shared message format.** `messages` returns the framework's own messages: pi's `Message`, LangChain's
-  `BaseMessage`, OpenCode's `OpenCodeMessage`.
-- **No steering.** A turn cannot be given a message while it runs: one turn per invocation, and a second message to
-  the key waits until the first turn has ended. A turn can be cancelled.
+- **No agent of its own.** The agent belongs to the framework: its loop, its tools, and its model providers.
+- **No shared message format.** `messages` returns each framework's native type: pi's `Message`, LangChain's
+  `BaseMessage`, or OpenCode's `OpenCodeMessage`.
+- **No steering.** You cannot inject a message into a running turn: each invocation runs one turn, and a second message
+  to the same key waits in the queue until the first turn finishes. You can cancel a running turn.
 
 ## Pages
 
-- [Conversations](conversations.md): what each framework stores, history, and what a conversation is not.
-- [Turns](turns.md): what a turn is, how it ends, stopping one, and where the frameworks differ.
-- [Tools](tools.md): the idempotency key, long work, waiting on a service or a person, stopping.
-- [Limits](limits.md): known limits, and what to do about each today.
+- [Conversations](conversations.md): what each framework stores, how to read history, and what a conversation is not.
+- [Turns](turns.md): what a turn is, how it ends, how to stop one, and where the frameworks differ.
+- [Tools](tools.md): idempotency keys, long work, waiting on services or people, and cancellation.
+- [Limits](limits.md): known limits and how to handle each today.
 - [pi](../integrations/pi.md), [LangGraph](../integrations/langgraph.md), [OpenCode](../integrations/opencode.md):
-  install, configure, a turn, history, tools, exports.
+  install, configure, turns, history, tools, and exports.
 
 ## Exactly
 
 - [T-2, T-3, T-6 to T-9](../semantics.md#turns): turn and history rules.
-- [A-32](../semantics.md#authors-and-model-providers): what the package assumes of you.
+- [A-32](../semantics.md#authors-and-model-providers): what the package assumes of caller and tool code.
 - [A-1](../semantics.md#restate): one exclusive invocation per key at a time; [S-25](../semantics.md#suspension): when
   an invocation suspends.
