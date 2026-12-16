@@ -9,6 +9,11 @@ export class Stop {
   #pending = false;
   #over: Error | undefined;
   #alive = 0;
+  /**
+   * Runs `fn`, which aborts a signal: in the attempt's context once actor.ts sets it, so a listener sees the attempt's
+   * `restate.ctx`.
+   */
+  inAttempt: <T>(fn: () => T) => T = (fn) => fn();
 
   /** `onAlive` is called when the keep-alive count goes from 0 to 1. */
   constructor(onAlive?: () => void) {
@@ -40,14 +45,14 @@ export class Stop {
     if (this.#controller.signal.aborted) return;
     this.#cancelled = true;
     this.#pending = !failedAnAwait;
-    this.#controller.abort(new CancelledError());
+    this.inAttempt(() => this.#controller.abort(new CancelledError()));
   }
 
   /** The attempt ended with `reason`. Any pending wait rejection is dropped. */
   end(reason: Error): void {
     this.#over ??= reason;
     this.#pending = false;
-    this.#controller.abort(reason);
+    this.inAttempt(() => this.#controller.abort(reason));
   }
 
   /** Whether a cancellation is pending for the next `ctx.rpc` or signal read; if so, consumes it. */

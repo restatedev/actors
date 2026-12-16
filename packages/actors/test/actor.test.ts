@@ -508,6 +508,29 @@ test('restate.ctx resolves to the active handler context across awaits and concu
   );
 });
 
+test("[S-45] a listener of cancelSignal sees restate.ctx as its attempt's, also when the cancellation comes from outside the handler", async () => {
+  const started = Promise.withResolvers<void>();
+  const listening = restate.actor({
+    name: 'listening',
+    handlers: {
+      wait: async (ctx) => {
+        const heard = new Promise<string>((resolve) =>
+          ctx.invocation.cancelSignal.addEventListener('abort', () =>
+            resolve(`${restate.ctx.key}:${restate.ctx.invocation.id}`),
+          ),
+        );
+        started.resolve();
+        return heard;
+      },
+    },
+  });
+  const host = fakeHost({ map: new Map(), service: 'listening', key: 'alice', id: 'inv-a' });
+  const answer = invoke(listening, 'wait', host);
+  await started.promise;
+  host.stop.cancel();
+  assert.equal(await answer, 'alice:inv-a');
+});
+
 test('runWithContext and unwrapContext handle ambient restate.ctx without recursion', async () => {
   assert.throws(() => runWithContext(restate.ctx, () => restate.ctx.key), /only available inside an actor handler/);
   assert.throws(() => unwrapContext(restate.ctx), /only available inside an actor handler/);
