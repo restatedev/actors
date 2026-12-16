@@ -314,6 +314,102 @@ test('types: contexts are inferred, clients typed by the definition', () => {
   });
 });
 
+test("types: an entry's input types its handler's parameter; the clients keep each entry's function", () => {
+  type Deposit = { amount: number; note?: string };
+  const deposit: restate.Serde<Deposit> = restate.serde.json;
+  const bank = restate.actor({
+    name: 'bank',
+    handlers: {
+      deposit: {
+        input: deposit,
+        handler: async (ctx, { amount, note }) => {
+          expectTypeOf(ctx).toEqualTypeOf<restate.ActorContext>();
+          expectTypeOf(amount).toEqualTypeOf<number>();
+          expectTypeOf(note).toEqualTypeOf<string | undefined>();
+          return amount;
+        },
+      },
+      inputLast: {
+        handler: async (_ctx, d) => {
+          expectTypeOf(d).toEqualTypeOf<Deposit>();
+          return d.note;
+        },
+        input: deposit,
+      },
+      method: {
+        input: deposit,
+        async handler(ctx, d) {
+          expectTypeOf(ctx).toEqualTypeOf<restate.ActorContext>();
+          expectTypeOf(d).toEqualTypeOf<Deposit>();
+        },
+      },
+      plain: async (ctx, n: number) => {
+        expectTypeOf(ctx).toEqualTypeOf<restate.ActorContext>();
+        return n;
+      },
+      none: async (ctx) => {
+        expectTypeOf(ctx).toEqualTypeOf<restate.ActorContext>();
+      },
+      noInput: {
+        description: 'Annotated, as a plain function.',
+        handler: async (ctx, n: number) => {
+          expectTypeOf(ctx).toEqualTypeOf<restate.ActorContext>();
+          return n;
+        },
+      },
+      bytes: {
+        input: restate.serde.binary,
+        handler: async (_ctx, b) => {
+          expectTypeOf(b).toEqualTypeOf<Uint8Array>();
+          return b.length;
+        },
+      },
+      annotatedBytes: { input: restate.serde.binary, handler: async (_ctx, b: Uint8Array) => b },
+    },
+    views: {
+      peek: {
+        input: deposit,
+        handler: async (ctx, d) => {
+          expectTypeOf(ctx).toEqualTypeOf<restate.ViewContext>();
+          expectTypeOf(d).toEqualTypeOf<Deposit>();
+          return d.amount;
+        },
+      },
+    },
+  });
+  restate.actor({
+    name: 'contradicted',
+    handlers: {
+      // @ts-expect-error an annotation that contradicts `input`
+      contradicts: { input: deposit, handler: async (_ctx, s: string) => s },
+    },
+    views: {
+      // @ts-expect-error in a view too
+      wrong: { input: deposit, handler: async (_ctx, n: number) => n },
+    },
+  });
+  restate.actor({
+    name: 'teller',
+    handlers: {
+      clients: async (ctx) => {
+        const rpc = ctx.rpc(bank, 'k');
+        expectTypeOf(rpc.deposit).toEqualTypeOf<(input: Deposit) => Promise<number>>();
+        expectTypeOf(rpc.inputLast).toEqualTypeOf<(input: Deposit) => Promise<string | undefined>>();
+        expectTypeOf(rpc.method).toEqualTypeOf<(input: Deposit) => Promise<void>>();
+        expectTypeOf(rpc.plain).toEqualTypeOf<(n: number) => Promise<number>>();
+        expectTypeOf(rpc.none).toEqualTypeOf<() => Promise<void>>();
+        expectTypeOf(rpc.noInput).toEqualTypeOf<(n: number) => Promise<number>>();
+        expectTypeOf(rpc.bytes).toEqualTypeOf<(input: Uint8Array) => Promise<number>>();
+        expectTypeOf(rpc.annotatedBytes).toEqualTypeOf<(b: Uint8Array) => Promise<Uint8Array>>();
+        expectTypeOf(rpc.peek).toEqualTypeOf<(input: Deposit) => Promise<number>>();
+        expectTypeOf(ctx.send(bank, 'k').deposit).toEqualTypeOf<(input: Deposit) => void>();
+        // @ts-expect-error a wrong input
+        void rpc.deposit({ amount: '1' });
+      },
+    },
+  });
+});
+
 test("[S-5][S-34] a view's write fails, rather than vanish", async () => {
   const writer = restate.actor({
     name: 'writer',

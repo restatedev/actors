@@ -68,8 +68,19 @@ sit next to your regular services, virtual objects and workflows.
 A name is either a handler or a view, not both. Each one is a function, or
 `{ handler, ...options }` with the SDK's usual handler options (`input`,
 `output`, `serde`, `asTerminalError`, `hooks`,
-`description`, `ingressPrivate`, …). You only annotate the input; `ctx` is
-inferred. `description`, `options` and `metadata` work as on any virtual
+`description`, `ingressPrivate`, …). `ctx` is inferred, and an entry with
+`input` types its handler's parameter from it:
+
+```ts
+deposit: {
+  input: restate.serde.schema(z.object({ amount: z.number().int().positive() })),
+  handler: async (ctx, { amount }) => { … },   // amount: number
+},
+```
+
+An input the schema refuses is a `TerminalError` of code 400, and the
+handler does not run. With `restate.serde.json` or no `input`, annotate the
+parameter. `description`, `options` and `metadata` work as on any virtual
 object, and each option resolves as the SDK resolves it: the handler's own,
 else its actor's `options`, else the endpoint's default service options;
 `hooks` add up, the actor's (else the endpoint's default) before the

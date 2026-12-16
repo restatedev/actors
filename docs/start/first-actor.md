@@ -123,6 +123,38 @@ See [the storage engine](../architecture/storage-engine.md) for how pages are st
   registration fails with "the Restate server is too old", and an invocation of another protocol is answered with
   HTTP 415.
 
+## Validate the input
+
+A handler can declare its input with a schema (`npm install zod`; any Standard Schema library works):
+
+<!-- from: packages/examples/docs/input-schema.ts#handler -->
+
+```ts
+import { z } from 'zod';
+
+const Note = z.string().min(1);
+
+const notes = restate.actor({
+  name: 'notes',
+  schema: ['CREATE TABLE notes (text TEXT NOT NULL)'],
+  handlers: {
+    add: {
+      input: restate.serde.schema(Note),
+      handler: async (ctx, text) => {
+        await ctx.db.execute('INSERT INTO notes (text) VALUES (?)', [text]);
+      },
+    },
+  },
+});
+```
+
+- The schema types the parameter: `text` is a `string`, without an annotation.
+- An input the schema refuses, such as `""`, ends the invocation with a `TerminalError` of code 400 whose message says
+  what failed. The handler does not run, and Restate does not retry.
+- Discovery carries the schema as JSON Schema. Restate's admin API lists it as the handler's `input_json_schema`.
+- With `restate.serde.json` or no `input`, the parameter is untyped: annotate it, as `add: async (ctx, text: string)`
+  does above.
+
 ## Next
 
 - [Your first agent turn](first-agent.md): a pi assistant running on an actor.
@@ -135,5 +167,6 @@ See [the storage engine](../architecture/storage-engine.md) for how pages are st
 - [S-5](../semantics.md#attempts), [S-7](../semantics.md#attempts): a view's schema steps are never stored; an
   exclusive attempt opens the database as it starts.
 - [S-34](../semantics.md#how-an-attempt-ends): an SQL error becomes a `TerminalError`.
-- [S-38](../semantics.md#how-an-attempt-ends): another protocol is answered with 415.
+- [S-38](../semantics.md#how-an-attempt-ends): another protocol is answered with 415; an input that cannot be
+  deserialized ends the invocation with a `TerminalError` of code 400.
 - [A-12](../semantics.md#restate): the database head is sent with the invocation's start.

@@ -215,6 +215,32 @@ export type HandlerOptions = restate.ObjectHandlerOpts<any, any>;
 /** A handler or a view: a function, or `{ handler, ...options }`. */
 export type Entry<C> = Fn<C> | ({ handler: Fn<C> } & HandlerOptions);
 
+/**
+ * The parameter of a handler whose entry has `input: Serde<I>`. An entry
+ * without `input` leaves `I` uninferred (`unknown`): its parameter is then
+ * `any`, as a plain function's, so that an annotation types it.
+ */
+// oxlint-disable-next-line typescript/no-explicit-any
+type InputOf<I> = unknown extends I ? any : I;
+
+/** `{ handler, ...options }`, the handler's parameter typed by `input`. */
+// oxlint-disable-next-line typescript/no-explicit-any
+interface WithHandler<C, I> extends restate.ObjectHandlerOpts<I, any> {
+  handler: (ctx: C, input: InputOf<I>) => Promise<unknown>;
+}
+
+/**
+ * The entries as {@link actor} types their functions, `I` being each entry's
+ * input. TypeScript infers `I` by reversing this mapped type: it reads each
+ * `I[K]` from `input: Serde<I[K]>` before it types the functions, which then
+ * get their parameters from it. One signature per entry form: from a union
+ * of two `handler` signatures TypeScript would type no parameter at all.
+ */
+type Entries<C, I> = { [K in keyof I]: TypedEntry<C, I[K]> };
+
+/** A handler or a view whose input is `I`. */
+type TypedEntry<C, I> = Fn<C> | WithHandler<C, I>;
+
 /** Each entry's function, as clients see it. Unknown when the entries are not inferred. */
 type Functions<H> = string extends keyof H ? unknown : { [K in keyof H]: H[K] extends { handler: infer F } ? F : H[K] };
 
@@ -541,7 +567,10 @@ function handlerOf(
  *   only read.
  *
  * Each entry is a function, or `{ handler, ...options }` with SDK handler
- * options. A name is a handler or a view, not both. `description`,
+ * options. With `input: Serde<I>`, the handler's parameter is an `I`, and an
+ * input the serde refuses ends the invocation with a `TerminalError` of code
+ * 400; with `restate.serde.json` or no `input`, annotate the parameter. A
+ * name is a handler or a view, not both. `description`,
  * `metadata` and `options` are the SDK object fields.
  *
  *   const notes = restate.actor({
@@ -560,13 +589,19 @@ function handlerOf(
 export function actor<
   P extends string,
   // No defaults: a default stops each function's `ctx` from being inferred.
-  H extends Record<string, Entry<ActorContext>>,
-  V extends Record<string, Entry<ViewContext>>,
+  // Two inferences from each object: `I` (`J`), the inputs, for the functions'
+  // parameters; `H` (`V`), the entries as written, for the clients. `H` adds
+  // nothing to how the functions are typed: its constraint is `unknown` for
+  // each entry, where an `Entry` would offer a second `handler` signature.
+  I,
+  H extends Record<string, unknown>,
+  J,
+  V extends Record<string, unknown>,
 >(definition: {
   name: P;
   schema?: readonly Step[];
-  handlers?: H;
-  views?: V;
+  handlers?: Entries<ActorContext, I> & H;
+  views?: Entries<ViewContext, J> & V;
   description?: string;
   metadata?: Record<string, string>;
   options?: restate.ObjectOptions;
