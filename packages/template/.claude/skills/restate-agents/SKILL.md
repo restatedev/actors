@@ -18,30 +18,26 @@ A turn is a handler of an actor: the `restate-actors` skill's rules hold here to
 - `ask` keeps each model request alive in `ctx.working`. A cancellation stops the turn with `CancelledError`, and the
   conversation keeps the message with no reply. A model failure pi gives up on is a `TerminalError`.
 
-## `pi()`, `ask`, `open`, and `messages`
+## `pi()`, `ask`, `open`, `transcript`, and `messages`
 
-`src/09_pi.ts` configures the assistant once at module scope with `pi(...)`, and its static tools read the active
-invocation's context directly through `restate.ctx`:
+`src/09_pi.ts` configures the assistant once at module scope with `pi(...)` (using pi-ai's built-in provider registry by
+default), and its static tools read the active invocation's context directly through `restate.ctx`:
 
 ```ts
-const agent = pi({ models, agent: { model, instructions }, tools: [deposit] });
+const agent = pi({
+  model: 'openai/gpt-6-sol',
+  instructions: 'You look after a wallet. Answer briefly.',
+  tools: [deposit],
+});
 
 // Once per invocation: a retry finds this message again, by the request's id.
 chat: { input: restate.serde.schema(Message), handler: (ctx, message) => agent.ask(ctx, message) },
-// Read-only: it resumes no work, and asks no model. pi's system prompt and the tools' results are left out.
-history: async (ctx) =>
-  (await agent.messages(ctx)).flatMap((m) => {
-    if (m.role === 'user') return [{ role: 'user', text: contentText(m.content, '') }];
-    if (m.role !== 'assistant') return [];
-    return m.content.flatMap((c) => {
-      if (c.type === 'text' && c.text !== '') return [{ role: 'assistant', text: c.text }];
-      return c.type === 'toolCall' ? [{ role: 'tool call', text: c.name }] : [];
-    });
-  }),
+// Read-only: it resumes no work, and asks no model. Use `agent.messages(ctx)` for raw pi messages.
+history: (ctx) => agent.transcript(ctx),
 ```
 
-- `messages` runs in a handler, not a view (once pi's tables exist, opening pi's storage runs its migrations transaction), so it waits while a turn runs.
-- `agent` (model, instructions) applies when a key's first `ask` creates the conversation, not to keys that chatted; use `await using session = await agent.open(ctx)` to call `root.configure(...)` or run multiple turns on one session.
+- `transcript` and `messages` run in a handler, not a view (once pi's tables exist, opening pi's storage runs its migrations transaction), so they wait while a turn runs.
+- `model` / `instructions` / `agent` apply when a key's first `ask` creates the conversation, not to keys that chatted; use `await using session = await agent.open(ctx)` to call `root.configure(...)` or run multiple turns on one session.
 
 ## Tools (from `src/09_pi.ts`)
 
@@ -70,7 +66,7 @@ const deposit = defineTool({
   passes in `execute`'s third argument, as [`tools-work.ts`](https://github.com/restatedev/actors/blob/main/packages/examples/docs/tools-work.ts) does:
 
 ```ts
-const text = await ctx.working(async () => {
+const text = await restate.ctx.working(async () => {
   const page = await fetch(target, { signal: context.abortSignal, redirect: 'error' });
   return (await page.text()).slice(0, LIMIT);
 });
@@ -116,6 +112,6 @@ needs its own id (`${ctx.invocation.id}:check`); never a random one.
 ## Other frameworks
 
 - [LangGraph](https://github.com/restatedev/actors/blob/main/docs/integrations/langgraph.md): `langgraph(graph)`
-  with `agent.ask(ctx, message)`; its `agent.messages(ctx)` can be read in a view.
+  with `agent.ask(ctx, message)`; its `agent.transcript(ctx)` and `agent.messages(ctx)` can be read in a view.
 - [OpenCode](https://github.com/restatedev/actors/blob/main/docs/integrations/opencode.md): `opencode(options)`
   with `agent.ask(ctx, message)`, tools in plugins, and its session in a database of its own beside `ctx.db`.

@@ -67,9 +67,9 @@ Lesson 09 uses OpenAI's models, with your API key in `OPENAI_API_KEY`.
 
 ## Part 3 · An assistant
 
-| Lesson                     | You learn                                                                                                |
-| -------------------------- | -------------------------------------------------------------------------------------------------------- |
-| [`09_pi.ts`](src/09_pi.ts) | pi on an actor with `ask` and `messages`: a conversation that survives a crash, and stops when cancelled |
+| Lesson                     | You learn                                                                                                  |
+| -------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| [`09_pi.ts`](src/09_pi.ts) | pi on an actor with `ask` and `transcript`: a conversation that survives a crash, and stops when cancelled |
 
 ## Tips
 

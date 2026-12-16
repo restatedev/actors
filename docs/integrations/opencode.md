@@ -265,15 +265,17 @@ See [turns](../agents/turns.md) for a comparison with pi and LangGraph.
 
 ## Exports and options
 
-| Name                      | What it is                                                                                                              |
-| ------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `opencode(options?)`      | Configure an OpenCode agent once at module scope, returning `{ ask, open, messages }`.                                  |
-| `messages(ctx, options?)` | The session's stored `OpenCodeMessage[]` in ascending order, `[]` before the first turn (without booting or migrating). |
-| `OpenCodeOptions`         | Configuration: `config`, `model`, `agent`, `plugins`, `fetch`.                                                          |
-| `OpenCodeAgent`           | Configured agent handle returned by `opencode()`: `{ ask, open, messages }`.                                            |
-| `OpenCodeSession`         | Scoped `AsyncDisposable` host returned by `agent.open(ctx)`: `{ session, ask, messages, close }`.                       |
-| `AskOptions`              | Per-turn options: `requestId` (default `ctx.invocation.id`).                                                            |
-| `OpenCodeMessage`         | Alias for OpenCode's `SessionMessage.Info`.                                                                             |
+| Name                        | What it is                                                                                                              |
+| --------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `opencode(options?)`        | Configure an OpenCode agent once at module scope, returning `{ ask, open, messages, transcript }`.                      |
+| `messages(ctx, options?)`   | The session's stored `OpenCodeMessage[]` in ascending order, `[]` before the first turn (without booting or migrating). |
+| `transcript(ctx, options?)` | The session as plain `{ role, text }` `TranscriptEntry[]`, `[]` before the first turn (without booting or migrating).   |
+| `OpenCodeOptions`           | Configuration: `config`, `model`, `agent`, `plugins`, `fetch`.                                                          |
+| `OpenCodeAgent`             | Configured agent handle returned by `opencode()`: `{ ask, open, messages, transcript }`.                                |
+| `OpenCodeSession`           | Scoped `AsyncDisposable` host returned by `agent.open(ctx)`: `{ session, ask, messages, transcript, close }`.           |
+| `AskOptions`                | Per-turn options: `requestId` (default `ctx.invocation.id`).                                                            |
+| `OpenCodeMessage`           | Alias for OpenCode's `SessionMessage.Info`.                                                                             |
+| `TranscriptEntry`           | `{ role: 'user' \| 'assistant' \| 'tool call', text: string }`.                                                         |
 
 | Option    | Required | Purpose                                                                                                                                                                                                                                                                                                                  |
 | --------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
