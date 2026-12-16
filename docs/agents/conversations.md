@@ -22,10 +22,13 @@ flowchart TB
 | LangGraph | `ctx.db`, `langgraph_checkpoints`, `langgraph_writes` | a thread (`main` by default) | LangChain's `BaseMessage[]` | a handler or a view |
 | OpenCode  | its own database beside `ctx.db`, `opencode`          | the session `ses_main`       | `OpenCodeMessage[]`         | a handler           |
 
-- In pi and OpenCode, `messages` opens the framework's storage and runs its migrations, which a view's read-only
-  database refuses. Call `messages` in a handler, which waits while a turn on that key runs or is suspended.
-- In LangGraph, `agent.messages(ctx)` (or `messages(ctx)`) reads the thread's latest checkpoint without writing, so it works in a view beside a
-  running turn. Because each step commits before the next starts, a view sees tool calls and their results as they land.
+- In pi and OpenCode, `messages` and `transcript` open the framework's storage and run its migrations, which a view's
+  read-only database refuses. Call them in a handler, which waits while a turn on that key runs or is suspended.
+- In LangGraph, `agent.messages(ctx)` and `agent.transcript(ctx)` (or standalone `messages` / `transcript`) read the
+  thread's latest checkpoint without writing, so they work in a view beside a running turn. Because each step commits
+  before the next starts, a view sees tool calls and their results as they land.
+- All three integrations also provide `transcript` alongside `messages` for plain `{ role, text }` summary rows (`user`,
+  `assistant`, `tool call`) when you do not need the framework's native message objects.
 - To show progress for a running pi or OpenCode turn, record what you need in your own table from the handler and read
   that table in a view ([turns](turns.md#what-a-turn-is)).
 

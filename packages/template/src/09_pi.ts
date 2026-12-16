@@ -9,9 +9,9 @@
  *
  * `@restatedev/agents/pi` binds pi-durable to an actor's database (`ctx.db`):
  * configure an agent once with `pi(...)`, run turns with `agent.ask(ctx, msg)`,
- * read history with `agent.messages(ctx)`, open the wired Harness with
- * `await using session = await agent.open(ctx)`, and reach the active
- * invocation's context from static tools via `restate.ctx`.
+ * read history with `agent.transcript(ctx)` (or raw `agent.messages(ctx)`),
+ * open the wired Harness with `await using session = await agent.open(ctx)`,
+ * and reach the active invocation's context from static tools via `restate.ctx`.
  *
  * - pi's storage is the key's database. Each pi commit is an SQL transaction
  *   there, stored in order with everything else the handler does.

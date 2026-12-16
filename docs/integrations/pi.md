@@ -97,7 +97,7 @@ reads the answer text, and closes the Harness.
 
 pi names each submission by a request id and returns the existing submission when called again with the same id instead
 of starting a new turn. When a handler retries from its first line after a crash, `ask` finds the earlier attempt's
-submission by id instead of asking the model again. `ask(ctx, options, message, { requestId })` submits
+submission by id instead of asking the model again. `agent.ask(ctx, message, { requestId })` submits
 under `requestId` verbatim, or defaults to `ctx.invocation.id`, which stays constant across attempts. pi rejects an id
 that is empty or contains a lone surrogate or NUL with `StorageRequestError`.
 
@@ -258,15 +258,18 @@ See [turns](../agents/turns.md) for a comparison with LangGraph and OpenCode.
 
 ## Exports
 
-| Name                          | What it is                                                                                                               |
-| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `pi(options)`                 | Configure a pi-durable agent once at module scope; returns `{ ask(ctx, message, opts?), open(ctx), messages(ctx) }`.     |
-| `messages(ctx, { prefix? }?)` | Read the root conversation's messages (`[]` before its first turn) without needing an agent config or resuming any work. |
+| Name                            | What it is                                                                                                                            |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `pi(options?)`                  | Configure a pi-durable agent once at module scope; returns `{ ask(ctx, message, opts?), open(ctx), messages(ctx), transcript(ctx) }`. |
+| `messages(ctx, { prefix? }?)`   | Read the root conversation's native pi `Message[]` (`[]` before its first turn) without needing an agent config or resuming any work. |
+| `transcript(ctx, { prefix? }?)` | Read the root conversation as plain `{ role, text }` `TranscriptEntry[]` (`[]` before its first turn) without resuming any work.      |
 
-Types: `PiOptions`, `PiAgent`, `PiSession`, and `AskOptions`. `PiOptions` includes pi's `Harness.open` options
-(excluding `registry` and `readOnly`) plus `tools` (static or `(ctx) => [...]`), `extensions` (static or
-`(ctx) => [...]`), `agent`, and `prefix` (default `'restate_pi_'`). `settings.retry` is passed to pi unchanged, and any
-caller-supplied `telemetry` composes with Restate's UI spans and model keep-alive.
+Types: `PiOptions`, `PiAgent`, `PiSession`, `PiAgentConfig`, `ModelSpec`, `TranscriptEntry`, and `AskOptions`.
+`PiOptions` includes pi's `Harness.open` options (excluding `registry` and `readOnly`; `models` is optional and defaults
+to pi-ai's `builtinModels()`) plus `model` (`'provider/modelId'` or `{ provider, modelId }`), `instructions`, `tools`
+(static or `(ctx) => [...]`), `extensions` (static or `(ctx) => [...]`), `agent`, and `prefix` (default `'restate_pi_'`).
+`settings.retry` is passed to pi unchanged, and any caller-supplied `telemetry` composes with Restate's UI spans and
+model keep-alive.
 
 ## Exactly
 

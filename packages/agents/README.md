@@ -25,7 +25,7 @@ code and the integration share them.
 | `@restatedev/agents/opencode`  | OpenCode   | `@opencode/core` `2.4.5`, `@opencode/plugin` `2.4.5`, `@opencode/server` `2.4.5`, `effect` `4.1.0`        |
 
 The model's key is read from the environment of the process that serves the
-actor, not from Restate: pi's `openaiProvider()` and LangChain's
+actor, not from Restate: pi's built-in OpenAI provider and LangChain's
 `ChatOpenAI` read `OPENAI_API_KEY`, and each other provider its own variable
 ([the model's key](../../docs/integrations/pi.md#the-models-key)).
 
@@ -129,14 +129,14 @@ const agent = opencode({
 
 handlers: {
   chat: (ctx, message: string) => agent.ask(ctx, message),
-  history: (ctx) => agent.messages(ctx),
+  history: (ctx) => agent.transcript(ctx),
 },
 ```
 
-- `opencode(options?)`: configures an OpenCode agent once at module scope, returning `{ ask, open, messages }`.
+- `opencode(options?)`: configures an OpenCode agent once at module scope, returning `{ ask, open, messages, transcript }`.
 - `agent.ask(ctx, message, { requestId? }?)`: runs one retry-safe OpenCode turn, keeping each model step and tool run alive in `ctx.working`, booting an embedded OpenCode host over the key's `opencode` database (`ses_main`), sweeping interrupted turns with `SessionRestart` (`maxAttempts: Infinity`), recording model steps and tool calls as `ctx.span`s, and tearing down the host before returning. `requestId` defaults to `ctx.invocation.id` (stored as `msg_${requestId}`). On a cancellation `ask` interrupts the session (or, when the attempt starts cancelled, marks any claimed turn interrupted and releases its claim without asking the model); at an attempt's end it closes the host without interrupting so the next attempt resumes the turn. Failed turns reject with `TerminalError("unanswered: <outcome>")`, with provider details on the step's span.
-- `await using session = await agent.open(ctx)`: boots a scoped, Restate-wired `OpenCodeSession` (`session`, `ask`, `messages`, `close`) — for multi-turn handlers that share one booted host or direct access to OpenCode's `Session.Interface`.
-- `agent.messages(ctx)` / `messages(ctx, options?)`: returns the session's stored `OpenCodeMessage[]` (`SessionMessage.Info[]`) in ascending order (`[]` before the first turn, without booting or writing on an empty key), without running `SessionRestart.sweep()`. Runs in a handler (not a view) because once tables exist, booting OpenCode runs its SQLite migrations.
+- `await using session = await agent.open(ctx)`: boots a scoped, Restate-wired `OpenCodeSession` (`session`, `ask`, `messages`, `transcript`, `close`) — for multi-turn handlers that share one booted host or direct access to OpenCode's `Session.Interface`.
+- `agent.messages(ctx)` / `agent.transcript(ctx)` (and standalone `messages` / `transcript`): return the session's stored `OpenCodeMessage[]` (`SessionMessage.Info[]`) in ascending order or plain `{ role, text }` transcript rows (`[]` before the first turn, without booting or writing on an empty key), without running `SessionRestart.sweep()`. Runs in a handler (not a view) because once tables exist, booting OpenCode runs its SQLite migrations.
 - Discovery of host config, instructions, skills and auth files is unconditionally off, and OpenCode's environment prompt block is omitted ([what OpenCode is shown of the machine](../../docs/integrations/opencode.md#what-opencode-is-shown-of-the-machine)).
 - After a crash, OpenCode marks a cut-off tool call interrupted and makes one model request after the resume; whether the model calls the tool again (under a new call id) or answers without knowing the tool's result is the model's choice. Key tool calls by `ctx.invocation.id`, tool name, and explicit effect fields ([tools](../../docs/integrations/opencode.md#tools)).
 

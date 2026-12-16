@@ -249,11 +249,12 @@ See [turns](../agents/turns.md) for a comparison with pi and OpenCode.
 
 ## Exports
 
-| Name                              | What it is                                                                                                                                                            |
-| --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `langgraph(graphOrApp, options?)` | Configure a LangGraph agent once at module scope (auto-compiles uncompiled graphs with `SqlCheckpointSaver`), returning `{ app, ask, open, messages, deleteThread }`. |
-| `messages(ctxOrDb, thread?)`      | The thread's stored messages in a handler or a view; `[]` for a thread never written.                                                                                 |
-| `SqlCheckpointSaver(db?, serde?)` | LangGraph checkpointer reading `ctx.db` from the run config (for prebuilt constructors like `createReactAgent` or direct database calls).                             |
+| Name                              | What it is                                                                                                                                                                        |
+| --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `langgraph(graphOrApp, options?)` | Configure a LangGraph agent once at module scope (auto-compiles uncompiled graphs with `SqlCheckpointSaver`), returning `{ app, ask, open, messages, transcript, deleteThread }`. |
+| `messages(ctxOrDb, thread?)`      | The thread's stored native `BaseMessage[]` in a handler or a view; `[]` for a thread never written.                                                                               |
+| `transcript(ctxOrDb, thread?)`    | The thread as plain `{ role, text }` `TranscriptEntry[]` in a handler or a view; `[]` for a thread never written.                                                                 |
+| `SqlCheckpointSaver(db?, serde?)` | LangGraph checkpointer reading `ctx.db` from the run config (for prebuilt constructors like `createReactAgent` or direct database calls).                                         |
 
 ## Your own invoke
 

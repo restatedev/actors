@@ -170,17 +170,17 @@ agent framework's loop runs directly inside a handler ([agents on actors](docs/a
   time per key.
 - **Retry-safe turns.** `ask` runs one turn under a request id (`ctx.invocation.id` by default), keeps model requests
   alive in `ctx.working`, and resumes or returns the stored answer on retry.
-- **Cancellation and history.** Cancelling the invocation stops the in-flight model request or tool call; `messages`
-  reads the stored conversation.
+- **Cancellation and history.** Cancelling the invocation stops the in-flight model request or tool call; `transcript`
+  reads plain `{ role, text }` history rows and `messages` reads the framework's native messages.
 
 In [`basic/pi.ts`](packages/examples/basic/pi.ts), configure an agent once with `pi(...)` from `@restatedev/agents/pi`
 and run a turn per invocation with `agent.ask`:
 
 ```ts
-const model = { provider: 'openai', modelId: 'gpt-6-sol' };
-const agent = pi({ models, agent: { model }, tools: [bookRoomTool] });
+const agent = pi({ model: 'openai/gpt-6-sol', tools: [bookRoomTool] });
 
 chat: (ctx, message: string) => agent.ask(ctx, message),
+history: (ctx) => agent.transcript(ctx),
 ```
 
 In Restate's UI, each model request and tool call of a turn is a span of its own, beside pi's commits. Here a
@@ -192,11 +192,11 @@ tools at once, and makes a last request:
 Each framework is an optional peer dependency of `@restatedev/agents`
 ([choose an integration](docs/integrations/overview.md)):
 
-| Integration   | Entry                          | State and configuration                                                                         | History (`messages`) | Guide and example                                                                                                 |
-| ------------- | ------------------------------ | ----------------------------------------------------------------------------------------------- | -------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| **pi**        | `@restatedev/agents/pi`        | `ctx.db`; configure once with `pi({ models, agent, tools })`; tools read `restate.ctx`          | in a handler         | [pi](docs/integrations/pi.md#install), [`basic/pi.ts`](packages/examples/basic/pi.ts)                             |
-| **LangGraph** | `@restatedev/agents/langgraph` | `ctx.db`; configure once with `langgraph(graph)`; tools read `restate.ctx`                      | in a view or handler | [LangGraph](docs/integrations/langgraph.md#install), [`basic/langgraph.ts`](packages/examples/basic/langgraph.ts) |
-| **OpenCode**  | `@restatedev/agents/opencode`  | `opencode` database beside `ctx.db`; configure once with `opencode({ config, model, plugins })` | in a handler         | [OpenCode](docs/integrations/opencode.md#install), [`basic/opencode.ts`](packages/examples/basic/opencode.ts)     |
+| Integration   | Entry                          | State and configuration                                                                         | History (`transcript` / `messages`) | Guide and example                                                                                                 |
+| ------------- | ------------------------------ | ----------------------------------------------------------------------------------------------- | ----------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| **pi**        | `@restatedev/agents/pi`        | `ctx.db`; configure once with `pi({ model, tools })`; tools read `restate.ctx`                  | in a handler                        | [pi](docs/integrations/pi.md#install), [`basic/pi.ts`](packages/examples/basic/pi.ts)                             |
+| **LangGraph** | `@restatedev/agents/langgraph` | `ctx.db`; configure once with `langgraph(graph)`; tools read `restate.ctx`                      | in a view or handler                | [LangGraph](docs/integrations/langgraph.md#install), [`basic/langgraph.ts`](packages/examples/basic/langgraph.ts) |
+| **OpenCode**  | `@restatedev/agents/opencode`  | `opencode` database beside `ctx.db`; configure once with `opencode({ config, model, plugins })` | in a handler                        | [OpenCode](docs/integrations/opencode.md#install), [`basic/opencode.ts`](packages/examples/basic/opencode.ts)     |
 
 ## Documentation
 

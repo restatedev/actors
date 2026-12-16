@@ -27,7 +27,7 @@ chat: (ctx, message: string) => agent.ask(ctx, message),
 ```mermaid
 flowchart TD
     H["your handler<br/>chat, history"]
-    F["the integration<br/>ask, messages"]
+    F["the integration<br/>ask, transcript, messages"]
     W["the framework<br/>pi-durable, LangGraph, OpenCode"]
     P["the storage<br/>pi SqliteStorage, SqlCheckpointSaver, OpenCode SqlClient"]
     S["@restatedev/actors<br/>ctx.db, ctx.invocation, ctx.working"]
@@ -37,11 +37,11 @@ flowchart TD
 
 - **Your handler:** a handler on a `restate.actor`. It decides what a turn is asked, which tools the agent has, what
   the caller receives, and who may call it.
-- **The integration:** `pi` and `messages` from `@restatedev/agents/pi`;
-  `langgraph`, `messages`, and `SqlCheckpointSaver` from `@restatedev/agents/langgraph`; and
-  `opencode` and `messages` from `@restatedev/agents/opencode`. Each connects its framework to the key's database and
-  provides retry-safe turns under a request id (default `ctx.invocation.id`), history reads, keep-alive, cancellation
-  handling, and UI spans.
+- **The integration:** `pi`, `messages`, and `transcript` from `@restatedev/agents/pi`;
+  `langgraph`, `messages`, `transcript`, and `SqlCheckpointSaver` from `@restatedev/agents/langgraph`; and
+  `opencode`, `messages`, and `transcript` from `@restatedev/agents/opencode`. Each connects its framework to the key's
+  database and provides retry-safe turns under a request id (default `ctx.invocation.id`), history reads, keep-alive,
+  cancellation handling, and UI spans.
 - **The framework:** runs the model and tools, storing the conversation in its own tables and format. Use the
   framework's own API for tools, models, and anything beyond a single turn.
 - **`@restatedev/actors`:** gives each key its own SQLite database (`ctx.db`) and runs handlers without replay, so a
@@ -96,8 +96,9 @@ sequenceDiagram
 ## What this package does not give
 
 - **No agent of its own.** The agent belongs to the framework: its loop, its tools, and its model providers.
-- **No shared message format.** `messages` returns each framework's native type: pi's `Message`, LangChain's
-  `BaseMessage`, or OpenCode's `OpenCodeMessage`.
+- **No shared storage format.** `messages` returns each framework's native type: pi's `Message`, LangChain's
+  `BaseMessage`, or OpenCode's `OpenCodeMessage` (`transcript` returns plain `{ role, text }` summary rows when you
+  only need a readable history).
 - **No steering.** You cannot inject a message into a running turn: each invocation runs one turn, and a second message
   to the same key waits in the queue until the first turn finishes. You can cancel a running turn.
 
