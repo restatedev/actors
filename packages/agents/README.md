@@ -1,5 +1,8 @@
 # @restatedev/agents
 
+> **Developer preview.** Actors and the integrations on them are new, and their API can still change from one release
+> to the next. Try them, build with them, and [tell us what you find](https://github.com/restatedev/actors/issues).
+
 Agent frameworks on [`@restatedev/actors`](../actors/README.md): pi,
 LangGraph and OpenCode. An integration here is a framework's own storage moved into an
 actor's database (`ctx.db`), plus the little a turn needs to

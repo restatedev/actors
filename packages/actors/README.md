@@ -1,5 +1,8 @@
 # @restatedev/actors
 
+> **Developer preview.** Actors are new, and their API can still change from one release to the next. Try them,
+> build with them, and [tell us what you find](https://github.com/restatedev/actors/issues).
+
 `@restatedev/actors` is the Restate TypeScript SDK plus _actors_,
 a kind of their own in which each key has its own SQL database, `ctx.db`.
 The database is stored in Restate with the
