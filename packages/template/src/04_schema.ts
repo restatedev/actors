@@ -14,9 +14,12 @@
  *   curl localhost:8080/wallet/alice/history                                          # the earlier deposits have no note
  */
 import * as restate from '@restatedev/actors';
+import { z } from 'zod';
 
 const balanceOf = async (db: restate.DatabaseReader) =>
   (await db.get<{ balance: number }>('SELECT coalesce(sum(amount), 0) AS balance FROM entries'))?.balance ?? 0;
+
+const Payment = z.object({ amount: z.number().int().positive(), note: z.string().optional() });
 
 const wallet = restate.actor({
   name: 'wallet',
@@ -25,9 +28,12 @@ const wallet = restate.actor({
     'ALTER TABLE entries ADD COLUMN note TEXT', // new: runs once on each wallet's database
   ],
   handlers: {
-    deposit: async (ctx, { amount, note }: { amount: number; note?: string }) => {
-      await ctx.db.execute('INSERT INTO entries (amount, note) VALUES (?, ?)', [amount, note ?? null]);
-      return balanceOf(ctx.db);
+    deposit: {
+      input: restate.serde.schema(Payment),
+      handler: async (ctx, { amount, note }) => {
+        await ctx.db.execute('INSERT INTO entries (amount, note) VALUES (?, ?)', [amount, note ?? null]);
+        return balanceOf(ctx.db);
+      },
     },
   },
   views: {

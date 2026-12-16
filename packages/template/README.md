@@ -49,12 +49,12 @@ Lesson 09 uses OpenAI's models, with your API key in `OPENAI_API_KEY`.
 
 ## Part 1 · A database per key
 
-| Lesson                                 | You learn                                              |
-| -------------------------------------- | ------------------------------------------------------ |
-| [`01_actor.ts`](src/01_actor.ts)       | An actor: handlers that Restate calls by key           |
-| [`02_database.ts`](src/02_database.ts) | `ctx.db`: every wallet has its own SQL database        |
-| [`03_views.ts`](src/03_views.ts)       | Views: reading the database while a handler is running |
-| [`04_schema.ts`](src/04_schema.ts)     | Changing the tables of databases that already exist    |
+| Lesson                                 | You learn                                                                   |
+| -------------------------------------- | --------------------------------------------------------------------------- |
+| [`01_actor.ts`](src/01_actor.ts)       | An actor: handlers that Restate calls by key                                |
+| [`02_database.ts`](src/02_database.ts) | `ctx.db`: every wallet has its own SQL database; a zod schema for its input |
+| [`03_views.ts`](src/03_views.ts)       | Views: reading the database while a handler is running                      |
+| [`04_schema.ts`](src/04_schema.ts)     | Changing the tables of databases that already exist                         |
 
 ## Part 2 · Changes that happen once
 

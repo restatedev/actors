@@ -12,14 +12,15 @@ below.
 
 ### Defining and serving actors
 
-| Export                     | Signature / Shape                                                                          | Purpose                                                                                                             |
-| -------------------------- | ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------- |
-| `actor(def)`               | `{ name, schema?: readonly Step[], handlers?, views?, description?, metadata?, options? }` | An actor: a database per key, handlers and views.                                                                   |
-| `Step`                     | `string \| ((tx: DatabaseWriter) => Promise<void>)`                                        | A schema step: SQL, or a function of a transaction. Steps are only appended.                                        |
-| `serve(...services)`       | `Promise<number>`                                                                          | Serve on `PORT` (9080), honouring `RESTATE_SERVE_ONLY`.                                                             |
-| `connect(options)`         | `{ services, name?, key?, connection?, ... }`                                              | Connect out to Restate (`RESTATE_CONNECT_KEY`), honouring `RESTATE_SERVE_ONLY`.                                     |
-| `served(services, names?)` | `Service[]`                                                                                | The services to bind to your own `restate.endpoint()`: each once, no `remote` handle, as `RESTATE_SERVE_ONLY` says. |
-| `remote`                   | `remote.service<T>(name)`, `remote.object<T>(name)`, `remote.workflow<T>(name)`            | A typed handle to a service another program serves.                                                                 |
+| Export                     | Signature / Shape                                                                          | Purpose                                                                                                                                  |
+| -------------------------- | ------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `actor(def)`               | `{ name, schema?: readonly Step[], handlers?, views?, description?, metadata?, options? }` | An actor: a database per key, handlers and views.                                                                                        |
+| `Step`                     | `string \| ((tx: DatabaseWriter) => Promise<void>)`                                        | A schema step: SQL, or a function of a transaction. Steps are only appended.                                                             |
+| `Entry<C>`                 | `(ctx, input?) => Promise<…>` or `{ handler, ...HandlerOptions }`                          | A handler or a view. With `input: Serde<I>`, the parameter is an `I` ([validate the input](../start/first-actor.md#validate-the-input)). |
+| `serve(...services)`       | `Promise<number>`                                                                          | Serve on `PORT` (9080), honouring `RESTATE_SERVE_ONLY`.                                                                                  |
+| `connect(options)`         | `{ services, name?, key?, connection?, ... }`                                              | Connect out to Restate (`RESTATE_CONNECT_KEY`), honouring `RESTATE_SERVE_ONLY`.                                                          |
+| `served(services, names?)` | `Service[]`                                                                                | The services to bind to your own `restate.endpoint()`: each once, no `remote` handle, as `RESTATE_SERVE_ONLY` says.                      |
+| `remote`                   | `remote.service<T>(name)`, `remote.object<T>(name)`, `remote.workflow<T>(name)`            | A typed handle to a service another program serves.                                                                                      |
 
 ### `ActorContext` (exclusive handlers) & `ViewContext` (concurrent views)
 

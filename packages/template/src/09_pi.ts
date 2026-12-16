@@ -54,9 +54,12 @@ import { openaiProvider } from '@earendil-works/pi-ai/providers/openai';
 import { defineTool } from '@earendil-works/pi-durable';
 import { int, obj } from '@earendil-works/pi-schema';
 import { ask, messages } from '@restatedev/agents/pi';
+import { z } from 'zod';
 
 const balanceOf = async (db: restate.DatabaseReader) =>
   (await db.get<{ balance: number }>('SELECT coalesce(sum(amount), 0) AS balance FROM entries'))?.balance ?? 0;
+
+const Deposit = z.object({ id: z.string(), amount: z.number().int().positive(), note: z.string().optional() });
 
 // The wallet of 08, trimmed to its deposits.
 const wallet = restate.actor({
@@ -68,13 +71,16 @@ const wallet = restate.actor({
     'CREATE UNIQUE INDEX entries_by_id ON entries (id)',
   ],
   handlers: {
-    deposit: async (ctx, { id, amount, note }: { id: string; amount: number; note?: string }) => {
-      await ctx.db.execute('INSERT OR IGNORE INTO entries (id, amount, note) VALUES (?, ?, ?)', [
-        id,
-        amount,
-        note ?? null,
-      ]);
-      return balanceOf(ctx.db);
+    deposit: {
+      input: restate.serde.schema(Deposit),
+      handler: async (ctx, { id, amount, note }) => {
+        await ctx.db.execute('INSERT OR IGNORE INTO entries (id, amount, note) VALUES (?, ?, ?)', [
+          id,
+          amount,
+          note ?? null,
+        ]);
+        return balanceOf(ctx.db);
+      },
     },
   },
   views: {
@@ -110,11 +116,13 @@ const agent = {
 };
 const pi = (ctx: restate.ActorContext) => ({ models, agent, tools: [deposit(ctx)] });
 
+const Message = z.string().min(1);
+
 const assistant = restate.actor({
   name: 'assistant',
   handlers: {
     // Once per invocation: a retry finds this message again, by the request's id.
-    chat: (ctx, message: string) => ask(ctx, pi(ctx), message),
+    chat: { input: restate.serde.schema(Message), handler: (ctx, message) => ask(ctx, pi(ctx), message) },
     // Read-only: it resumes no work, and asks no model. pi's system prompt and the tools' results are left out.
     history: async (ctx) =>
       (await messages(ctx, pi(ctx))).flatMap((m) => {
