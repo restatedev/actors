@@ -114,6 +114,11 @@ run was cut off, it resumes from the last committed checkpoint.
   span left open when an attempt ends (on suspension or crash) has no end in that attempt; the next attempt opens a new
   span when it re-runs the step. Spans are observational only and do not alter requests or commits.
 
+A turn with a scripted model that makes a model request, runs a tool that calls another actor, makes a second request,
+runs two tools at once, and makes a last request:
+
+![The timeline of an invocation of planner/chat with one attempt: the spans node model and model scripted/planner, node tools and tool check_stock with its call to stock/count, node model again, node tools with tool quote and tool reserve side by side, and a last node model, each node with its commits](../images/ui-langgraph-turn-timeline.png)
+
 ### The request id
 
 `ask(ctx, app, message, { requestId, thread })` assigns `requestId` (default `ctx.invocation.id`) to the `HumanMessage`
