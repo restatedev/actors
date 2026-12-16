@@ -57,8 +57,8 @@ the conversation retains all intermediate steps.
   summarize away old messages, and trimming a thread drops them.
 - **Not an audit log.** pi compacts long conversations, and LangGraph's `deleteThread` deletes a thread's rows. Write
   audit records to your own tables as events happen.
-- **Not the turn's status.** A cancelled, failed, or killed turn leaves the conversation ending in an unanswered user
-  message or an error tool message. Determine a turn's outcome from its invocation (`attach` or your own table), not
+- **Not the turn's status.** A cancelled, failed, or killed turn leaves the conversation ending in a message with no
+  answer or an error tool message. Determine a turn's outcome from its invocation (`attach` or your own table), not
   from the last message.
 
 ## Growth and change
@@ -66,8 +66,8 @@ the conversation retains all intermediate steps.
 - **pi** retains the agent configuration a conversation was created with and compacts long conversations by sending a
   summarization request to the model ([pi](../integrations/pi.md#the-agent-of-a-conversation), [limits](limits.md#pi)).
 - **LangGraph** retains every checkpoint with its full state, so a thread grows with its step count. Call
-  `new SqlCheckpointSaver(ctx.db).deleteThread(thread)` when a thread is no longer needed. When trimming messages inside
-  your model node, keep the turn's human message in the state so `ask` can find the turn on retry
+  `new SqlCheckpointSaver(ctx.db).deleteThread(thread)` when a thread is no longer needed. Trim what the model sees
+  inside your model node, and keep the turn's human message in the state so `ask` can find the turn
   ([limits](limits.md#langgraph)).
 - **OpenCode** makes one extra background model request on a session's first turn to generate its title; that request
   produces no span.

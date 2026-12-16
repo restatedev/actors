@@ -8,15 +8,16 @@ attempt dies, cancelled, or failed by the model.
 
 - **Named by a request id.** `ask(..., { requestId })` stores the message under `requestId` (default
   `ctx.invocation.id`, which stays constant across every attempt of the invocation). On retry, `ask` finds the stored
-  message and resumes or awaits its run instead of submitting the message twice. pi submits the message under
-  `requestId`, LangGraph sets it as the `HumanMessage` id, and OpenCode stores it as `msg_${requestId}`.
+  message and resumes or awaits its run instead of submitting the message twice. That is why a turn needs an id at
+  all. pi submits the message under `requestId`, LangGraph sets it as the `HumanMessage` id, and OpenCode stores it as
+  `msg_${requestId}`.
 - **One id, one turn.** Within one attempt, a second `ask` with the same id returns the first turn's answer without
   storing the new message; pass a distinct `requestId` to run a second turn in the same invocation. Across attempts, the
   same id resumes the turn. Across invocations, an id already in the conversation returns that turn's stored answer, so
   a caller-supplied id makes a message idempotent ([pi](../integrations/pi.md#the-request-id),
   [LangGraph](../integrations/langgraph.md#the-request-id), and [OpenCode](../integrations/opencode.md#the-request-id)
-  show both patterns). Never generate `requestId` randomly inside the handler: a retry would generate a new id and run
-  a second turn for the same message.
+  show the three scopes and an example with two turns). Never generate `requestId` randomly inside the handler: a
+  retry would generate a new id and run a second turn for the same message.
 - **One at a time per key.** Restate runs one handler invocation per key at a time, so a second message waits in the
   key's queue until the first turn (including its retries) finishes. Views run beside the turn. Within a single
   invocation, await each `ask` before calling the next: pi does not support two writing Harnesses on one storage at
@@ -84,7 +85,7 @@ cancelled or failed turn keeps its row with no answer.
   does not retry; LangGraph leaves non-refusal failures to Restate's retries, which resume the run. The `TerminalError`
   carries only a short reason (`unanswered: model_error`, `request refused (401)`, `unanswered: failed`), keeping the
   provider's raw error message (which may echo prompt contents) on the model span in Restate's UI.
-- **Left unfinished** (when an invocation is killed via the admin API and never retried). On the next message, pi and
+- **Left unfinished** (when an invocation is killed and never retried). On the next message, pi and
   OpenCode finish the interrupted run first, while LangGraph closes its open tool calls with an error message (see
   table below). A cancelled turn is not resumed on the next message unless an earlier `ctx.rpc` or signal read in the
   handler rejected before `ask` could run ([stopping a turn](#stopping-a-turn)).
@@ -120,7 +121,7 @@ sequenceDiagram
   an earlier `ctx.rpc` rejects and prevents `ask` from running ([limits](limits.md#pi)).
 - Cancellation can arrive just as the turn commits its answer. Check the invocation's outcome via `attach` rather than
   assuming the stop request won the race.
-- Admin kill terminates the invocation immediately without running cancellation logic, leaving the turn unfinished
+- A kill terminates the invocation immediately without running cancellation logic, leaving the turn unfinished
   ([how a turn ends](#how-a-turn-ends)).
 
 ## Where the frameworks differ
@@ -164,9 +165,9 @@ sequenceDiagram
 
 In pi and LangGraph, the model reply that requested the tool call is already stored, so attempt 2 re-runs the tool call
 with the same call id and `books` executes the transfer once ([tools](tools.md)). In OpenCode, attempt 2 marks the
-cut-off tool call as interrupted and makes a new model request; whether the model calls `books` again (reaching the
-first invocation via its effect-field idempotency key) or answers without knowing the tool's result is up to the model
-([OpenCode](../integrations/opencode.md#tools)).
+cut-off tool call as interrupted and makes one model request after the resume; whether the model calls `books` again
+(reaching the same callee invocation via its effect-field idempotency key) or answers without knowing the tool's
+result is up to the model ([OpenCode](../integrations/opencode.md#tools)).
 
 Attempt 2 in OpenCode:
 

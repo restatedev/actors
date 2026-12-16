@@ -85,7 +85,7 @@ const app = new StateGraph(MessagesAnnotation)
   `actorContext(config)` returns that invocation's `ctx` in any tool, node, or subgraph (throwing if `config.signal`
   has aborted). Nothing from `ctx` is persisted in checkpoint data or metadata.
 - Checkpoints live in `ctx.db` in the tables `langgraph_checkpoints` and `langgraph_writes`, created on first write in
-  a handler. Because every checkpoint stores the full graph state at that step, call
+  a handler. Every checkpoint is kept, each with the full graph state at that step; call
   `new SqlCheckpointSaver(ctx.db).deleteThread(threadId)` to drop a thread when it is no longer needed
   ([limits](../agents/limits.md#langgraph)).
 
@@ -100,7 +100,7 @@ chat: (ctx, message: string) => ask(ctx, app, message),
 ```
 
 `ask(ctx, app, message, options?)` invokes the graph with `runConfig(ctx, { thread })` (`durability: 'sync'`, the
-invocation context, `ctx.invocation.cancelSignal`, and step spans that wrap each model request in `ctx.working`). It
+invocation context, `ctx.invocation.cancelSignal`, and step spans that keep each model request alive in `ctx.working`). It
 sets the `HumanMessage` id to the request id and returns the text of the run's final message. On retry, `ask` locates
 that `HumanMessage` in the thread: if the run finished, it returns the stored answer without invoking the graph; if the
 run was cut off, it resumes from the last committed checkpoint.
@@ -127,7 +127,7 @@ One id identifies one turn within an attempt, the retry across attempts, and the
   from its pending steps.
 - `ask` delimits turns by human messages: if a graph node adds a `HumanMessage` during a run, a crash after that node
   will not resume the run.
-- Once a new message follows a run that never finished (because it was cancelled or its invocation was killed), calling
+- Once a new message follows a run that never finished (because it was cancelled or left by an invocation that was never retried), calling
   `ask` with the earlier request id returns the last message before the new one, which is not an answer: either the
   user message itself or the synthetic error answer to its open tool call ([limits](../agents/limits.md#langgraph)).
 
@@ -171,8 +171,8 @@ inserts an error answer for the cut-off run's open tool calls and submits the me
 in both turns.
 
 Run `ask` calls on a thread sequentially. `ask` does not queue concurrent calls (`Promise.all`): two concurrent calls
-branch from the same checkpoint like two concurrent `invoke` calls on any host, and the thread history keeps only the
-run that writes its checkpoint last.
+branch from the same checkpoint like two concurrent `invoke` calls on any host. Each returns its answer, but the thread
+history keeps only the run that writes its checkpoint last; the other's message and answer are not in it.
 
 ## History in a view
 
@@ -228,18 +228,18 @@ and views; in a view, it runs immediately beside a running turn and sees the che
   "request refused (401)"). Restate does not retry it. A 4xx error thrown by a tool or node is not treated as a model
   refusal and remains retryable. The provider's message is recorded on the step span in Restate's UI (truncated to 1000
   characters), and the unanswered user message stays in the thread ahead of the next turn's message.
-- **A model request fails otherwise.** An HTTP 5xx, 408, 409, 425, or 429, or a statusless network or timeout error, is
-  retryable: the attempt fails, Restate retries the invocation under its retry policy, and the retry resumes the run.
-  The provider's message is recorded on the model request span. Unlike LangGraph, pi ends the turn on any model error
+- **A model request fails otherwise.** An HTTP 5xx, 408, 409, 425, or 429, or any error with no status (such as a network
+  error or a timeout), is retryable: the attempt fails, Restate retries the invocation under its retry policy, and the retry resumes the run.
+  The provider's message is recorded on the model request span. pi ends the turn on any model error
   after its own retries ([limits](../agents/limits.md)).
 - **The invocation is cancelled.** The run rejects immediately, the invocation ends with `CancelledError`, and the
   in-flight model request or tool span and its enclosing node span end as `aborted`. If cancelled during a model
   request, the step is not saved and the thread ends with the unanswered user message; if cancelled during a tool call,
   the thread holds the model's reply with its unanswered tool call (see next bullet). A tool that ignores `config.signal`
   continues running in the process after the invocation ends. When no call is pending at cancellation, the first
-  `ctx.rpc` rejects before issuing, whereas a second `ctx.rpc` made after catching that rejection still issues (S-19):
-  check `config.signal?.aborted` before making a call that must not run after cancellation.
-- **A turn left with open tool calls** (cancelled during a tool call, or killed and never retried). Before inserting
+  `ctx.rpc` a tool makes after cancellation rejects before issuing, whereas a second `ctx.rpc` made after catching that
+  rejection still issues the call and leaves the callee running after the turn has ended cancelled (S-19): check `config.signal?.aborted` before making a call that must not run after cancellation.
+- **A turn left with open tool calls** (cancelled during a tool call, or never retried). Before inserting
   the next turn's user message, `ask` appends one `ToolMessage` per open call with status `error` and content "This tool call was
   cancelled before it finished." so the model provider accepts the thread. That message reflects only the conversation
   state: the callee may still have completed its work.
@@ -283,8 +283,8 @@ chatInSixSteps: async (ctx, message: string) => {
 `durability: 'sync'` so each step commits before the next starts, forwards `ctx.invocation.cancelSignal` (or an
 explicit `signal`), and installs the step spans callback. Assign the request id to the `HumanMessage` and pass `null`
 when resuming on retry so you do not start a second run. Unlike `ask`, this snippet does not close open tool calls left
-by an earlier cancelled or killed turn; prepend an error `ToolMessage` for each open call if your graph can encounter
-them.
+by an earlier cancelled or killed turn; your own `invoke` must prepend an error `ToolMessage` for each open call ahead
+of the new message, as `ask` does.
 
 ## Exactly
 

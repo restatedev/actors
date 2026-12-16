@@ -25,8 +25,8 @@ export const points = restate.actor({
 ```
 
 `invoke` from `@restatedev/actors/internal` runs a single attempt of a handler or view against a host you supply: the
-key, the invocation metadata, a `Stop` controller, a key/value `Store` for the actor's state, and callbacks for `call`,
-`send`, and `cancel`. This helper stores the actor's state in a `Map`:
+key, the invocation metadata, a `Stop` controller (the attempt's cancellation and keep-alive), a key/value `Store`
+for the actor's state, and callbacks for `call`, `send`, and `cancel`. This helper stores the actor's state in a `Map`:
 
 <!-- from: packages/examples/docs/testing.test.ts#imports -->
 
@@ -95,8 +95,8 @@ test('an award counts once, however many attempts run it', async () => {
   when working in this repository).
 - `invoke` resolves with the handler's return value after saving the database, or rejects with the error that ended the
   attempt (converting SQL errors to `TerminalError`s and passing thrown errors through unchanged).
-- To test recovery after a mid-attempt failure, run one attempt whose host throws from `call`, then run a second
-  attempt with the same invocation id over the same `Map`.
+- To test recovery after a mid-attempt failure, run one attempt that fails (for example, its host throws from
+  `call`), then run a second attempt with the same invocation id over the same `Map`.
 - `call` must return a promise of the result with an `invocationId` promise property; `send` and `cancel` receive
   outgoing sends and cancellations. A `tx.send` reaches `send` only when its transaction commits.
 - Because no VM runs in this mode, no heartbeats are sent, attempts do not suspend, and cancellation fires only when
@@ -107,7 +107,7 @@ test('an award counts once, however many attempts run it', async () => {
 
 ## Agents without a model
 
-Testing an agent's retry behaviour requires a deterministic fake model that runs without an API key or network access
+Testing an agent's turns requires a deterministic fake model that runs without an API key or network access
 and emits the same tool calls on retry. Each framework supports a fake model:
 
 - **pi:** register `fauxProvider` (`@earendil-works/pi-ai/providers/faux`) on the `models` registry passed to `ask`.
@@ -141,9 +141,9 @@ curl localhost:8080/notes/alice/add --json '"Buy milk"'
 - Features that require a real Restate server: heartbeats, suspension, server-driven cancellation,
   `ctx.invocation.storage` and signals (which throw a `TerminalError` without a VM), and SIGTERM draining.
 - [`packages/e2e`](../../packages/e2e/README.md) contains this repository's end-to-end suites against a real Restate
-  container: [`crash.ts`](../../packages/e2e/crash.ts) kills processes and the server mid-transfer and verifies account
-  balances, [`concurrency.ts`](../../packages/e2e/concurrency.ts) interleaves RPCs and database operations, and
-  [`explicit-recovery.ts`](../../packages/e2e/explicit-recovery.ts) tests keep-alive and shutdowns.
+  container, a model for your own: [`crash.ts`](../../packages/e2e/crash.ts) kills processes and the server
+  mid-transfer and verifies account balances, [`concurrency.ts`](../../packages/e2e/concurrency.ts) interleaves RPCs
+  and database operations, and [`explicit-recovery.ts`](../../packages/e2e/explicit-recovery.ts) tests keep-alive and shutdowns.
 
 ## Exactly
 

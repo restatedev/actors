@@ -62,8 +62,8 @@ const options: OpenCodeOptions = {
   keeping one OpenCode session (`ses_main`) per key. Your own tables in `ctx.db` stay separate from OpenCode's tables.
 - The integration composes OpenCode directly through `@opencode/server` (`createEmbeddedRoutes`, `ServerFetch.build`)
   and `@opencode/core` (`Session.Service`, `SdkPlugins.Service`, `SessionRestart.Service`, `Bus.Service`) rather than
-  `@opencode/sdk` or the deprecated `OpenCode.create` override hook. Because those internal modules can change between
-  patch releases, the peer versions are pinned to `2.4.5` and `effect@4.1.0`.
+  `@opencode/sdk` or the deprecated `OpenCode.create` override hook. Because those modules are internal to OpenCode, the
+  peer versions are pinned exactly to `2.4.5` and `effect@4.1.0`.
 
 ## A turn
 
@@ -76,7 +76,7 @@ chat: (ctx, message: string) => ask(ctx, options, message),
 ```
 
 `ask(ctx, options, message, { requestId? }?)` keeps each model step and tool run alive in `ctx.working` and watches
-`ctx.invocation.cancelSignal`. It boots an OpenCode host over the key's `opencode` database, sweeps any cut-off turn
+`ctx.invocation.cancelSignal`. It boots a fresh OpenCode host over the key's `opencode` database, sweeps any cut-off turn
 via `SessionRestart` (with `maxAttempts: Infinity`), submits the message under `requestId` (default
 `ctx.invocation.id`) if the session does not already contain it, waits for the session to settle on OpenCode's event
 bus, and tears down the host before returning the answer text.
@@ -89,8 +89,9 @@ On the invocation's timeline in Restate's UI, each step and tool call appears as
   closes on the step's terminal event and overlaps its `tool` spans.
 - **Tool call:** `tool <name>` (such as `tool transfer`), lasting from `execute.before` to `execute.after`.
 - **First-turn title request:** on a session's first turn, OpenCode also makes one background model request
-  (`SessionTitle.generate`, kind `title`) to title `ses_main`. Because `SpanTracker` records only `primary` model
-  steps, that request has no span in Restate's UI, and later turns do not repeat it.
+  (`SessionTitle.generate`, kind `title`) alongside the first step to title `ses_main`. Because `SpanTracker` records
+  only `primary` model steps, that request has no span in Restate's UI. Once the session has a title, later turns do
+  not repeat it.
 - **Side-by-side layout:** spans are observational and nothing runs inside them, so a tool's `ctx.rpc` calls and
   OpenCode's database commits appear beside them. A failed tool or model step ends its span with the error (truncated
   to 1000 characters), a cancelled turn ends open spans as `aborted`, and a span open when the attempt dies or suspends
@@ -104,8 +105,8 @@ retry finds the earlier attempt's message instead of submitting it again.
 
 One id identifies one turn within an attempt, the retry across attempts, and the same answer across invocations
 ([turns](../agents/turns.md#what-a-turn-is)). When a turn is cut off mid-run, `SessionRestart` resumes it and `ask`
-waits for it to finish, reading the answer from the user message up to the next `user` or `idle` message (including any
-restart notices).
+waits for it to finish. `ask` reads the answer from the user message up to the next `user` or `idle` message (including
+any restart notices).
 
 Pass a caller-supplied id with the message to deduplicate across invocations:
 
@@ -201,15 +202,15 @@ const transfer = (ctx: restate.ActorContext): Plugin.Plugin => ({
   wrap slow work in `ctx.working` and a tool awaiting `ctx.rpc` holds the process rather than suspending.
 - **Idempotency keys:** unlike pi and LangGraph, OpenCode does not re-run a cut-off tool call under its original call
   id. After a crash, `SessionRestart` marks the cut-off call as interrupted, appends a synthetic restart notice, and
-  asks the model again (`Tool.durable` and `Tool.idempotent` do not apply to direct calls). If the model calls the tool
-  again, it emits a new call id, so build the idempotency key from `ctx.invocation.id`, the tool name, and the explicit
-  fields that identify the effect (here `from`, `to`, `amount`) rather than `JSON.stringify` of raw model input. If the
+  asks the model again (`Tool.durable` and `Tool.idempotent` do not apply to direct calls). Whether the model calls the
+  tool again is its choice. If it does, it emits a new call id, so the key cannot come from OpenCode's call id: build
+  the idempotency key from `ctx.invocation.id`, the tool name, and the explicit fields that identify the effect (here `from`, `to`, `amount`) rather than `JSON.stringify` of raw model input. If the
   model does not retry the tool (observed with `gpt-6-sol` after a kill), the turn ends with an answer that does not
   know the tool's result even though the callee's effect already happened. Keying by effect fields has three
   consequences:
   - two calls to the same tool with identical fields in one invocation deduplicate to one effect;
   - a retry where the model changes the fields produces a second effect;
-  - an effect that must happen at most once regardless of model input needs its own idempotency check at the callee.
+  - an effect that must happen once regardless of model input needs its own idempotency check at the callee.
 - **Stopping:** OpenCode passes `{ signal }` as the second argument of `execute` ([tools](../agents/tools.md#stopping)).
   Forward it to slow work such as `fetch`. A tool that honours `signal` stops immediately; a tool that ignores `signal`
   continues running in the process after OpenCode's ~5 s interrupt grace window, when the turn ends cancelled.
@@ -236,16 +237,16 @@ Observed under `strace` on Linux, OpenCode 2.4.5's runtime still performs three 
 - **The attempt dies during a model request or tool call.** Restate retries the invocation, booting OpenCode so
   `SessionRestart` marks the cut-off step or tool call as interrupted, appends a synthetic restart notice, and resumes
   the turn (`maxAttempts: Infinity`). Already-stored model replies are kept; cut-off tool calls are not re-invoked
-  automatically, so OpenCode makes a new model request with the interruption notice. If the model calls the tool again,
+  with their old call id, so OpenCode makes one model request with the interruption notice. If the model calls the tool again,
   the keyed `ctx.rpc` attaches to the original callee invocation; if it does not (observed with `gpt-6-sol`), the turn
   ends with an answer that does not know the tool's result even though the callee's effect happened.
-- **A model request fails.** OpenCode retries up to 10 times per step. If the step still fails, OpenCode marks the turn
-  failed and `ask` rejects with `TerminalError("unanswered: failed")`, which Restate does not retry. The provider's
-  error message is recorded on the step span in Restate's UI (truncated to 1000 characters). Because a refused turn's
+- **A model request fails.** OpenCode retries retryable errors itself (up to 10 times per step). Once OpenCode ends the
+  turn as failed, `ask` rejects with `TerminalError("unanswered: failed")`, which Restate does not retry. The provider's
+  error message is not in the `TerminalError`; it is recorded on the step span in Restate's UI (truncated to 1000 characters). Because a refused turn's
   user message stays in `ses_main` unanswered, resending the same message shows the model both user messages (observed
   with `gpt-6-sol`: the model called `transfer` twice under the same idempotency key — producing one callee effect —
   and answered as if it had moved the money twice).
-- **A tool throws.** OpenCode catches the error, records it as an error tool result for the model, marks the tool span
+- **A tool throws.** OpenCode catches the error, records it as an error tool result for the model, ends the tool span
   with the error, and continues the turn. A `TerminalError` thrown from the session layer itself (such as an invalid
   SQL statement) passes through Effect wrappers unchanged (`unwrapTerminal`).
 - **The invocation is cancelled.** `ctx.invocation.cancelSignal` aborts and calls `Session.interrupt`, closing any open
@@ -254,7 +255,7 @@ Observed under `strace` on Linux, OpenCode 2.4.5's runtime still performs three 
   calls, and `ask`'s tool guard prevents new tools from starting or feeding cancellation errors back to the model while
   the interrupt completes. The invocation ends with `CancelledError` and open spans end as `aborted`. Because OpenCode
   batches streamed text deltas for about 100 ms, the final moments of streamed text can be lost on interrupt. On the
-  next turn, the cancelled user message precedes the new user message in the model request.
+  next turn, the cancelled user message precedes the new user message in its first model request.
 - **A turn cancelled between attempts.** When `ask` starts on an attempt whose `cancelSignal` is already aborted, it
   boots OpenCode without calling `SessionRestart.sweep()`, cancels any undelivered inbox item for its request id, marks
   any claimed turn's running tool parts and incomplete assistant steps failed, publishes `Execution.Interrupted` while
@@ -264,7 +265,7 @@ Observed under `strace` on Linux, OpenCode 2.4.5's runtime still performs three 
   the next `ask` resumes it before answering the new message ([known limits](../agents/limits.md#opencode)). Because a
   tool called during that resumed run executes in the new invocation, an idempotency key built from `ctx.invocation.id`
   will not match the killed invocation's key and will call the callee a second time; use a caller-supplied id or
-  callee-side idempotency when an effect must happen at most once across a killed invocation.
+  callee-side idempotency when an effect must happen once across a killed invocation.
 
 See [turns](../agents/turns.md) for a comparison with pi and LangGraph.
 

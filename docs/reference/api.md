@@ -1,7 +1,8 @@
 # API map
 
-Every public export of `@restatedev/actors` and `@restatedev/agents`, with its signature and purpose. For full API
-details, see the [`@restatedev/actors` README](../../packages/actors/README.md) and source docstrings.
+Every public export of `@restatedev/actors` and `@restatedev/agents`, with its signature or purpose and where it is
+explained. For full API details, see the [`@restatedev/actors` README](../../packages/actors/README.md) and source
+docstrings.
 
 ## `@restatedev/actors`
 
@@ -40,8 +41,8 @@ below.
 | `ctx.invocationOf(id).signal<T>(name)` | Yes                  | No                     | `{ resolve(payload?: T): Promise<void>, reject(reason: string \| TerminalError): Promise<void> }`.                                                            |
 
 Call options and signal reads (`readAt(index, { cancelSignal })`) accept `cancelSignal?: boolean`. When `false`,
-cancellation neither rejects a pending wait nor blocks one made after cancellation, and a call settles with its
-callee's outcome. Send options do not take `cancelSignal`.
+cancellation rejects neither a pending wait nor one made after cancellation (before it is issued), and a call settles
+with its callee's outcome. Send options do not take `cancelSignal`.
 
 ### `ctx.invocation` (`ViewInvocation` / `Invocation`)
 

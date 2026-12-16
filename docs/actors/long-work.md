@@ -6,7 +6,7 @@ the invocation can suspend.
 
 ## Example
 
-Pass `ctx.invocation.cancelSignal` to work inside `ctx.working` so a cancellation or attempt shutdown stops it:
+Pass `ctx.invocation.cancelSignal` to work inside `ctx.working` so a cancellation or the attempt's end can stop it:
 
 <!-- from: packages/examples/docs/long-work.ts#working -->
 
@@ -66,7 +66,7 @@ sequenceDiagram
 ```
 
 - When Restate shuts down an attempt that has a Restate wait outstanding (a `ctx.rpc` result, awaited or not, or a
-  signal read), the invocation suspends and resumes on a new attempt when the result arrives or on cancellation
+  signal read), the invocation suspends and resumes on a new attempt when a result arrives or on cancellation
   ([cancellation](cancellation.md#a-cancellation-of-a-suspended-invocation)). With no Restate wait outstanding, the next
   attempt starts immediately.
 - A suspended invocation still holds its key; views on that key and handlers on other keys continue to run.

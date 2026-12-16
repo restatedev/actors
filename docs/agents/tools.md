@@ -1,8 +1,8 @@
 # Tools
 
 Tools on an actor run inside a handler attempt: they use idempotency keys to call other services once across retries,
-wrap slow local work in `ctx.working`, await `ctx.rpc` outside `ctx.working` to suspend, and watch the framework's
-abort signal to stop on cancellation.
+wrap slow local work in `ctx.working`, and watch the framework's abort signal to stop on cancellation. In pi and
+LangGraph, they await `ctx.rpc` outside `ctx.working` to suspend.
 
 ## What the integration keeps alive
 
@@ -26,8 +26,9 @@ A plain `ctx.rpc` outside `ctx.working` lets the invocation suspend while the ca
 
 Because a retried attempt starts from the handler's first line, a tool call can run more than once. Build the
 `ctx.rpc` idempotency key from the actor's key (`ctx.key`) and the tool call's id (`${ctx.key}:${callId}` in pi,
-`${ctx.key}:${toolCall.id}` in LangGraph), never from `ctx.invocation.id`: if a killed invocation leaves an unfinished
-run that a later invocation resumes, `ctx.invocation.id` changes while `ctx.key` and the tool call id stay the same.
+`${ctx.key}:${toolCall.id}` in LangGraph), never from `ctx.invocation.id`: in both frameworks, a later invocation can
+resume a run a killed invocation left, and `ctx.invocation.id` changes while `ctx.key` and the tool call id stay the
+same.
 Repeating a call with the same idempotency key attaches to the first invocation and returns its result
 ([calls and sends](../actors/calls-and-sends.md#on-a-retry)), except for a workflow's `run`
 ([below](#waiting-for-a-person)).
@@ -103,9 +104,9 @@ const transfer = tool(
 );
 ```
 
-In OpenCode, a crash marks a cut-off tool call as interrupted and asks the model again, which emits a new call id if it
-retries the tool. Build the key from `ctx.invocation.id`, the tool name, and the explicit fields that identify the
-effect (rather than `JSON.stringify` of raw model input):
+In OpenCode, after a crash, OpenCode marks a cut-off tool call as interrupted and asks the model again, which emits a
+new call id if it retries the tool. Build the key from `ctx.invocation.id`, the tool name, and the explicit fields that
+identify the effect (rather than `JSON.stringify` of raw model input):
 
 <!-- from: packages/examples/docs/opencode-teller.ts#tool -->
 
@@ -136,7 +137,7 @@ const transfer = (ctx: restate.ActorContext): Plugin.Plugin => ({
 
 Keying by effect fields has two trade-offs: two calls to the same tool with identical fields in one invocation
 deduplicate to a single effect, and a retry where the model changes the fields produces a second effect. Enforce
-idempotency at the callee when an effect must happen at most once regardless of model arguments.
+idempotency at the callee when an effect must happen once regardless of model arguments.
 
 ## Long work
 
@@ -145,7 +146,7 @@ Restate does not shut down the attempt at the inactivity timeout
 ([long work](../actors/long-work.md#what-keeps-an-attempt-alive)), and pass the framework's abort signal so
 cancellation stops the work. In OpenCode, the integration keeps both model steps and tool runs alive automatically.
 
-Because the model chooses the URL, these tools fetch only from the hosts listed in `HOSTS`:
+Because the model chooses the URL, these tools fetch only from the hosts listed in `HOSTS`, beside them in the file:
 
 <!-- from: packages/examples/docs/tools-work.ts#pi -->
 
@@ -245,7 +246,7 @@ Cancelling a suspended invocation ends the turn, but leaves the call it was susp
 
 A tool that waits for human approval awaits another service: a workflow holds a durable promise that a person resolves
 by calling `decide`, and the tool calls a shared handler (`decision`) that awaits that promise. Key one approval
-workflow per tool call:
+workflow per tool call (shown in pi):
 
 <!-- from: packages/examples/docs/tools-approval.ts#approvals -->
 
@@ -309,18 +310,18 @@ sequenceDiagram
 - Do not trust the model's word that a transfer was approved. Verify the approval inside the service that moves the
   money (by checking the `approvals` workflow or a token returned by `decide`), and check who is allowed to call
   `decide` for that key.
-- Cancelling a turn while it is suspended leaves its `decision` call open
+- Cancelling a turn while it is suspended leaves the approval open: its `decision` call is not cancelled
   ([limits](limits.md#across-the-frameworks)). If a late decision must not take effect, record the cancelled turn and
   check it before acting.
 - Use a workflow when the decision outlives the turn and external callers look it up by key. Use an invocation signal
-  ([signals](../actors/signals.md)) for events scoped to a single invocation.
+  ([signals](../actors/signals.md)) for events scoped to a single invocation that end with it.
 - In OpenCode, tool runs stay alive and do not suspend; after a crash, the resumed turn asks the model again, which may
   answer without calling `request_approval` ([waiting on another service](#waiting-on-another-service)).
 
 ## Stopping
 
 Cancellation aborts the signal that the framework passes to the tool. You do not need to forward that signal to
-`ctx.rpc` calls, because Restate rejects and cancels pending `ctx.rpc` calls automatically
+`ctx.rpc` calls, because a cancellation rejects and cancels pending `ctx.rpc` calls
 ([cancellation](../actors/cancellation.md#how-a-cancellation-reaches-the-handler)).
 
 | Framework | The signal                                        | A tool that ignores it                                                                        |
@@ -329,17 +330,17 @@ Cancellation aborts the signal that the framework passes to the tool. You do not
 | LangGraph | `signal` of the second argument (`config.signal`) | The turn ends at once; the tool runs on in the process.                                       |
 | OpenCode  | `signal` of the second argument (`{ signal }`)    | After OpenCode's ~5 s grace window, the turn ends cancelled; the tool runs on in the process. |
 
-A tool call scheduled after cancellation does not start: pi and OpenCode check the abort signal before each tool, and
-LangGraph's `actorContext(config)` throws once `config.signal` has aborted.
+A tool call scheduled after cancellation does not start: pi and OpenCode check the abort signal before each tool, and in
+LangGraph `actorContext(config)` throws once `config.signal` has aborted.
 
 ## A tool that throws
 
 - **pi:** catches any error thrown by `execute`, records an error tool result containing the error's message for the
   model, and continues the run. Even a `TerminalError` becomes an error result for the model rather than ending the
-  turn or reaching Restate. A tool can also return a result with `isError: true` and its own text.
+  turn or the invocation or reaching Restate. A tool can also return a result with `isError: true` and its own text.
 - **LangGraph:** `ToolNode` catches tool errors by default (`handleToolErrors`), returns a `ToolMessage` with status
-  `error` containing the error message and a prompt to fix the mistake, marks the tool span with the error, and
-  continues the run.
+  `error` containing the error message and a prompt to fix the mistake, and continues the run, as LangGraph does on any
+  host. The tool's span ends with the error.
 - **OpenCode:** catches any error thrown by a tool, records an error tool result for the model, marks the tool span
   with the error, and continues the run.
 

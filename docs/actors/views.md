@@ -62,16 +62,16 @@ sequenceDiagram
     DB-->>V: 2: line 2 is not in the snapshot
 ```
 
-- Restate registers a handler as an exclusive handler and a view as a shared handler. One handler runs per key at a
-  time, while views run beside it.
+- A handler is registered with Restate as an exclusive handler and a view as a shared handler. One handler runs per
+  key at a time, while views run beside it.
 - A view reads one snapshot: the database as committed when the view's invocation started. Every read in that invocation
   sees the same snapshot, regardless of what handlers commit meanwhile. Call the view again to see newer commits;
   polling in a loop inside one view returns the same rows each time.
-- Storage keeps the last two checkpoints. If handlers create two more checkpoints while a view is still reading its
+- Storage keeps the last two checkpoints. If a view is still reading after handlers made further checkpoints since its
   snapshot, the view fails with "is gone", a retryable storage error that Restate retries against a newer snapshot. Keep
   views short.
-- A view opens the database on its first query; a view that only calls `ctx.cancel` never opens it.
-- An unwritten key reads as empty tables: the view applies the schema in its own in-memory session and stores nothing.
+- A view opens the database on its first call; a view that only calls `ctx.cancel` never opens it.
+- An unwritten key reads as empty tables: the view applies the schema in its own session and stores nothing.
 
 ## What a view can do
 

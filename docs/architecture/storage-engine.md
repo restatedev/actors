@@ -56,8 +56,8 @@ flowchart TB
 - If an object store upload fails, the commit remains in the tail and checkpointing backs off up to once every 64
   flushes.
 - Each database namespace (`<service>/<key>` and database name) maps to one object store directory: letters `a-z`,
-  digits, and `-` are kept as-is, other bytes are escaped, and names over 128 bytes are truncated with a SHA-256 suffix
-  so no key's directory nests inside another's.
+  digits, and `-` are kept as-is, other bytes are escaped, and names over 128 bytes are truncated with a SHA-256 suffix.
+  No key's directory nests inside another's.
 
 ## Two checkpoints, and garbage
 
@@ -74,8 +74,8 @@ flowchart TB
   ranges of L1 packs — while always taking the head sent by Restate.
 - Cache keys include each database's random id so a single process can serve multiple Restate clusters.
 - The memory budget also bounds what the process retains per database between attempts: its latest committed state and
-  a parked SQL engine ([the SQL engine](sql-engine.md#what-the-process-keeps)). If a newer commit has overtaken the
-  cached state since it opened, the cached state is discarded, and if an earlier commit's outcome is uncertain, the next
-  open syncs with Restate before running.
+  a parked SQL engine ([the SQL engine](sql-engine.md#what-the-process-keeps)). If another commit has overtaken a
+  state since it opened, that state is refused rather than overwriting the newer one. If an earlier commit's outcome is
+  uncertain, the next open syncs with Restate before running.
 
 Next: [the SQL engine](sql-engine.md).

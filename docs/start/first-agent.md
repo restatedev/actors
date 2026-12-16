@@ -34,7 +34,7 @@ await restate.serve(assistant);
 
 - `ask` runs one turn: it stores the message, runs pi until it answers, and returns the answer's text.
 - `messages` returns the conversation as pi stores it.
-- `agent` names the model that creates a new conversation. Use a model your API key can call.
+- `agent` names the model a new conversation is created with. Use a model your API key can call.
 
 ## Run it
 

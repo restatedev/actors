@@ -71,17 +71,17 @@ chat: (ctx, message: string) => ask(ctx, pi(ctx), message),
 `spans(ctx, ctx.invocation.cancelSignal)`, registers `tools` as the extension `tools`, submits `message` to the root
 conversation under the request id, waits for completion, reads the answer text, and closes the Harness.
 
-- **Restart limit:** every attempt shutdown, crash, or suspension appears to pi as a task restart. Because pi's default
-  `restartLimit` of 5 would stop resuming after five attempts, `ask` sets `restartLimit: Infinity` unless your
-  `settings` specify a limit.
+- **Restart limit:** every attempt shutdown, crash, or suspension appears to pi as a restart of a running task. Because
+  pi's default `restartLimit` of 5 would stop resuming after five such restarts, `ask` sets `restartLimit: Infinity`
+  unless your `settings` specify a limit.
 - **After a failed run:** if a run left by an earlier invocation fails on a model error while the next message waits
   behind it, pi's default `afterFailedRun: 'keep'` leaves the new message queued until another input arrives (which
   never happens while `ask` waits). `ask` therefore sets `afterFailedRun: 'continue'` unless overridden in `settings`,
-  so pi starts the next run with the queued message and returns its answer. With `'withdraw'`, `ask` rejects with
+  so pi starts the next run with the queued message, and `ask` returns its answer. With `'withdraw'`, `ask` rejects with
   `unanswered: run_failed` instead.
 - **Unanswered turns:** a turn that does not finish as `done` rejects `ask` with a `TerminalError` whose message is
   `unanswered: <pi's reason>` (for example, `unanswered: model_error`). The provider's raw error message (which can
-  echo prompt contents) is omitted from the `TerminalError` and recorded on the model request span in Restate's UI.
+  echo what the request carried) is omitted from the `TerminalError` and recorded on the model request span in Restate's UI.
 - **UI spans:** on the invocation's timeline in Restate's UI, each model request appears as
   `model <provider>/<model id>` (`model openai/gpt-6-sol`) and each tool call as `tool <name>` (`tool transfer`). A
   failed model request ends its span with the provider's error, a throwing tool ends its span with pi's failure
@@ -94,7 +94,7 @@ conversation under the request id, waits for completion, reads the answer text, 
 
 pi names each submission by a request id and returns the existing submission when called again with the same id instead
 of starting a new turn. When a handler retries from its first line after a crash, `ask` finds the earlier attempt's
-submission by id and resumes it without asking the model again. `ask(ctx, options, message, { requestId })` submits
+submission by id instead of asking the model again. `ask(ctx, options, message, { requestId })` submits
 under `requestId` verbatim, or defaults to `ctx.invocation.id`, which stays constant across attempts. pi rejects an id
 that is empty or contains a lone surrogate or NUL with `StorageRequestError`.
 
@@ -169,7 +169,8 @@ stores them (`[]` before the first turn), and closes the Harness without making 
 Call `messages` in a handler, not a view: `SqliteStorage.open` runs its migrations transaction when opening, so on an
 unwritten key `messages` creates pi's tables, which a view's read-only database refuses. Because a handler queues behind
 any running or suspended turn on the key, `history` waits until that turn finishes. To expose progress in a view while a
-turn runs, record turn rows in your own table from the handler ([turns](../agents/turns.md#what-a-turn-is)).
+turn runs, record turn rows in your own table from the handler and read them in a view, as the Stop example in
+[turns](../agents/turns.md#what-a-turn-is) does.
 
 ## The agent of a conversation
 
@@ -234,30 +235,31 @@ const transfer = (ctx: restate.ActorContext) =>
   `ctx.invocation.id`. If an invocation is killed mid-turn and never retried, pi finishes that run on the next message
   and re-runs any `replay: 'safe'` tool call under the same `callId` inside the new invocation. This relies on the
   model provider emitting unique `callId` values per key within Restate's idempotency retention (pi forwards the
-  provider's id verbatim, and some OpenAI-compatible servers emit an empty id or `call_0` on every response, which
-  would collide with earlier calls). When a provider does not emit unique call ids, include the turn's request id and
-  the effect fields in the key.
-- **Abort signal:** pi passes `context.abortSignal` as the third argument of `execute` and aborts it when the
-  conversation is aborted.
+  provider's id verbatim, and an OpenAI-compatible server may emit an empty id or `call_0` per response, which would
+  return an earlier call's result). When a provider does not emit unique call ids, include what makes the call unique
+  in the key, such as the turn's request id and the effect fields.
+- **Abort signal:** pi passes its own abort signal as `context.abortSignal` (`context` is the third argument of
+  `execute`) and aborts it when the conversation is aborted.
 
 ## When things go wrong
 
 - **The attempt dies during a model request.** pi counts the interrupted request as a failure under `settings.retry`
   (3 retries from a 2 s base delay by default), waits, and requests again. Cut-offs and model errors share that retry
   count: the fourth failure of either kind ends the run unanswered and rejects `ask` with a `TerminalError`
-  (`unanswered: interrupted` after four cut-offs), which Restate does not retry. Already-stored model replies are not
-  requested again.
+  (`unanswered: interrupted` after four cut-offs), which Restate does not retry. That turn is never answered.
+  Already-stored model replies are not requested again.
 - **The attempt dies during a tool call.** A tool marked `replay: 'safe'` runs again under the same call id, so its
   idempotency key attaches to the original callee invocation. Any other tool call receives an error result
   ("interrupted and may have partially run"), and the run continues.
 - **A model request fails.** pi retries retryable model errors inside the attempt under `settings.retry`. Once the
   retry policy is exhausted, or on a non-retryable error, `ask` rejects with a `TerminalError` (`unanswered: model_error`)
-  that Restate does not retry; the provider's error message is recorded on the model request span.
+  that Restate does not retry. The caller receives it, and Restate shows it as the invocation's failure. The provider's
+  error message is recorded on the model request span.
 - **The invocation is cancelled.** `ask` listens to `ctx.invocation.cancelSignal` (including when an attempt starts
-  already cancelled) and calls `Conversation.abort()`, stopping any in-flight model request or tool and storing pi's
-  abort markers so the turn is not resumed later. If an earlier `ctx.rpc` or signal read in the handler rejects before
-  `ask` runs, the next message finishes the run ([known limits](../agents/limits.md#pi)). A tool that ignores
-  `context.abortSignal` runs to completion before the invocation ends with `CancelledError`. When pi records the abort,
+  already cancelled) and calls `Conversation.abort()`, stopping any in-flight model request or tool at once and storing
+  pi's abort markers so the turn is not resumed later. If an earlier `ctx.rpc` or signal read in the handler rejects
+  before `ask` runs, the next message finishes the run ([known limits](../agents/limits.md#pi)). A tool that ignores
+  `context.abortSignal` runs to completion first. The invocation ends with `CancelledError`. When pi records the abort,
   the conversation keeps the unanswered user message, which precedes the new user message on the next turn's first
   model request.
 - **A run left by a killed invocation** finishes when the next message arrives; if that resumed run fails on a model

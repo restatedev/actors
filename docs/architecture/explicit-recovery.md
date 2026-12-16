@@ -37,9 +37,9 @@ flowchart LR
 
 - **No replay.** The handler starts as soon as `StartMessage` arrives. Every action that awaits a result receives a
   handle (starting at 17; handles 1–16 are reserved, with 1 assigned to cancellation), and notifications can resolve in
-  any order so RPCs, database reads, and signal reads can run concurrently.
-- **Local state.** The VM caches known actor and invocation state entries up to 4 KiB in memory, so re-reading an entry
-  written earlier in the attempt (such as the head) does not contact Restate.
+  any order so RPCs, database reads, and signal reads can be awaited together.
+- **Local state.** The VM tracks actor and invocation state as far as it knows it, and keeps values up to 4 KiB that
+  the attempt wrote in memory, so re-reading one (such as the head) does not contact Restate.
 - **Atomic groups.** A database commit opens an atomic group, appends its state writes and sends, and closes the group
   without awaiting in between; Restate applies the entire group atomically or not at all. Spans and heartbeats bypass
   the group and go out immediately.
@@ -50,8 +50,8 @@ flowchart LR
   with code 400 before writing to the stream, returning a catchable `TerminalError` to the handler while the attempt
   continues.
 - **Shutdown.** When Restate closes its half of the stream, the VM emits `ShutdownMessage` with the count of processed
-  notifications, discards any open atomic group, and rejects subsequent actions with `ATTEMPT_SHUT_DOWN`, which the
-  handler observes as the attempt's end ([long work](../actors/long-work.md#what-suspends)).
+  notifications, discards any open atomic group, and rejects subsequent actions, which the addon marks
+  `ATTEMPT_SHUT_DOWN` and the handler observes as the attempt's end ([long work](../actors/long-work.md#what-suspends)).
 
 ## From SQL to Restate
 

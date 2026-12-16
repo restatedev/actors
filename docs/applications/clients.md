@@ -22,7 +22,7 @@ curl localhost:8080/restate/invocation/inv_1…/attach       # the answer, once 
 
 ## A message sent twice
 
-When a client on an unreliable network sends the same message twice, two ids ensure it runs once:
+When a client on an unreliable network sends the same message twice, two ids ensure it counts once:
 
 - **The `idempotency-key` header:** makes Restate's ingress return the first invocation for any duplicate request within
   the target's idempotency retention period (one day by default).

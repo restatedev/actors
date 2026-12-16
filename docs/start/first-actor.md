@@ -119,8 +119,9 @@ See [the storage engine](../architecture/storage-engine.md) for how pages are st
   ([retries](../actors/retries.md)).
 - **The database rejects a statement.** An SQL error fails the invocation with a `TerminalError`, which Restate does
   not retry ([the database](../actors/database.md#errors)).
-- **Restate lacks the explicit recovery protocol.** Any released Restate version fails deployment registration with
-  "the Restate server is too old" and answers invocations of another protocol with HTTP 415.
+- **Restate lacks the explicit recovery protocol.** Any released Restate version cannot run an actor: deployment
+  registration fails with "the Restate server is too old", and an invocation of another protocol is answered with
+  HTTP 415.
 
 ## Next
 
@@ -135,4 +136,4 @@ See [the storage engine](../architecture/storage-engine.md) for how pages are st
   exclusive attempt opens the database as it starts.
 - [S-34](../semantics.md#how-an-attempt-ends): an SQL error becomes a `TerminalError`.
 - [S-38](../semantics.md#how-an-attempt-ends): another protocol is answered with 415.
-- [A-12](../semantics.md#restate): the database head is sent when the invocation starts.
+- [A-12](../semantics.md#restate): the database head is sent with the invocation's start.

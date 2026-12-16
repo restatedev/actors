@@ -29,7 +29,7 @@ id) works the same way and also deduplicates requests that a caller sends twice:
 | an id from the input   | those, and the invocations a caller sends with the same id, beyond Restate's idempotency retention |
 
 When a row already exists under an input id, compare its stored columns with the incoming request and reject requests
-that reuse an id for different arguments.
+that reuse an id for different arguments, rather than answering them with the first one's result.
 
 Every attempt that reaches a call makes it again. Pass an idempotency key built from a stable id so a retry attaches to
 the first attempt's call and gets its result:
@@ -66,7 +66,7 @@ sequenceDiagram
 
 - Each attempt runs the function from its first line with a fresh context. No in-memory JavaScript state carries over
   from an earlier attempt.
-- An attempt sees what earlier attempts committed to the database, and nothing else. It does not receive the results of
+- An attempt sees what earlier attempts committed to the database. It does not receive the results of
   earlier calls automatically: it issues those calls again.
 
 ## What starts another attempt
@@ -78,8 +78,8 @@ sequenceDiagram
   next attempt starts when a waited-on call answers, or immediately if none is pending ([long work](long-work.md)).
 
 A `TerminalError` ends the invocation with that error and starts no further attempt. The handler option
-`asTerminalError` maps chosen errors to terminal errors. Neither terminal nor retryable errors undo committed database
-writes.
+`asTerminalError` maps chosen errors to terminal errors. Neither terminal nor retryable errors undo what the handler
+committed.
 
 ## Each operation on a new attempt
 
@@ -133,8 +133,8 @@ async function place(ctx: restate.ActorContext, { sku, qty }: Order) {
 - **Crash before the first commit:** the next attempt inserts the order.
 - **Crash after the first commit:** `INSERT OR IGNORE` skips the existing row, and the keyed calls attach to the first
   attempt's invocations and return their results.
-- **Crash during or after the charge:** `chargeCard` runs again, passing the order id to a payment provider that
-  deduplicates charges by id.
+- **Crash during or after the charge:** `chargeCard` runs again; it stands in for a payment provider that
+  deduplicates charges by order id.
 - **Crash after the confirming transaction:** the next attempt finds the order paid and returns without sending more.
 
 Each `ctx.span` renders as a bar in Restate's UI with the calls and commits made inside it nested underneath.

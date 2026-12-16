@@ -1,7 +1,7 @@
 # The mental model
 
-An actor pairs each key with its own SQLite database, exclusive handlers that read and write it, and concurrent views
-that read a snapshot. [Your first actor](first-actor.md) runs the code these terms describe.
+An actor pairs each key with its own SQLite-compatible database, exclusive handlers that read and write it, and
+concurrent views that read a snapshot. [Your first actor](first-actor.md) runs the code these terms describe.
 
 ## Actor, key, database
 
@@ -89,8 +89,8 @@ id with its writes. The diagram's `add` does not record an id, so a retry stores
 
 1. **A retry of the same invocation:** the same `ctx.invocation.id` with a higher `ctx.invocation.attempt`. A write
    recorded under `ctx.invocation.id` is found and not repeated.
-2. **A new invocation with the same caller id:** a new `ctx.invocation.id`, but the same order id, message id, or grant
-   id in the input (when a client sends its request twice). A write recorded under that id is found.
+2. **A new invocation with the same id of your own:** a new `ctx.invocation.id`, but the same order id, message id,
+   or grant id in the input (when a client sends its request twice). A write recorded under that id is found.
 3. **A new invocation with a new id:** the next piece of work on the key, which finds everything committed before it.
 
 Agents add two terms: a **conversation** is what an agent framework stores in a key's database, and a **turn** is one

@@ -84,9 +84,9 @@ sequenceDiagram
   durable promise; repeating that call with the same key returns the same answer
   ([a tool that waits for a person](../agents/tools.md#waiting-for-a-person)).
 - **`ctx.send`** fires immediately on every attempt that reaches it. With an idempotency key, Restate drops duplicates.
-- **`tx.send`** rides the transaction's commit: Restate applies the commit's changed rows and sends as one atomic group,
-  or not at all. Sends from a committed transaction happen once per commit, sends from a rolled-back transaction never
-  happen, and nothing is left pending after a crash.
+- **`tx.send`** rides the transaction's commit: Restate applies the commit's changed rows and then its sends as one
+  atomic group, or not at all. Sends from a committed transaction happen once per commit, sends from a rolled-back
+  transaction never happen, and nothing is left pending after a crash.
 - If a retry executes and commits the transaction again, its `tx.send` calls fire again. Check whether the transaction's
   work is already recorded before writing, as `place` does. `tx.send` forwards the idempotency key you pass and adds
   none of its own.
@@ -115,16 +115,16 @@ sequenceDiagram
 - `ctx.rpc(service, options?)` and `ctx.rpc(actor, key, options?)` build a typed client. Calling an actor, virtual
   object, or workflow without a key, or a service with a key, throws a `TerminalError`.
 - `ctx.rpc({ service, key, handler, input, inputSerde, outputSerde, idempotencyKey, headers })` calls a target known
-  only at run time. `ctx.send` accepts the same two forms.
+  only at run time. `ctx.send` accepts the same shapes.
 - Call options are `idempotencyKey`, `headers`, and `cancelSignal` (when `false`, cancelling the caller does not reject
-  the call, which settles when its callee ends: [a wait that opts out](cancellation.md#a-wait-that-opts-out)). Send
+  the call, which settles as its callee ends: [a wait that opts out](cancellation.md#a-wait-that-opts-out)). Send
   options are `idempotencyKey`, `headers`, and `delay` (milliseconds or a `Duration`).
 - Passing an empty idempotency key to a call or send, or a negative delay to a send, throws a `TerminalError` with code
   400 before sending anything.
 - A send returns nothing and exposes no invocation id. When you need a call's result, make a keyed `ctx.rpc` call before
   the transaction and record its outcome inside the transaction.
-- `ctx.send` and `ctx.rpc` accept a `restate.remote` handle in place of a definition to reach a service served by
-  another program ([the package README](../../packages/actors/README.md#defining-an-actor)).
+- `ctx.send` and `ctx.rpc` accept a `restate.remote` handle in place of a definition to reach a target another
+  program serves ([the package README](../../packages/actors/README.md#defining-an-actor)).
 
 ## Exactly
 
@@ -138,4 +138,4 @@ sequenceDiagram
 - [S-13](../semantics.md#keep-alive): after the attempt ends, `ctx.rpc` rejects and `ctx.send` is dropped.
 - [A-9](../semantics.md#restate), [A-11](../semantics.md#restate),
   [A-45](../semantics.md#further-framework-and-storage-assumptions): idempotency keys and retention (excluding a
-  workflow's `run`), command ordering, and one call per keyed client.
+  workflow's `run`), command ordering, and one invocation per keyed client and key.

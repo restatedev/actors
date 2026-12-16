@@ -49,8 +49,8 @@ flowchart TD
   ([the mental model](../start/mental-model.md#invocation-and-attempt)). It also provides `ctx.invocation`,
   `ctx.working` for keep-alive ([long work](../actors/long-work.md)), and cancellation
   ([cancellation](../actors/cancellation.md)).
-- **Restate:** runs one handler invocation per key at a time, retries failed attempts, suspends waiting invocations,
-  cancels invocations, and deduplicates calls by idempotency key.
+- **Restate:** runs one handler invocation per key at a time, retries an invocation whose attempt died, suspends
+  waiting invocations, cancels invocations, and deduplicates calls by idempotency key.
 
 ## Choosing the key
 
@@ -63,8 +63,8 @@ The key is the unit of conversation, storage, and queueing: Restate runs one tur
 | a case, ticket or incident | the case's id | the people on the case share one conversation                 |
 
 LangGraph can store multiple threads in one key's database, but those threads still share the key's queue; use separate
-keys for conversations that must run concurrently. Restate routes by key and does not authenticate callers, so check
-who may call each key in your backend ([clients](../applications/clients.md)).
+keys for conversations that must run concurrently. Restate routes by key and checks no caller, so decide who
+may call each key in your backend ([clients](../applications/clients.md)).
 
 ## A waiting turn holds the key
 
@@ -113,6 +113,6 @@ sequenceDiagram
 ## Exactly
 
 - [T-2, T-3, T-6 to T-9](../semantics.md#turns): turn and history rules.
-- [A-32](../semantics.md#authors-and-model-providers): what the package assumes of caller and tool code.
+- [A-32](../semantics.md#authors-and-model-providers): what the package assumes of you (the author).
 - [A-1](../semantics.md#restate): one exclusive invocation per key at a time; [S-25](../semantics.md#suspension): when
   an invocation suspends.

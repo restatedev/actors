@@ -31,7 +31,7 @@ Build stateful services on actors (`@restatedev/actors`) and run agent framework
 - [Conversations](agents/conversations.md): what each framework stores and who can read it.
 - [Turns](agents/turns.md): what a turn is, how it ends, and how to stop one.
 - [Tools](agents/tools.md): tools that survive retries, run long work, or wait for a person.
-- [Known limits](agents/limits.md): current framework behaviours and workarounds.
+- [Known limits](agents/limits.md): current framework behaviours you may not expect.
 
 **Integrations**
 
@@ -50,7 +50,7 @@ Build stateful services on actors (`@restatedev/actors`) and run agent framework
 - [The explicit recovery protocol](architecture/explicit-recovery.md): the wire protocol, the VM, and the path from SQL
   to Restate.
 - [The storage engine](architecture/storage-engine.md): head, tail, checkpoints, packs, and the page cache.
-- [The SQL engine](architecture/sql-engine.md): reads, commits, and what a process caches across attempts.
+- [The SQL engine](architecture/sql-engine.md): reads, commits, and what a process keeps.
 
 **Reference**
 

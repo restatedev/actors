@@ -28,7 +28,7 @@ flowchart TB
 
 ## A commit
 
-1. The in-memory WAL folds into `object.db`.
+1. The in-memory WAL folds into `object.db`, in memory.
 2. Modified pages are handed to the storage engine as a new tail entry ([the layout](storage-engine.md#the-layout)).
 3. The page writes, updated head, and any `tx.send` messages are sent in one atomic group named `commit` (nested under
    the active span in Restate's UI). Pages exceeding the 8 MiB group limit are written before the group opens
@@ -46,7 +46,7 @@ flowchart TB
   (using at most 64 MiB across parked engines). The key's next attempt at that same head reuses the parked engine
   without re-reading the schema.
 - **Compiled statements, across keys.** Keys sharing an identical schema share a pool of up to 1024 compiled statements
-  per schema across up to 256 schemas. Schema DDL and session-state statements (`PRAGMA`, `ATTACH`, `DETACH`, `TEMP`,
+  in all, across up to 256 schemas. Schema DDL and session-state statements (`PRAGMA`, `ATTACH`, `DETACH`, `TEMP`,
   `ANALYZE`, `VACUUM`, `REINDEX`, `EXPLAIN`) are never shared.
 
 Next: [the API map](../reference/api.md).

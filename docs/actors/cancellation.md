@@ -84,7 +84,7 @@ flowchart TD
   (SQL errors and calls made after the attempt ends still fail).
 - **Waits on Restate:** every pending `ctx.rpc` result and signal read on the attempt rejects with `CancelledError`, and
   those pending calls are cancelled. If none is pending, the next `ctx.rpc` or signal read rejects before issuing
-  anything. Subsequent calls succeed so the handler can run compensation logic. A wait can
+  anything. Subsequent calls work so the handler can run compensation logic. A wait can
   [opt out](#a-wait-that-opts-out).
 - **Sends and storage:** cancellation never fails `ctx.send`, `ctx.cancel`, `tx.send`, `ctx.invocation.storage`, or
   signal sends ([signals](signals.md#sending)). A transaction that awaits a rejected `ctx.rpc` rolls back unless it
@@ -92,7 +92,7 @@ flowchart TD
 - **How the invocation ends:** once cancellation reaches the attempt, a handler that throws or rejects ends the
   invocation with `CancelledError` (409) without retry, regardless of what it threw; a handler that returns answers with
   its value (unless the trailing database save fails).
-- **Views:** views follow the same cancellation rules.
+- **Views:** views run on the same path, so the same cancellation rules hold.
 - **No `explicitCancellation`:** defining or binding an actor with `explicitCancellation` is refused.
 
 ## A wait that opts out
@@ -132,8 +132,8 @@ async function pay(ctx: restate.ActorContext, amount: number) {
 - Cancelling a suspended invocation wakes it into a new attempt; known limit: the call it was suspended on is not
   cancelled. If an attempt already knew of the cancellation before suspending, the invocation stays suspended until a
   wait answers.
-- Cancellation during retry backoff takes effect when the next retry is due. Admin kill is not a cancellation: it
-  terminates the invocation immediately.
+- Cancellation during retry backoff takes effect when the next retry is due (Restate's behaviour). Admin kill is not a
+  cancellation: it terminates the invocation immediately.
 
 ## `ctx.cancel`
 

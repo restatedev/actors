@@ -11,7 +11,7 @@ A handler option overrides its actor's option, which overrides the endpoint's `d
 
 - Standard SDK handler options and `ObjectOptions` apply, including `inactivityTimeout`, `serde` (JSON by default),
   `asTerminalError`, `hooks`, retry policy settings, `idempotencyRetention`, and `ingressPrivate`.
-- Defining an actor or binding an endpoint rejects journal-only options: `state`, `enableLazyState`,
+- Defining an actor or binding an endpoint rejects these options: `state`, `enableLazyState`,
   `onJournalMismatchErrors`, `explicitCancellation`, and (on any endpoint serving an actor)
   `journalValueCodecProvider`.
 

@@ -1,7 +1,7 @@
 # Choose an integration
 
 `@restatedev/agents` provides one integration per framework: `@restatedev/agents/pi`, `@restatedev/agents/langgraph`,
-and `@restatedev/agents/opencode`. Each runs its framework inside your handler, stores conversations in the key's
+and `@restatedev/agents/opencode`. Each runs its framework inside your handler, stores its state in the key's
 database, and exposes `ask` for turns and `messages` for history. All three share what actors provide: a database and
 queue per key, retries from the first line, keep-alive, suspension, cancellation, and UI spans.
 
@@ -22,4 +22,4 @@ flowchart TB
 
 See [turns](../agents/turns.md#where-the-frameworks-differ) and [tools](../agents/tools.md#where-the-frameworks-differ)
 for a side-by-side comparison, [conversations](../agents/conversations.md#where-each-framework-keeps-it) for storage
-layout, and [limits](../agents/limits.md) for current framework limitations.
+layout, and [limits](../agents/limits.md) for what each framework does that you may not expect.

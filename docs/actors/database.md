@@ -121,7 +121,7 @@ Bind values with `?` parameters rather than interpolating them into SQL text.
 ## Errors
 
 - An SQL error (invalid SQL, an unbindable parameter, or a call `ctx.db` refuses) rejects with a `TerminalError`.
-  Restate does not retry it, and its `cause` is the SQL error.
+  Restate does not retry it, since a retry would fail the same way. Its `cause` is the SQL error.
 - A rejected statement undoes only itself. A transaction body that catches the error can continue; one that rethrows
   rolls back.
 - Running `COMMIT` inside a transaction body fails with an SQL error and closes `ctx.db`. Leaving a manual transaction
@@ -152,9 +152,9 @@ an object of bytes, convert both before returning them.
   receiving the transaction.
 - When an exclusive attempt opens a key's database, it runs any unapplied steps in one transaction and records the new
   step count in the same commit.
-- To change tables, append a new step. Never edit or remove a step that has already run: keys that applied it will not
+- To change tables, append a new step. Never edit or remove a step that may have run: keys that applied it will not
   run it again.
-- A view applies missing steps only in its own in-memory session and stores nothing, so an unwritten key reads as empty
+- A view applies missing steps only in its own session and stores nothing, so an unwritten key reads as empty
   tables.
 - `@restatedev/agents` stores pi's tables in `ctx.db` under `restate_pi_…` and LangGraph's checkpoints under
   `langgraph_…`. Choose different names for your own tables.
@@ -164,7 +164,7 @@ an object of bytes, convert both before returning them.
 `database(ctx.db, name)`, from `@restatedev/actors/internal`, opens a separate database on the same key so a library can
 keep its tables apart from yours (`@restatedev/agents` stores OpenCode's tables in a database named `opencode`).
 
-- It lives in the same key's state and shares the key's exclusive handler lock with `ctx.db`.
+- It lives in the same key's state and, as for `ctx.db`, has one writer at a time: the key's handler.
 - Its name must match `^[\w.-]{1,64}$`. It opens on first call, applies no `schema`, and provides no `send` on its
   transactions.
 

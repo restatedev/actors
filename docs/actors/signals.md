@@ -101,12 +101,13 @@ sequenceDiagram
   waiting past the inactivity timeout outside `ctx.working` shuts down the attempt, suspends the invocation, and starts
   the next attempt from the handler's first line when the signal arrives
   ([long work](long-work.md#what-suspends)). Cancellation rejects `readAt(i)` with `CancelledError`
-  ([cancellation](cancellation.md)), unless called with `readAt(i, { cancelSignal: false })`
-  ([a wait that opts out](cancellation.md#a-wait-that-opts-out)).
-- Restate tracks no reader position. Track the index yourself in `ctx.invocation.storage` (as `collect` does with
+  ([cancellation](cancellation.md)), unless called with `readAt(i, { cancelSignal: false })`:
+  then it keeps waiting ([a wait that opts out](cancellation.md#a-wait-that-opts-out)).
+- The receiver keeps no position. Track the index yourself in `ctx.invocation.storage` (as `collect` does with
   `position`) or in `ctx.db`.
 - Committing a database row and updating `ctx.invocation.storage` are two separate writes. If the attempt ends between
-  them (on a crash or SIGTERM), the next attempt reads the same signal again; `collect` deduplicates by `(invocation,
+  them (on a crash or SIGTERM), the row is committed without the position, and the next attempt reads the same signal
+  again. `collect` deduplicates by `(invocation,
   voter)` so the repeated insert is ignored. To update the row and the position in one atomic commit, store the position
   in a table in `ctx.db` inside the same transaction.
 - Signal index `i` must be an integer from 0 to 2^32−1; any other value rejects with a `TerminalError` of code 400.
@@ -119,7 +120,8 @@ sequenceDiagram
 
 - An actor context provides `invocationOf(invocationId)` (whereas a regular service context uses the Restate SDK's
   `ctx.invocation(id)`). `ctx.invocationOf(invocationId).signal(name)` exposes `resolve(payload)` and `reject(reason)`.
-  Both return a promise that resolves once Restate has applied the send. Payloads are serialized as JSON; a string
+  Both return a promise that resolves once Restate has applied the send: it is on record and on its way to the
+  invocation, which keeps it. Payloads are serialized as JSON; a string
   `reason` becomes a `TerminalError` of code 500.
 - Every attempt that reaches a signal send sends again, appending another entry to the target's signal queue. In `cast`,
   a retry's duplicate vote is harmless because `collect` records one vote per voter.
