@@ -30,6 +30,17 @@ const Task = z.object({
 const brief = (role: string, task: TaskMessage) =>
   [`Task: ${task.id}`, `Role: ${role}`, '', `${task.title}.`, ...(task.brief ? [task.brief] : [])].join('\n');
 
+/**
+ * What of the volume an agent pulls: all of it but the districts' files, of which a builder and an inspector pull their
+ * own district's, and the integrator, who simulates the whole land, every one. Were each sandbox to copy every district,
+ * the copying would grow with the square of the land.
+ */
+function keeps(role: Role, key: string): ((path: string) => boolean) | undefined {
+  if (role === 'integrator') return undefined;
+  const own = /:(?:district|inspect):(d\d+)$/.exec(key)?.[1];
+  return (path) => !path.startsWith('districts/') || path === `districts/${own}.json`;
+}
+
 function agentActor(role: Exclude<Role, 'person'>, agent: PiAgent) {
   return restate.actor({
     name: role,
@@ -46,10 +57,18 @@ function agentActor(role: Exclude<Role, 'person'>, agent: PiAgent) {
           // pull would put the volume's older copy of a file back over the agent's newer one.
           const pulled = await ctx.db.get('SELECT 1 FROM pulls WHERE invocation = ?', [ctx.invocation.id]);
           if (role !== 'planner' && pulled === undefined) {
-            await ctx.working(() => sandboxFor(task.run, ctx.key).pull());
+            await ctx.working(() => sandboxFor(task.run, ctx.key).pull(keeps(role, ctx.key)));
             await ctx.db.execute('INSERT INTO pulls (invocation) VALUES (?)', [ctx.invocation.id]);
           }
-          const answer = await agent.ask(ctx, brief(role, { ...task, brief: task.brief ?? null }));
+          let answer: string;
+          try {
+            answer = await agent.ask(ctx, brief(role, { ...task, brief: task.brief ?? null }));
+          } catch (error) {
+            // A turn that cannot go on (its model failed for good): settle the task as failed, below, rather than
+            // leave the board waiting for it.
+            if (!(error instanceof restate.TerminalError)) throw error;
+            answer = `The turn failed: ${error.message}`;
+          }
           // A turn that ended without finishing its task: the board marks it failed rather than wait for it. A send,
           // not a call: the agent has nothing to wait for, and hundreds of agents end their turns at once.
           ctx.send(board, task.run, { idempotencyKey: `${ctx.invocation.id}:settle` }).settle({

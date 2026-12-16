@@ -2,7 +2,7 @@
 // or a mine, shore a riverside, woods a forestry district, open grass farmland; the plots in the middle of the land
 // are the town center.
 //
-//   node survey.js 200          # writes plots.json, and says how many districts of each zone
+//   node survey.js 200          # writes plots.json and zones.txt, and says how many districts of each zone
 //   node survey.js --plot d17   # one district, with its ground: g grass, s shore, f forest, r rock, w water
 import { readFileSync, writeFileSync } from 'node:fs';
 import { newLand } from './engine.js';
@@ -70,6 +70,15 @@ if (process.argv[2] === '--plot') {
 } else {
   const result = survey(Number(process.argv[2] ?? 200));
   writeFileSync(FILE, JSON.stringify(result));
+  // The districts of each zone, short enough to read whole at any size of land.
+  const lines = Object.entries(ZONES).map(
+    ([zone, buildings]) =>
+      `${zone} (${buildings.join(', ')}): ${result.plots
+        .filter((p) => p.zone === zone)
+        .map((p) => p.id)
+        .join(' ')}`,
+  );
+  writeFileSync(new URL('./zones.txt', import.meta.url), `${lines.join('\n')}\n`);
   const zones = {};
   for (const p of result.plots) zones[p.zone] = (zones[p.zone] ?? 0) + 1;
   console.log(

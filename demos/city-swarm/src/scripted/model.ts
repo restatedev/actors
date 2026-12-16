@@ -103,9 +103,16 @@ function surveyor(t: ReturnType<typeof turn>): AssistantMessage {
   if (ran === undefined) return call([['run', { command: `node survey.js ${districts}` }]]);
   if (exitOf(ran.result) !== 0) return say(`The survey fails:\n${ran.result}`);
   const read = t.last('read_file');
-  if (read === undefined) return call([['read_file', { path: 'plots.json' }]], printed(ran.result).trim());
+  if (read === undefined) return call([['read_file', { path: 'zones.txt' }]], printed(ran.result).trim());
   if (!t.last('post_tasks')) {
-    const { plots } = JSON.parse(read.result!) as { plots: Plot[] };
+    // `forestry (lumberjack, lumberjack, sawmill, carpenter, house): d3 d7 d9`, a line per zone.
+    const plots: Pick<Plot, 'id' | 'zone' | 'buildings'>[] = [];
+    for (const line of read.result!.split('\n')) {
+      const [, zone, buildings, ids] = /^(\w+) \(([^)]*)\): ?(.*)$/.exec(line) ?? [];
+      if (zone === undefined) continue;
+      for (const id of ids!.split(' ').filter(Boolean)) plots.push({ id, zone, buildings: buildings!.split(', ') });
+    }
+    plots.sort((a, b) => Number(a.id.slice(1)) - Number(b.id.slice(1)));
     const tasks = plots.flatMap((p): Task[] => {
       const n = p.id.slice(1);
       return [

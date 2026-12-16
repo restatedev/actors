@@ -2,8 +2,9 @@
 
 This project is a demo: an agent swarm on Restate actors (`@restatedev/actors`) with pi (`@restatedev/agents`). A
 task board starts an agent for each task of a graph as soon as its dependencies are done; the agents (planner,
-coders, reviewers, an integrator), each in its own sandbox, build a browser city-builder. See `README.md` for the
-script and the layout of `src/`.
+coders, reviewers, a surveyor, a builder and an inspector per district, an integrator), each in its own sandbox,
+build a browser city-builder and settle its land, hundreds at once. See `README.md` for the script and the layout of
+`src/`.
 
 Before writing code, read the skill for the task:
 
@@ -23,6 +24,11 @@ The rules that matter most here:
    or key/value state.
 5. Every file an agent touches goes through `Sandbox` in `src/sandbox.ts`, so that Modal sandboxes can replace the
    local directories without changing the tools.
+6. Think of the run at a thousand districts: work that every agent does over what every other agent made (pulling
+   every district's file, reading the whole board) grows with the square of the land. Keep what an agent pulls and
+   reads to what its task needs, and keep a tool's result under pi's cap (50 KB or 2,000 lines), or the model's
+   turn fails. Start no child process from the swarm itself: it forks the swarm's memory, gigabytes at that size.
+   Commands go through `Sandbox.exec`, which hands them to `src/runner.ts`.
 
 The model is scripted (`src/scripted/model.ts`): its turns are worked out from the task's brief and the tool results
 so far, so a change to a tool's arguments or result needs the same change there. Never commit model API keys: they

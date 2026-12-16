@@ -58,11 +58,15 @@ function swarmUp(): Promise<boolean> {
 /**
  * The run's counters, from the trace the swarm writes: model requests (and how many a crash made us send again,
  * and how many completed ones were sent again: always none), the attempts of each task, the sandboxes made.
+ *
+ * A request is completed once its agent goes on to its next request: pi stores a reply before it goes on. A reply
+ * that came back the moment the process was killed, before pi stored it, was cut off like any other.
  */
 function counters(run: string) {
   const prefix = `${run}:`;
   const started = new Set<string>();
   const completed = new Set<string>();
+  const answered = new Map<string, string>();
   const invocations = new Map<string, Set<string>>();
   const c = { requests: 0, repeated: 0, repeatedCompleted: 0, retries: 0, startedTwice: 0, sandboxes: 0 };
   const file = traceFile(run);
@@ -73,11 +77,14 @@ function counters(run: string) {
     if (kind === 'model' && f[0]?.startsWith(prefix)) {
       const id = `${f[0]} ${f[2]}`;
       if (f[1] === 'start') {
+        const before = answered.get(f[0]);
+        if (before !== undefined && before !== id) completed.add(before);
+        answered.delete(f[0]);
         c.requests++;
         if (started.has(id)) c.repeated++;
         if (completed.has(id)) c.repeatedCompleted++;
         started.add(id);
-      } else completed.add(id);
+      } else answered.set(f[0], id);
     } else if (kind === 'attempt' && f[0]?.startsWith(prefix)) {
       const task = `${f[0]} ${f[1]}`;
       invocations.set(task, (invocations.get(task) ?? new Set()).add(f[2]!));
