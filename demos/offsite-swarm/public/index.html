@@ -1,0 +1,614 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Agent swarm · Lisbon offsite</title>
+    <style>
+      :root {
+        --bg: #0c0e13;
+        --panel: #151821;
+        --line: #242836;
+        --text: #e8eaf0;
+        --dim: #8a90a2;
+        --faint: #4a5063;
+        --idle: #3a3f4f;
+        --planning: #4c8dff;
+        --booking: #f5b142;
+        --waiting: #b57bff;
+        --done: #3ccf8e;
+        --failed: #ff5d6c;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font:
+          14px/1.4 ui-sans-serif,
+          system-ui,
+          -apple-system,
+          'Segoe UI',
+          sans-serif;
+      }
+      header {
+        display: flex;
+        align-items: center;
+        gap: 16px;
+        padding: 14px 24px;
+        border-bottom: 1px solid var(--line);
+      }
+      header h1 {
+        font-size: 18px;
+        margin: 0;
+        font-weight: 650;
+        letter-spacing: -0.01em;
+      }
+      header h1 span {
+        color: var(--dim);
+        font-weight: 400;
+      }
+      .spacer {
+        flex: 1;
+      }
+      .pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        padding: 5px 12px;
+        border-radius: 999px;
+        background: var(--panel);
+        border: 1px solid var(--line);
+        color: var(--dim);
+        font-size: 13px;
+      }
+      .pill b {
+        color: var(--text);
+        font-weight: 600;
+      }
+      .dot {
+        width: 9px;
+        height: 9px;
+        border-radius: 50%;
+        background: var(--done);
+        box-shadow: 0 0 0 3px #3ccf8e33;
+      }
+      .down .dot {
+        background: var(--failed);
+        box-shadow: 0 0 0 3px #ff5d6c33;
+        animation: pulse 0.8s infinite;
+      }
+      .down {
+        color: var(--failed);
+        border-color: #ff5d6c66;
+      }
+      button {
+        font: inherit;
+        font-weight: 600;
+        border: 0;
+        border-radius: 8px;
+        padding: 8px 14px;
+        cursor: pointer;
+        background: #2a2f3d;
+        color: var(--text);
+      }
+      button.primary {
+        background: var(--planning);
+        color: #fff;
+      }
+      button.ok {
+        background: var(--done);
+        color: #06281a;
+      }
+      button.no {
+        background: #3a2a30;
+        color: #ffb3bb;
+      }
+      button:disabled {
+        opacity: 0.4;
+        cursor: default;
+      }
+      a {
+        color: var(--dim);
+      }
+      main {
+        display: grid;
+        grid-template-columns: 1fr 380px;
+        gap: 20px;
+        padding: 20px 24px;
+      }
+      .panel {
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        padding: 16px;
+      }
+      h2 {
+        font-size: 12px;
+        text-transform: uppercase;
+        letter-spacing: 0.08em;
+        color: var(--dim);
+        margin: 0 0 12px;
+        font-weight: 600;
+      }
+      .coordinator {
+        display: flex;
+        gap: 14px;
+        align-items: flex-start;
+        margin-bottom: 16px;
+      }
+      .coordinator .avatar {
+        width: 44px;
+        height: 44px;
+        font-size: 20px;
+      }
+      .coordinator .what {
+        flex: 1;
+        min-width: 0;
+      }
+      .coordinator .title {
+        font-weight: 600;
+      }
+      .coordinator .detail {
+        color: var(--dim);
+        white-space: pre-wrap;
+        max-height: 9.5em;
+        overflow: auto;
+        margin-top: 2px;
+      }
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(8, 1fr);
+        gap: 10px;
+      }
+      .tile {
+        background: #10131a;
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        padding: 10px 8px 8px;
+        text-align: center;
+        transition:
+          border-color 0.3s,
+          opacity 0.3s;
+        min-width: 0;
+      }
+      .avatar {
+        width: 38px;
+        height: 38px;
+        border-radius: 50%;
+        margin: 0 auto 6px;
+        display: grid;
+        place-items: center;
+        font-weight: 700;
+        font-size: 14px;
+        background: var(--idle);
+        color: #fff;
+        transition: background 0.3s;
+        flex: none;
+      }
+      .tile .name {
+        font-weight: 600;
+        font-size: 13px;
+      }
+      .tile .from {
+        color: var(--faint);
+        font-size: 11px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .tile .icons {
+        margin-top: 6px;
+        font-size: 13px;
+        letter-spacing: 2px;
+      }
+      .tile .icons span {
+        opacity: 0.18;
+        filter: grayscale(1);
+        transition: all 0.3s;
+      }
+      .tile .icons span.on {
+        opacity: 1;
+        filter: none;
+      }
+      .tile .now {
+        color: var(--dim);
+        font-size: 10.5px;
+        height: 14px;
+        margin-top: 3px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .s-planning .avatar {
+        background: var(--planning);
+      }
+      .s-booking .avatar {
+        background: var(--booking);
+        color: #2b1d00;
+        animation: pulse 1s infinite;
+      }
+      .s-waiting .avatar {
+        background: var(--waiting);
+        animation: pulse 1.2s infinite;
+      }
+      .s-waiting {
+        border-color: #b57bff88;
+      }
+      .s-done .avatar {
+        background: var(--done);
+        color: #06281a;
+      }
+      .s-failed .avatar {
+        background: var(--failed);
+      }
+      .frozen .tile {
+        opacity: 0.45;
+      }
+      @keyframes pulse {
+        50% {
+          opacity: 0.55;
+        }
+      }
+      .legend {
+        display: flex;
+        gap: 14px;
+        margin-top: 14px;
+        color: var(--dim);
+        font-size: 12px;
+      }
+      .legend i {
+        display: inline-block;
+        width: 9px;
+        height: 9px;
+        border-radius: 50%;
+        margin-right: 6px;
+        vertical-align: -1px;
+      }
+      aside {
+        display: flex;
+        flex-direction: column;
+        gap: 16px;
+      }
+      .meter {
+        height: 10px;
+        background: #0d0f15;
+        border-radius: 6px;
+        overflow: hidden;
+        border: 1px solid var(--line);
+      }
+      .meter > div {
+        height: 100%;
+        background: var(--planning);
+        transition: width 0.4s;
+      }
+      .meter.full > div {
+        background: var(--booking);
+      }
+      .big {
+        font-size: 26px;
+        font-weight: 700;
+        letter-spacing: -0.02em;
+      }
+      .big small {
+        font-size: 14px;
+        color: var(--dim);
+        font-weight: 400;
+      }
+      .row {
+        display: flex;
+        justify-content: space-between;
+        align-items: baseline;
+        margin: 10px 0 4px;
+        font-size: 13px;
+      }
+      .row .n {
+        color: var(--dim);
+        font-variant-numeric: tabular-nums;
+      }
+      .row .n b {
+        color: var(--text);
+      }
+      .full-tag {
+        color: var(--booking);
+        font-weight: 700;
+        font-size: 11px;
+        margin-left: 6px;
+      }
+      .stats {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 8px;
+        text-align: center;
+      }
+      .stats div {
+        background: #10131a;
+        border-radius: 8px;
+        padding: 8px 4px;
+      }
+      .stats b {
+        display: block;
+        font-size: 20px;
+        font-variant-numeric: tabular-nums;
+      }
+      .stats span {
+        color: var(--dim);
+        font-size: 11px;
+      }
+      .stats .zero b {
+        color: var(--done);
+      }
+      .approval {
+        border: 1px solid #b57bff66;
+        background: #1b1626;
+        border-radius: 10px;
+        padding: 12px;
+        margin-bottom: 10px;
+      }
+      .approval .who {
+        font-weight: 600;
+      }
+      .approval .what {
+        color: var(--dim);
+        margin: 2px 0 10px;
+      }
+      .approval .buttons {
+        display: flex;
+        gap: 8px;
+      }
+      .approval.decided {
+        border-color: var(--line);
+        background: transparent;
+        opacity: 0.6;
+      }
+      .feed {
+        font-size: 12.5px;
+        max-height: 300px;
+        overflow: auto;
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
+      }
+      .feed div {
+        flex: none;
+        color: var(--dim);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .feed div:last-child {
+        color: var(--text);
+      }
+      .empty {
+        color: var(--faint);
+        font-size: 13px;
+      }
+      .banner {
+        display: none;
+        margin-bottom: 16px;
+        padding: 12px 16px;
+        border-radius: 10px;
+        background: #2a1116;
+        border: 1px solid #ff5d6c88;
+        color: #ffb3bb;
+        font-weight: 600;
+      }
+      .frozen .banner {
+        display: block;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>Agent swarm <span>· the Lisbon offsite</span></h1>
+      <span class="pill">run <b id="run"></b></span>
+      <span class="spacer"></span>
+      <span class="pill" id="worker"><span class="dot"></span><span id="worker-text">swarm process</span></span>
+      <a href="http://localhost:9070" target="_blank">Restate UI ↗</a>
+      <button id="new">New run</button>
+      <button class="primary" id="start">Plan the offsite ▸</button>
+    </header>
+    <main id="main">
+      <section>
+        <div class="banner">
+          💀 The swarm's process is down. Restate keeps every invocation, and retries each one when the process is back.
+        </div>
+        <div class="panel">
+          <div class="coordinator">
+            <div class="avatar" id="coord-avatar">🧭</div>
+            <div class="what">
+              <div class="title">Coordinator</div>
+              <div class="detail" id="coord-detail">Waiting for a plan to start.</div>
+            </div>
+          </div>
+          <div class="grid" id="grid"></div>
+          <div class="legend">
+            <span><i style="background: var(--idle)"></i>not started</span>
+            <span><i style="background: var(--planning)"></i>thinking</span>
+            <span><i style="background: var(--booking)"></i>booking</span>
+            <span><i style="background: var(--waiting)"></i>waiting for a person</span>
+            <span><i style="background: var(--done)"></i>done</span>
+          </div>
+        </div>
+      </section>
+      <aside>
+        <div class="panel" id="approvals-panel" hidden>
+          <h2>Manager approvals</h2>
+          <div id="approvals"></div>
+        </div>
+        <div class="panel">
+          <h2>Budget</h2>
+          <div class="big" id="spent">€0 <small>of €60,000</small></div>
+          <div class="meter" style="margin-top: 8px"><div id="spent-bar" style="width: 0"></div></div>
+          <div class="row">
+            <span>Bookings charged</span><span class="n"><b id="charges">0</b></span>
+          </div>
+        </div>
+        <div class="panel">
+          <h2>Model requests</h2>
+          <div class="stats">
+            <div><b id="req-total">0</b><span>sent</span></div>
+            <div><b id="req-repeated">0</b><span>sent again after a crash</span></div>
+            <div class="zero"><b id="req-completed">0</b><span>completed ones sent again</span></div>
+          </div>
+        </div>
+        <div class="panel">
+          <h2>Places</h2>
+          <div id="items"></div>
+        </div>
+        <div class="panel">
+          <h2>What the agents did</h2>
+          <div class="feed" id="feed"><div class="empty">No events yet.</div></div>
+        </div>
+      </aside>
+    </main>
+    <script>
+      const $ = (id) => document.getElementById(id);
+      const euro = (n) => '€' + Math.round(n).toLocaleString('en');
+      const esc = (s) =>
+        String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+
+      const params = new URLSearchParams(location.search);
+      let offsite = params.get('run') ?? `lisbon-${Date.now().toString(36).slice(-5)}`;
+      if (!params.get('run')) history.replaceState(null, '', `?run=${offsite}`);
+      $('run').textContent = offsite;
+
+      let setup;
+      const tiles = new Map();
+
+      function buildGrid() {
+        const grid = $('grid');
+        grid.innerHTML = '';
+        for (const p of setup.roster) {
+          const el = document.createElement('div');
+          el.className = 'tile';
+          el.innerHTML = `<div class="avatar">${esc(p.name.slice(0, 2))}</div>
+      <div class="name">${esc(p.name)}</div>
+      <div class="from">${esc(p.from)}${p.cabin === 'business' ? ' · biz' : ''}</div>
+      <div class="icons"><span data-k="flight">✈️</span><span data-k="hotel">🏨</span><span data-k="activity">🎟️</span></div>
+      <div class="now"></div>`;
+          grid.append(el);
+          tiles.set(p.id, el);
+        }
+      }
+
+      function render(s) {
+        $('main').classList.toggle('frozen', !s.up);
+        $('worker').classList.toggle('down', !s.up);
+        $('worker-text').textContent = s.up ? 'swarm process up' : 'swarm process down';
+        renderRequests(s.requests);
+        // Down: nothing answers the views, so keep what the page shows.
+        if (!s.up) return;
+
+        const agents = new Map(s.board.agents.map((a) => [a.who, a]));
+        const pending = new Set(s.board.approvals.filter((a) => !a.decision).map((a) => a.who));
+        const bookings = new Map();
+        for (const b of s.board.bookings) bookings.set(`${b.who}:${b.kind}`, b.item);
+
+        for (const p of setup.roster) {
+          const el = tiles.get(p.id);
+          const a = agents.get(p.id);
+          const status = pending.has(p.id) ? 'waiting' : (a?.status ?? 'idle');
+          el.className = `tile s-${status}`;
+          for (const icon of el.querySelectorAll('.icons span')) {
+            const item = bookings.get(`${p.id}:${icon.dataset.k}`);
+            icon.classList.toggle('on', item !== undefined);
+            icon.title = item ?? '';
+          }
+          el.querySelector('.now').textContent =
+            status === 'done' ? 'all booked' : status === 'waiting' ? 'needs approval' : (a?.detail ?? '');
+        }
+
+        const coord = agents.get('coordinator');
+        $('coord-avatar').className = `avatar s-${coord?.status ?? 'idle'}`;
+        $('coord-avatar').parentElement.className = `coordinator s-${coord?.status ?? 'idle'}`;
+        $('coord-detail').textContent = coord
+          ? coord.status === 'done'
+            ? coord.detail
+            : coord.status === 'waiting'
+              ? `${coord.detail}…`
+              : `Thinking about: ${coord.detail}`
+          : 'Waiting for a plan to start.';
+        $('start').disabled = coord !== undefined;
+
+        $('spent').innerHTML = `${euro(s.budget.spent)} <small>of ${euro(s.budget.budget)}</small>`;
+        $('spent-bar').style.width = `${Math.min(100, (100 * s.budget.spent) / s.budget.budget)}%`;
+        $('charges').textContent = s.budget.charges;
+
+        $('items').innerHTML = s.items
+          .map((i) => {
+            const full = i.who.length >= i.capacity;
+            return `<div class="row"><span>${i.kind === 'hotel' ? '🏨' : '🎟️'} ${esc(i.name)}${full ? '<span class="full-tag">FULL</span>' : ''}</span>
+        <span class="n"><b>${i.who.length}</b> / ${i.capacity}</span></div>
+        <div class="meter ${full ? 'full' : ''}"><div style="width:${(100 * i.who.length) / i.capacity}%"></div></div>`;
+          })
+          .join('');
+
+        const names = new Map(setup.roster.map((p) => [p.id, p.name]));
+        $('approvals-panel').hidden = s.board.approvals.length === 0;
+        $('approvals').innerHTML = s.board.approvals
+          .map(
+            (a) => `<div class="approval ${a.decision ? 'decided' : ''}">
+          <div class="who">${esc(names.get(a.who) ?? a.who)}</div>
+          <div class="what">${esc(a.what)}</div>
+          ${
+            a.decision
+              ? `<div>${esc(a.decision)}</div>`
+              : `<div class="buttons"><button class="ok" data-key="${esc(a.key)}" data-d="approved">Approve</button>
+               <button class="no" data-key="${esc(a.key)}" data-d="rejected: over the travel policy, fly economy">Reject</button></div>`
+          }
+        </div>`,
+          )
+          .join('');
+
+        const feed = $('feed');
+        const atBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 30;
+        feed.innerHTML =
+          s.board.events.length === 0
+            ? '<div class="empty">No events yet.</div>'
+            : s.board.events.map((e) => `<div>${esc(e.text)}</div>`).join('');
+        if (atBottom) feed.scrollTop = feed.scrollHeight;
+      }
+
+      function renderRequests(r) {
+        r ??= { total: 0, repeated: 0, repeatedCompleted: 0 };
+        $('req-total').textContent = r.total;
+        $('req-repeated').textContent = r.repeated;
+        $('req-completed').textContent = r.repeatedCompleted;
+      }
+
+      async function poll() {
+        try {
+          const res = await fetch(`/api/state?offsite=${encodeURIComponent(offsite)}`);
+          if (res.ok) render(await res.json());
+        } catch {}
+        setTimeout(poll, 400);
+      }
+
+      $('approvals').addEventListener('click', async (e) => {
+        const b = e.target.closest('button[data-key]');
+        if (!b) return;
+        b.disabled = true;
+        await fetch('/api/decide', {
+          method: 'POST',
+          body: JSON.stringify({ key: b.dataset.key, decision: b.dataset.d }),
+        });
+      });
+      $('start').addEventListener('click', async () => {
+        $('start').disabled = true;
+        await fetch('/api/start', { method: 'POST', body: JSON.stringify({ offsite }) });
+      });
+      $('new').addEventListener('click', () => {
+        location.search = `?run=lisbon-${Date.now().toString(36).slice(-5)}`;
+      });
+
+      (async () => {
+        setup = await (await fetch('/api/setup')).json();
+        buildGrid();
+        poll();
+      })();
+    </script>
+  </body>
+</html>
