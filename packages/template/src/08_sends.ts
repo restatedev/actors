@@ -20,9 +20,13 @@
  *   curl localhost:8080/wallet/alice/transfer --json '{"to": "alice", "amount": 5}'     # fails: a transfer needs another wallet
  */
 import * as restate from '@restatedev/actors';
+import { z } from 'zod';
 
 const balanceOf = async (db: restate.DatabaseReader) =>
   (await db.get<{ balance: number }>('SELECT coalesce(sum(amount), 0) AS balance FROM entries'))?.balance ?? 0;
+
+const Deposit = z.object({ id: z.string(), amount: z.number().int().positive(), note: z.string().optional() });
+const Transfer = z.object({ to: z.string(), amount: z.number().int().positive() });
 
 const wallet = restate.actor({
   name: 'wallet',
@@ -33,31 +37,37 @@ const wallet = restate.actor({
     'CREATE UNIQUE INDEX entries_by_id ON entries (id)',
   ],
   handlers: {
-    deposit: async (ctx, { id, amount, note }: { id: string; amount: number; note?: string }) => {
-      await ctx.db.execute('INSERT OR IGNORE INTO entries (id, amount, note) VALUES (?, ?, ?)', [
-        id,
-        amount,
-        note ?? null,
-      ]);
-      return balanceOf(ctx.db);
+    deposit: {
+      input: restate.serde.schema(Deposit),
+      handler: async (ctx, { id, amount, note }) => {
+        await ctx.db.execute('INSERT OR IGNORE INTO entries (id, amount, note) VALUES (?, ?, ?)', [
+          id,
+          amount,
+          note ?? null,
+        ]);
+        return balanceOf(ctx.db);
+      },
     },
 
-    transfer: (ctx, { to, amount }: { to: string; amount: number }) => {
-      // The debit and the deposit share the transfer's id, which `entries` holds once: to the same wallet, the
-      // deposit would be ignored and the money lost.
-      if (to === ctx.key) throw new restate.TerminalError('A transfer needs another wallet');
-      return ctx.db.transaction(async (tx) => {
-        // The transfer's id, the same on every attempt (06). Bob's wallet records it too.
-        const id = ctx.invocation.id;
-        // A retry finds the transfer already committed, with its send: it does nothing more.
-        const done = await tx.get('SELECT 1 FROM entries WHERE id = ?', [id]);
-        if (done === undefined) {
-          await tx.execute('INSERT INTO entries (id, amount, note) VALUES (?, ?, ?)', [id, -amount, `to ${to}`]);
-          if ((await balanceOf(tx)) < 0) throw new restate.TerminalError('Not enough money');
-          tx.send(wallet, to).deposit({ id, amount, note: `from ${ctx.key}` }); // delivered once this commits
-        }
-        return balanceOf(tx);
-      });
+    transfer: {
+      input: restate.serde.schema(Transfer),
+      handler: (ctx, { to, amount }) => {
+        // The debit and the deposit share the transfer's id, which `entries` holds once: to the same wallet, the
+        // deposit would be ignored and the money lost.
+        if (to === ctx.key) throw new restate.TerminalError('A transfer needs another wallet');
+        return ctx.db.transaction(async (tx) => {
+          // The transfer's id, the same on every attempt (06). Bob's wallet records it too.
+          const id = ctx.invocation.id;
+          // A retry finds the transfer already committed, with its send: it does nothing more.
+          const done = await tx.get('SELECT 1 FROM entries WHERE id = ?', [id]);
+          if (done === undefined) {
+            await tx.execute('INSERT INTO entries (id, amount, note) VALUES (?, ?, ?)', [id, -amount, `to ${to}`]);
+            if ((await balanceOf(tx)) < 0) throw new restate.TerminalError('Not enough money');
+            tx.send(wallet, to).deposit({ id, amount, note: `from ${ctx.key}` }); // delivered once this commits
+          }
+          return balanceOf(tx);
+        });
+      },
     },
   },
   views: {

@@ -20,27 +20,36 @@
  *   curl localhost:8080/wallet/alice/history                                            # lunch, but no boat
  */
 import * as restate from '@restatedev/actors';
+import { z } from 'zod';
 
 const balanceOf = async (db: restate.DatabaseReader) =>
   (await db.get<{ balance: number }>('SELECT coalesce(sum(amount), 0) AS balance FROM entries'))?.balance ?? 0;
+
+const Payment = z.object({ amount: z.number().int().positive(), note: z.string().optional() });
 
 const wallet = restate.actor({
   name: 'wallet',
   schema: ['CREATE TABLE entries (amount INTEGER NOT NULL)', 'ALTER TABLE entries ADD COLUMN note TEXT'],
   handlers: {
-    deposit: async (ctx, { amount, note }: { amount: number; note?: string }) => {
-      await ctx.db.execute('INSERT INTO entries (amount, note) VALUES (?, ?)', [amount, note ?? null]);
-      return balanceOf(ctx.db);
+    deposit: {
+      input: restate.serde.schema(Payment),
+      handler: async (ctx, { amount, note }) => {
+        await ctx.db.execute('INSERT INTO entries (amount, note) VALUES (?, ?)', [amount, note ?? null]);
+        return balanceOf(ctx.db);
+      },
     },
 
-    spend: (ctx, { amount, note }: { amount: number; note?: string }) =>
-      ctx.db.transaction(async (tx) => {
-        await tx.execute('INSERT INTO entries (amount, note) VALUES (?, ?)', [-amount, note ?? null]);
-        const balance = await balanceOf(tx);
-        // Throwing rolls back the insert above.
-        if (balance < 0) throw new restate.TerminalError('Not enough money');
-        return balance;
-      }),
+    spend: {
+      input: restate.serde.schema(Payment),
+      handler: (ctx, { amount, note }) =>
+        ctx.db.transaction(async (tx) => {
+          await tx.execute('INSERT INTO entries (amount, note) VALUES (?, ?)', [-amount, note ?? null]);
+          const balance = await balanceOf(tx);
+          // Throwing rolls back the insert above.
+          if (balance < 0) throw new restate.TerminalError('Not enough money');
+          return balance;
+        }),
+    },
   },
   views: {
     balance: async (ctx) => balanceOf(ctx.db),

@@ -18,16 +18,23 @@
  *   curl localhost:8080/handle/ace/owner                    # "alice"
  */
 import * as restate from '@restatedev/actors';
+import { z } from 'zod';
+
+const Name = z.string().min(1);
+const Deposit = z.object({ id: z.string(), amount: z.number().int().positive(), note: z.string().optional() });
 
 const handle = restate.actor({
   name: 'handle',
   schema: ['CREATE TABLE owner (wallet TEXT NOT NULL)'],
   handlers: {
     /** Give the handle to `wallet`, unless another wallet has it, and answer with its owner. */
-    claim: async (ctx, wallet: string) => {
-      await ctx.db.execute('INSERT INTO owner (wallet) SELECT ? WHERE NOT EXISTS (SELECT 1 FROM owner)', [wallet]);
-      const owner = await ctx.db.get<{ wallet: string }>('SELECT wallet FROM owner');
-      return owner!.wallet; // there is one: the insert above made sure
+    claim: {
+      input: restate.serde.schema(Name),
+      handler: async (ctx, wallet) => {
+        await ctx.db.execute('INSERT INTO owner (wallet) SELECT ? WHERE NOT EXISTS (SELECT 1 FROM owner)', [wallet]);
+        const owner = await ctx.db.get<{ wallet: string }>('SELECT wallet FROM owner');
+        return owner!.wallet; // there is one: the insert above made sure
+      },
     },
   },
   views: {
@@ -47,20 +54,26 @@ const wallet = restate.actor({
     'CREATE UNIQUE INDEX entries_by_id ON entries (id)',
   ],
   handlers: {
-    deposit: async (ctx, { id, amount, note }: { id: string; amount: number; note?: string }) => {
-      await ctx.db.execute('INSERT OR IGNORE INTO entries (id, amount, note) VALUES (?, ?, ?)', [
-        id,
-        amount,
-        note ?? null,
-      ]);
-      return balanceOf(ctx.db);
+    deposit: {
+      input: restate.serde.schema(Deposit),
+      handler: async (ctx, { id, amount, note }) => {
+        await ctx.db.execute('INSERT OR IGNORE INTO entries (id, amount, note) VALUES (?, ?, ?)', [
+          id,
+          amount,
+          note ?? null,
+        ]);
+        return balanceOf(ctx.db);
+      },
     },
 
-    claim: async (ctx, name: string) => {
-      const options = { idempotencyKey: `${ctx.invocation.id}:claim` };
-      const owner = await ctx.rpc(handle, name, options).claim(ctx.key);
-      if (owner !== ctx.key) throw new restate.TerminalError(`@${name} belongs to ${owner}`);
-      return `${ctx.key} is now @${name}`;
+    claim: {
+      input: restate.serde.schema(Name),
+      handler: async (ctx, name) => {
+        const options = { idempotencyKey: `${ctx.invocation.id}:claim` };
+        const owner = await ctx.rpc(handle, name, options).claim(ctx.key);
+        if (owner !== ctx.key) throw new restate.TerminalError(`@${name} belongs to ${owner}`);
+        return `${ctx.key} is now @${name}`;
+      },
     },
   },
   views: {

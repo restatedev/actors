@@ -25,7 +25,7 @@ A turn is a handler of an actor: the `restate-actors` skill's rules hold here to
 
 ```ts
 // Once per invocation: a retry finds this message again, by the request's id.
-chat: (ctx, message: string) => ask(ctx, pi(ctx), message),
+chat: { input: restate.serde.schema(Message), handler: (ctx, message) => ask(ctx, pi(ctx), message) },
 // Read-only: it resumes no work, and asks no model. pi's system prompt and the tools' results are left out.
 history: async (ctx) =>
   (await messages(ctx, pi(ctx))).flatMap((m) => {
@@ -83,12 +83,14 @@ this key with no answer ([`turns-stop.ts`](https://github.com/restatedev/actors/
 ```ts
 schema: ['CREATE TABLE turns (id TEXT PRIMARY KEY, message TEXT NOT NULL, answer TEXT)'],
 handlers: {
-  chat: async (ctx, message: string) => {
-    // Under the invocation id, the same on every attempt: a retry finds the row, and a view sees it at once.
-    await ctx.db.execute('INSERT OR IGNORE INTO turns (id, message) VALUES (?, ?)', [ctx.invocation.id, message]);
-    const answer = await ask(ctx, pi(ctx), message);
-    await ctx.db.execute('UPDATE turns SET answer = ? WHERE id = ?', [answer, ctx.invocation.id]);
-    return answer;
+  chat: {
+    input: restate.serde.schema(Message),
+    handler: async (ctx, message) => {
+      await ctx.db.execute('INSERT OR IGNORE INTO turns (id, message) VALUES (?, ?)', [ctx.invocation.id, message]);
+      const answer = await ask(ctx, pi(ctx), message);
+      await ctx.db.execute('UPDATE turns SET answer = ? WHERE id = ?', [answer, ctx.invocation.id]);
+      return answer;
+    },
   },
 },
 views: {

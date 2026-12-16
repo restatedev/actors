@@ -51,6 +51,8 @@ description: How to write Restate actors with @restatedev/actors (restate.actor,
    handler. Send instead.
 9. **Reads that must not wait for a running handler are views.** A view's context has `key`, `invocation`, a
    read-only `db`, `rpc` and `cancel`, nothing else.
+10. **A handler that takes an input declares it with a zod schema**, `input: restate.serde.schema(Schema)`: it types
+    the parameter (leave it unannotated), and an input it refuses is a 400 before the handler runs, not a retry.
 
 ## The API by task
 
@@ -58,20 +60,23 @@ An actor with a handler and a view, served on port 9080 (or `PORT`):
 
 ```ts
 import * as restate from '@restatedev/actors';
+import { z } from 'zod';
+
+const Note = z.string().min(1);
 
 const notes = restate.actor({
   name: 'notes',
   schema: ['CREATE TABLE notes (text TEXT NOT NULL)'],
   handlers: {
-    add: async (ctx, text: string) => {
-      await ctx.db.execute('INSERT INTO notes (text) VALUES (?)', [text]);
+    add: {
+      input: restate.serde.schema(Note),
+      handler: async (ctx, text) => {
+        await ctx.db.execute('INSERT INTO notes (text) VALUES (?)', [text]);
+      },
     },
   },
   views: {
-    list: async (ctx) => {
-      const rows = await ctx.db.query<{ text: string }>('SELECT text FROM notes ORDER BY rowid');
-      return rows.map((row) => row.text);
-    },
+    list: async (ctx) => ctx.db.query<{ text: string }>('SELECT text FROM notes ORDER BY rowid'),
   },
 });
 
