@@ -1,15 +1,19 @@
 # Configuration and limits
 
-The options an actor takes, the errors a handler sees, and the limits of a database. The environment variables
-a process reads are in [operations](../applications/operations.md#environment-variables), and Restate's inactivity
-timeout (`RESTATE_WORKER__INVOKER__INACTIVITY_TIMEOUT`, a minute by default) in [long work](../actors/long-work.md).
+Options accepted on handlers, actors, and endpoints, the errors a handler can encounter, and the storage limits of a
+database. See [operations](../applications/operations.md#environment-variables) for process environment variables and
+[long work](../actors/long-work.md) for Restate's inactivity timeout (`RESTATE_WORKER__INVOKER__INACTIVITY_TIMEOUT`,
+one minute by default).
 
 ## Handler, actor, and endpoint options
 
-A handler's option wins over its actor's, which wins over the endpoint's `defaultServiceOptions`.
+A handler option overrides its actor's option, which overrides the endpoint's `defaultServiceOptions`.
 
-- The SDK's handler options and `ObjectOptions` apply, among them `inactivityTimeout`, `serde` (JSON by default), `asTerminalError`, `hooks`, the retry policy, `idempotencyRetention` and `ingressPrivate`.
-- Refused when the actor is defined or the endpoint bound: `state`, `enableLazyState`, `onJournalMismatchErrors` and `explicitCancellation`, and on an endpoint that serves an actor, `journalValueCodecProvider`.
+- Standard SDK handler options and `ObjectOptions` apply, including `inactivityTimeout`, `serde` (JSON by default),
+  `asTerminalError`, `hooks`, retry policy settings, `idempotencyRetention`, and `ingressPrivate`.
+- Defining an actor or binding an endpoint rejects these options: `state`, `enableLazyState`,
+  `onJournalMismatchErrors`, `explicitCancellation`, and (on any endpoint serving an actor)
+  `journalValueCodecProvider`.
 
 ## Errors
 

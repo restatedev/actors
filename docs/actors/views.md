@@ -1,11 +1,11 @@
 # Views
 
-A view is an entry of an actor that only reads, and runs beside the handlers instead of waiting for them. This
-page shows how to read a key's database while a handler of the same key is writing it, and what a view sees.
+A view is a read-only entry on an actor that runs concurrently beside handlers instead of waiting in the key's queue. It
+reads a snapshot of the key's database while a handler writes to it.
 
 ## Example
 
-`load` writes for a long time; `progress` answers at once, whatever `load` is doing:
+`load` writes rows one by one; `progress` answers immediately while `load` runs:
 
 <!-- from: packages/examples/docs/views.ts#load -->
 
@@ -40,6 +40,8 @@ const imports = restate.actor({
 });
 ```
 
+Call `load` and query `progress` beside it:
+
 ```sh
 curl localhost:8080/imports/a/load --json '["one", "two", "three"]'
 curl localhost:8080/imports/a/progress
@@ -60,34 +62,33 @@ sequenceDiagram
     DB-->>V: 2: line 2 is not in the snapshot
 ```
 
-- A handler is registered with Restate as an exclusive handler, a view as a shared one. Restate runs one
-  handler per key at a time, and views beside it.
-- A view reads one snapshot: the database as committed when its invocation started. Every read of the view sees the
-  same snapshot, whatever the handlers commit meanwhile. To see newer commits, call the view again: a view that polls
-  in a loop sees the same rows every time.
-- A view that is still reading after the handlers made further checkpoints since its snapshot fails with "is gone", a
-  storage error, which Restate retries on a newer snapshot. The storage keeps the last two checkpoints. Keep views
-  short.
-- A view opens the database on its first call: one that only calls `ctx.cancel` never opens it.
-- A key that has never been written reads as empty tables: the view applies the schema in its own session, which
-  stores nothing.
+- A handler is registered with Restate as an exclusive handler and a view as a shared handler. One handler runs per
+  key at a time, while views run beside it.
+- A view reads one snapshot: the database as committed when the view's invocation started. Every read in that invocation
+  sees the same snapshot, regardless of what handlers commit meanwhile. Call the view again to see newer commits;
+  polling in a loop inside one view returns the same rows each time.
+- Storage keeps the last two checkpoints. If a view is still reading after handlers made further checkpoints since its
+  snapshot, the view fails with "is gone", a retryable storage error that Restate retries against a newer snapshot. Keep
+  views short.
+- A view opens the database on its first call; a view that only calls `ctx.cancel` never opens it.
+- An unwritten key reads as empty tables: the view applies the schema in its own session and stores nothing.
 
 ## What a view can do
 
-- `ctx.key`, `ctx.invocation` (`id`, `target`, `attempt`, `headers`, `attemptHeaders`, `body`, `idempotencyKey`,
-  `scope`, `limitKey`, `abortSignal`, `cancelSignal` — without `storage` or `signal`), `ctx.db` with `query`, `get` and
-  `values`, `ctx.rpc` and `ctx.cancel`. Nothing else: no `send`, `working`, `span`, `invocationOf`, `execute` or
-  `transaction`.
-- A writing statement through `query` fails with an SQL error, which reaches the view as a `TerminalError`: the view's
-  database is read-only.
-- `ctx.cancel` lets a view stop a handler of its own key ([cancellation](cancellation.md#example)).
-- A name is either a handler or a view, not both.
+- A view's context provides `ctx.key`, `ctx.invocation` (`id`, `target`, `attempt`, `headers`, `attemptHeaders`, `body`,
+  `idempotencyKey`, `scope`, `limitKey`, `abortSignal`, `cancelSignal` — without `storage` or `signal`), `ctx.db` with
+  `query`, `get`, and `values`, `ctx.rpc`, and `ctx.cancel`. It has no `send`, `working`, `span`, `invocationOf`,
+  `execute`, or `transaction`.
+- The view's database is read-only: running a write statement through `query` fails with an SQL error, which rejects
+  with a `TerminalError`.
+- `ctx.cancel` lets a view stop a running handler on its own key ([cancellation](cancellation.md#example)).
+- An entry name belongs to either a handler or a view, never both.
 
 ## Exactly
 
-- [S-4](../semantics.md#attempts): handlers exclusive, views shared.
-- [S-5](../semantics.md#attempts): a view's context, and its read-only database.
-- [S-6](../semantics.md#attempts): one snapshot, as of the invocation's start; "is gone".
+- [S-4](../semantics.md#attempts): handlers are exclusive; views are shared.
+- [S-5](../semantics.md#attempts): a view's context and read-only database.
+- [S-6](../semantics.md#attempts): one snapshot as of the invocation's start, and the "is gone" error.
 - [S-7](../semantics.md#attempts): a view opens the database on its first call.
-- [A-1](../semantics.md#restate), [A-12](../semantics.md#restate): one exclusive invocation per key; the head sent
-  with the invocation's start.
+- [A-1](../semantics.md#restate), [A-12](../semantics.md#restate): one exclusive invocation per key, and the database
+  head sent at invocation start.

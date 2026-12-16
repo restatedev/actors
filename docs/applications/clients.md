@@ -1,8 +1,7 @@
 # Clients and progress views
 
-A browser or an app rarely calls Restate's ingress itself. Your backend does: it signs the user in, checks which keys
-the user may reach, sends invocations to Restate, reads progress from views, and stops turns. This page shows the
-calls it makes.
+Browsers and mobile apps rarely call Restate's ingress directly. Instead, your backend authenticates the user, checks
+which keys they may access, forwards invocations to Restate, reads progress from views, and cancels turns.
 
 ## Sending, attaching
 
@@ -11,6 +10,8 @@ calls it makes.
 | `POST /<actor>/<key>/<handler>`       | runs the handler or view, and answers with its result               |
 | `POST /<actor>/<key>/<handler>/send`  | queues the invocation, and answers at once with its id              |
 | `GET /restate/invocation/<id>/attach` | waits for that invocation's result: after a reload, after a `/send` |
+
+Start a turn asynchronously with `/send`, poll a view for progress, and attach to await the final answer:
 
 ```sh
 curl localhost:8080/assistant/alice/chat/send -H 'idempotency-key: msg-42' --json '"Plan my Friday."'
@@ -21,14 +22,14 @@ curl localhost:8080/restate/invocation/inv_1…/attach       # the answer, once 
 
 ## A message sent twice
 
-A client on a bad network sends the same message twice. Two ids make it count once:
+When a client on an unreliable network sends the same message twice, two ids ensure it counts once:
 
-- The `idempotency-key` header makes Restate's ingress answer a repeat with the first invocation, for the target's
-  idempotency retention (a day by default).
-- An id of the message's own, passed to `ask` as `requestId`, makes the conversation answer a repeat with the first
-  turn's answer, also after that retention ([turns](../agents/turns.md#what-a-turn-is)).
+- **The `idempotency-key` header:** makes Restate's ingress return the first invocation for any duplicate request within
+  the target's idempotency retention period (one day by default).
+- **The message's `requestId`:** passed to `ask`, makes the conversation return the first turn's stored answer even
+  after Restate's idempotency retention expires ([turns](../agents/turns.md#what-a-turn-is)).
 
-Make the id once, where the user sends the message, and pass it in both.
+Generate one id when the user submits the message and pass it in both places.
 
 ## Progress while a turn runs
 
@@ -54,17 +55,18 @@ sequenceDiagram
     R-->>UI: the answer, or the error it ended with
 ```
 
-A handler waits behind the turn, so progress comes from a view. In LangGraph, `messages(ctx.db)` in a view shows each
-step as it is stored. In pi and OpenCode, record what the user should see in a table of your own and read it in a view
+Because a handler waits in the key's queue behind a running turn, read progress from a view. In LangGraph, calling
+`messages(ctx.db)` in a view returns each step as it commits. In pi and OpenCode, write progress rows to your own table
+from the handler and query that table from a view
 ([conversations](../agents/conversations.md#where-each-framework-keeps-it)).
 
 ## What your backend keeps to itself
 
-- Restate's ingress (8080) and admin API (9070) are not for browsers. Restate routes by key and checks no user: your
-  backend decides which keys a user may reach, and which invocations they may stop.
-- Keep `{ user, key, invocation id }` when `/send` answers, to check a request to attach or stop against it
-  ([stopping a turn](../agents/turns.md#stopping-a-turn)).
-- Send the browser what it should see, not the framework's records: those can hold the system prompt, tool arguments
-  and errors.
-- Tell a turn's outcome from `attach`: a view's rows cannot tell a turn that runs from one that failed or was
-  cancelled.
+- Do not expose Restate's ingress (port 8080) or admin API (port 9070) to browsers. Restate routes by key without
+  checking user identity; your backend decides which keys a user may call and which invocations they may cancel.
+- Record `{ user, key, invocation id }` when `/send` responds, and verify that record before letting a user attach to
+  or stop an invocation ([stopping a turn](../agents/turns.md#stopping-a-turn)).
+- Return only the fields your UI needs rather than raw framework message records, which can contain system prompts,
+  tool arguments, and internal errors.
+- Read a turn's final status from `attach`: rows in a view cannot distinguish a turn that is still running from one
+  that failed or was cancelled.

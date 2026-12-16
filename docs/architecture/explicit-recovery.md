@@ -1,20 +1,20 @@
 # The explicit recovery protocol
 
-Actors run on a service protocol of their own, explicit recovery, which Restate speaks beside its journal
-replay protocol. The VM that speaks it, `ExplicitRecoveryVM`, is in `restate-sdk-shared-core`; the package drives it
-through its native addon. This page shows what goes over the wire and how a SQL read reaches Restate. The package's
-[design note](../../packages/actors/docs/explicit-recovery.md) has the driver's side in full.
+Actors run on Restate's explicit recovery service protocol, served alongside the journal replay protocol.
+`ExplicitRecoveryVM` in `restate-sdk-shared-core` implements the protocol state machine, and the package drives it
+through its native addon. For the full driver specification, see the package's
+[design note](../../packages/actors/docs/explicit-recovery.md).
 
 ## Discovery and the stream
 
-- Discovery answers with endpoint manifest v6. Each handler of an actor is declared on the protocol family
-  `EXPLICIT_RECOVERY`, version 1, with `state: { preload: ["v22/head"] }`: Restate sends the key's database head in
-  the first message.
-- An invocation is one bidirectional HTTP/2 stream of content type
-  `application/vnd.restate.invocation.explicitrecovery.v1`. A request of another protocol is answered 415, and runs
-  nothing ([S-38](../semantics.md#how-an-attempt-ends)).
-- Each message is an 8-byte header (its type, and the payload's length) and a protobuf payload. A message the VM does
-  not know, or a stream cut inside a message, fails the attempt with 571 (protocol violation).
+- Discovery responds with endpoint manifest v6. Each actor handler is advertised under protocol family
+  `EXPLICIT_RECOVERY`, version 1, with `state: { preload: ["v22/head"] }`, so Restate includes the key's database head
+  in the opening message.
+- Each invocation runs over a single bidirectional HTTP/2 stream with content type
+  `application/vnd.restate.invocation.explicitrecovery.v1`. Requests using another protocol receive HTTP 415 without
+  running the handler ([S-38](../semantics.md#how-an-attempt-ends)).
+- Every frame consists of an 8-byte header (message type and payload length) followed by a protobuf payload. An
+  unrecognized message type or a truncated frame aborts the attempt with status 571 (protocol violation).
 
 | Messages      | From    | What                                                                                                             |
 | ------------- | ------- | ---------------------------------------------------------------------------------------------------------------- |
@@ -35,22 +35,23 @@ flowchart LR
     GRP -->|"input closed / error"| ERR
 ```
 
-- **No replay.** The handler runs as soon as `StartMessage` arrives. Each action that waits for a result gets a handle
-  (from 17 on; the first 16 are reserved, 1 for the cancellation), and results are taken in any order: calls,
-  database reads and signal reads can be awaited together.
-- **Local state.** The VM keeps the actor's and the invocation's state as far as it knows them. A value up to 4 KiB
-  that the attempt wrote stays in memory, so reading it again (the head, say) asks Restate nothing.
-- **Atomic groups.** A commit opens a group, adds its writes and its sends, and closes it, without awaiting in between:
-  Restate applies the group whole or not at all. Spans and heartbeats go out at once, outside the group.
-- **A commit's size.** A group holds up to 8 MiB of keys and values. What does not fit goes out first, as writes of
-  pages that nothing names until the head does; the head goes last, in the group. A crash between them leaves pages no
-  head points to, and the database as it was.
-- **Invalid input.** An invocation id that does not parse, an empty idempotency key or a signal index out of range is
-  refused with 400 before anything is written, and the attempt goes on: the handler gets a `TerminalError` it can
-  catch.
-- **Shutdown.** When Restate closes its side, the VM writes `ShutdownMessage` with the count of notifications the
-  handler took, drops an open group, and fails every later action; the addon marks those errors `ATTEMPT_SHUT_DOWN`,
-  which the handler sees as the attempt's end ([long work](../actors/long-work.md#what-suspends)).
+- **No replay.** The handler starts as soon as `StartMessage` arrives. Every action that awaits a result receives a
+  handle (starting at 17; handles 1–16 are reserved, with 1 assigned to cancellation), and notifications can resolve in
+  any order so RPCs, database reads, and signal reads can be awaited together.
+- **Local state.** The VM tracks actor and invocation state as far as it knows it, and keeps values up to 4 KiB that
+  the attempt wrote in memory, so re-reading one (such as the head) does not contact Restate.
+- **Atomic groups.** A database commit opens an atomic group, appends its state writes and sends, and closes the group
+  without awaiting in between; Restate applies the entire group atomically or not at all. Spans and heartbeats bypass
+  the group and go out immediately.
+- **Commit size limit.** An atomic group holds at most 8 MiB of keys and values. Any pages beyond 8 MiB are written
+  before the group as unreferenced page keys, and the head is written last inside the group. A crash before the group
+  commits leaves unreferenced pages and preserves the previous database state.
+- **Invalid input.** A malformed invocation id, empty idempotency key, or out-of-range signal index fails immediately
+  with code 400 before writing to the stream, returning a catchable `TerminalError` to the handler while the attempt
+  continues.
+- **Shutdown.** When Restate closes its half of the stream, the VM emits `ShutdownMessage` with the count of processed
+  notifications, discards any open atomic group, and rejects subsequent actions, which the addon marks
+  `ATTEMPT_SHUT_DOWN` and the handler observes as the attempt's end ([long work](../actors/long-work.md#what-suspends)).
 
 ## From SQL to Restate
 
@@ -63,11 +64,11 @@ flowchart LR
     Pump <-->|"HTTP/2"| Restate["Restate"]
 ```
 
-- The VM sits behind one mutex that the JS thread and the addon's threads share, held only for in-memory work, never
-  across a wait.
-- `VmStore` is the storage engine's key/value store over that VM, in Rust: a page read that misses the cache, or a
-  commit, issues its action and registers its waiter under one lock, then asks the JS side for one tick to write the
-  stream. Pages do not cross into JavaScript.
-- [The native addon's README](../../packages/actors/native/README.md) lists its bindings.
+- A single mutex guards the VM across the JavaScript thread and the native addon's worker threads; it is held only
+  during in-memory operations, never across an async wait.
+- `VmStore` implements the storage engine's key/value interface in Rust directly over the VM: a cache-missing page read
+  or a commit enqueues its action and registers its waiter under a single lock acquisition, then schedules one
+  JavaScript tick to flush the HTTP/2 stream. Database pages never cross into JavaScript.
+- See [the native addon's README](../../packages/actors/native/README.md) for the N-API binding list.
 
-Next: [the storage engine](storage-engine.md), which lays a database out over this key/value interface.
+Next: [the storage engine](storage-engine.md), which maps SQLite pages onto this key/value store.

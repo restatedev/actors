@@ -1,15 +1,15 @@
 # The storage engine
 
-A key's database is SQLite pages, stored in the actor's Restate state, and for a large database in an object store.
-The storage engine in `restate-sdk-shared-core` lays the pages out over a key/value store of five operations (`get`,
-`put`, `delete`, `sync`, `keys`); on Restate that store is the attempt's VM
-([the explicit recovery protocol](explicit-recovery.md#from-sql-to-restate)). This page shows the layout, what a
-commit and a checkpoint write, and what the page cache keeps. Its design and format notes are in the crate, under
-`src/state/docs/`.
+Each key's database consists of SQLite pages stored in the actor's Restate state and, for large databases, tiered to an
+object store. The storage engine in `restate-sdk-shared-core` maps these pages onto a five-operation key/value store
+(`get`, `put`, `delete`, `sync`, `keys`) backed by the attempt's VM
+([the explicit recovery protocol](explicit-recovery.md#from-sql-to-restate)). Full format notes live in the Rust crate
+under `src/state/docs/`.
 
 ## The layout
 
-A database at version `n` is a checkpoint `c` and the tail of commits after it: `state(n) = checkpoint(c) + tail(c+1..n)`.
+A database at version `n` is the sum of checkpoint `c` and the tail of commits after it:
+`state(n) = checkpoint(c) + tail(c+1..n)`.
 
 ```mermaid
 flowchart TB
@@ -31,47 +31,51 @@ flowchart TB
 | `v22/pack/l0/<v>-<nonce>/<part>`  | a pack kept in Restate                                                                              |
 | `<base>/<segment>/l1/<v>-<nonce>` | a pack in the object store                                                                          |
 
-- Every key but the head is written once and never changed: each carries a random nonce, so a cache never holds a
-  stale copy, and a writer that lost its key cannot overwrite a newer one's pack.
-- A commit writes one tail entry and the head, in one atomic group. A commit is durable once Restate acknowledges it.
-- A checkpoint folds the tail into a pack and a manifest, when the tail reaches 128 entries or 1 MiB (less for a small
-  database), and starts a new tail.
+- Every key except the head is immutable and includes a random nonce: caches never serve stale values, and a stale
+  writer cannot overwrite a newer pack.
+- Each commit writes one tail entry and updates the head in a single atomic group, becoming durable once Restate
+  acknowledges the group.
+- When the tail reaches 128 entries or 1 MiB (or less on a small database), a checkpoint folds the tail into a pack and
+  a manifest and starts a fresh tail.
 
 ## Packs
 
-- A pack groups the database's pages in frames of 4 pages, compressed together. A checkpoint that changes a page of a
-  frame writes a patch of that page against the frame while the patches stay at most half the frame's size; past that,
-  it writes the frame again. Patches are never chained, so a read takes at most one frame and one patch.
-- A database of up to 16 pages is read whole when it opens.
-- A checkpoint compacts packs of which less than half is live, sparsest first, moving up to 64 MiB a checkpoint.
+- Packs group pages into 4-page frames compressed together. When a checkpoint updates a page inside an existing frame,
+  it writes a single-page patch against that frame as long as patches stay at or below half the frame's size; beyond
+  that threshold, it rewrites the full frame. Patches are never chained, so reading any page requires at most one frame
+  and one patch.
+- Databases of 16 pages or fewer are read in full when opened.
+- Each checkpoint compacts packs that are less than half live, starting with the sparsest and moving up to 64 MiB per
+  checkpoint.
 
 ## The object store
 
-- With `RESTATE_SQL_OBJECT_STORE` set, a checkpoint whose packs in Restate and tail reach `RESTATE_SQL_L0_BYTES` (4 MiB
-  by default; 0 for all) moves them into one pack in the store. Packs never move back.
-- A checkpoint the store fails leaves the commit in the tail, and the next is tried at longer intervals, up to one
-  flush in 64.
-- A namespace (`<service>/<key>`, and a database's name) becomes one directory of the store: letters `a-z`, digits and
-  `-` as they are, every other byte escaped, and a name longer than 128 bytes shortened with its SHA-256. No key's
-  directory is inside another's.
+- When `RESTATE_SQL_OBJECT_STORE` is set and the L0 packs in Restate plus the tail reach `RESTATE_SQL_L0_BYTES` (4 MiB
+  by default; 0 tiers every checkpoint), the checkpoint merges them into a single L1 pack in the object store. Packs
+  never move back from L1 to L0.
+- If an object store upload fails, the commit remains in the tail and checkpointing backs off up to once every 64
+  flushes.
+- Each database namespace (`<service>/<key>` and database name) maps to one object store directory: letters `a-z`,
+  digits, and `-` are kept as-is, other bytes are escaped, and names over 128 bytes are truncated with a SHA-256 suffix.
+  No key's directory nests inside another's.
 
 ## Two checkpoints, and garbage
 
-- The head keeps two checkpoints, the current and the previous, and the tail since the previous. A view reads a
-  snapshot within that window without a lock; once the handlers made two more checkpoints, its snapshot is gone
-  ([views](../actors/views.md)).
-- After a checkpoint, packs neither manifest names are deleted. The store is listed only when a checkpoint is in it,
-  or a checkpoint just stopped naming one of its packs.
+- The head references both the current and previous checkpoints plus all tail entries since the previous checkpoint. A
+  view reads its snapshot within that two-checkpoint window without locking; if handlers complete two further
+  checkpoints before the view finishes, its snapshot expires ([views](../actors/views.md)).
+- After each checkpoint, packs not referenced by either manifest are deleted. The engine lists the object store only
+  when a checkpoint resides there or has just dropped an L1 pack reference.
 
 ## The page cache
 
-- One per process, in memory (`RESTATE_SQL_CACHE_MEMORY`, 256 MiB) and in a disk file (`RESTATE_SQL_CACHE_DISK`,
-  1 GiB). It keeps only what never changes: manifests, tail entries, packs and ranges of the store's packs. The head is
-  always the one Restate sent.
-- Its keys include a random id per database, so one process can serve several Restate clusters.
-- The same memory bounds what the process keeps of each database between attempts: its last commit, and the engine
-  parked at it ([the SQL engine](sql-engine.md#what-the-process-keeps)). A state that another commit overtook since it
-  opened is refused rather than overwrite it, and after a commit whose outcome is unknown the next open syncs with
-  Restate first.
+- Each process maintains one shared page cache in memory (`RESTATE_SQL_CACHE_MEMORY`, 256 MiB) and on disk
+  (`RESTATE_SQL_CACHE_DISK`, 1 GiB). It caches only immutable objects — manifests, tail entries, L0 packs, and byte
+  ranges of L1 packs — while always taking the head sent by Restate.
+- Cache keys include each database's random id so a single process can serve multiple Restate clusters.
+- The memory budget also bounds what the process retains per database between attempts: its latest committed state and
+  a parked SQL engine ([the SQL engine](sql-engine.md#what-the-process-keeps)). If another commit has overtaken a
+  state since it opened, that state is refused rather than overwriting the newer one. If an earlier commit's outcome is
+  uncertain, the next open syncs with Restate before running.
 
 Next: [the SQL engine](sql-engine.md).

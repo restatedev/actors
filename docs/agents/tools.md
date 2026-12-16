@@ -1,10 +1,8 @@
 # Tools
 
-This page shows how to write a tool for an agent on an actor: one
-that calls another service exactly once across retries, one that works for a
-long time, one that waits and lets the invocation suspend, one that waits for
-a person's decision, and one that stops when the turn is cancelled. The same
-tool is shown in pi, LangGraph and OpenCode, and a table says where they differ.
+Tools on an actor run inside a handler attempt: they use idempotency keys to call other services once across retries,
+wrap slow local work in `ctx.working`, and watch the framework's abort signal to stop on cancellation. In pi and
+LangGraph, they await `ctx.rpc` outside `ctx.working` to suspend.
 
 ## What the integration keeps alive
 
@@ -13,9 +11,9 @@ tool is shown in pi, LangGraph and OpenCode, and a table says where they differ.
 | pi, LangGraph | each model request                 | slow work of the tool's own goes in `ctx.working`; a plain `ctx.rpc` lets the invocation suspend |
 | OpenCode      | each model step, and each tool run | nothing                                                                                          |
 
-In pi and LangGraph, a tool that does slow work of its own (a `fetch`, computation, a timer) without `ctx.working` gets
-its attempt restarted after Restate's inactivity timeout. Wrap slow work in `ctx.working` and pass the tool's abort
-signal:
+In pi and LangGraph, a tool that runs slow local work (such as `fetch`, computation, or a timer) outside `ctx.working`
+has its attempt shut down and restarted at Restate's inactivity timeout. Wrap slow local work in `ctx.working` and
+forward the tool's abort signal:
 
 ```ts
 const page = await ctx.working(() => fetch(target, { signal }));
@@ -26,17 +24,16 @@ A plain `ctx.rpc` outside `ctx.working` lets the invocation suspend while the ca
 
 ## Calling another service
 
-A retried attempt runs from its first line, so a tool call can run again.
-Give the call an idempotency key built from the actor's key (`ctx.key`) and
-the tool call's id (`${ctx.key}:${callId}` in pi, `${ctx.key}:${toolCall.id}`
-in LangGraph), never the invocation id: in both frameworks, a run left by a
-killed invocation can be resumed in a later invocation, where the invocation id
-differs while the actor's key and the call id stay the same. A call made
-again with the same key reaches the same invocation and gets its result
-([calls and sends](../actors/calls-and-sends.md#on-a-retry)), but for a
-workflow's `run` ([below](#waiting-for-a-person)).
+Because a retried attempt starts from the handler's first line, a tool call can run more than once. Build the
+`ctx.rpc` idempotency key from the actor's key (`ctx.key`) and the tool call's id (`${ctx.key}:${callId}` in pi,
+`${ctx.key}:${toolCall.id}` in LangGraph), never from `ctx.invocation.id`: in both frameworks, a later invocation can
+resume a run a killed invocation left, and `ctx.invocation.id` changes while `ctx.key` and the tool call id stay the
+same.
+Repeating a call with the same idempotency key attaches to the first invocation and returns its result
+([calls and sends](../actors/calls-and-sends.md#on-a-retry)), except for a workflow's `run`
+([below](#waiting-for-a-person)).
 
-The callee records the move once per invocation:
+The callee records each transfer once per invocation:
 
 <!-- from: packages/examples/docs/tools-books.ts#books -->
 
@@ -63,8 +60,8 @@ export const books = restate.actor({
 });
 ```
 
-pi: the call id is `callId`; `replay: 'safe'` makes a call a crash cut off
-run again under that id.
+In pi, read `callId` from the second argument and set `replay: 'safe'` so a cut-off tool call runs again under the same
+id:
 
 <!-- from: packages/examples/docs/pi-teller.ts#tool -->
 
@@ -85,8 +82,8 @@ const transfer = (ctx: restate.ActorContext) =>
   });
 ```
 
-LangGraph: the call id is `config.toolCall.id`, and `actorContext(config)`
-reads the invocation's `ctx`; a retry runs the tool call again under that id.
+In LangGraph, read `config.toolCall.id` and retrieve `ctx` with `actorContext(config)`; a retry re-runs the tool call
+under that same id:
 
 <!-- from: packages/examples/docs/langgraph-teller.ts#tool -->
 
@@ -107,10 +104,9 @@ const transfer = tool(
 );
 ```
 
-OpenCode: after a crash, OpenCode marks a cut-off tool call as
-interrupted and asks the model again; if the model calls the tool again, it gets
-a new call id. Key the call by `ctx.invocation.id`, the tool name, and the explicit
-fields that identify the effect (not `JSON.stringify` of raw model input):
+In OpenCode, after a crash, OpenCode marks a cut-off tool call as interrupted and asks the model again, which emits a
+new call id if it retries the tool. Build the key from `ctx.invocation.id`, the tool name, and the explicit fields that
+identify the effect (rather than `JSON.stringify` of raw model input):
 
 <!-- from: packages/examples/docs/opencode-teller.ts#tool -->
 
@@ -139,22 +135,18 @@ const transfer = (ctx: restate.ActorContext): Plugin.Plugin => ({
 });
 ```
 
-That key gives up two things: two calls of one tool with the same fields in one
-invocation deduplicate to one effect, and a call made again with different
-fields produces another effect. An effect that must happen once whatever the
-model sends needs an idempotency check of its own at the callee.
+Keying by effect fields has two trade-offs: two calls to the same tool with identical fields in one invocation
+deduplicate to a single effect, and a retry where the model changes the fields produces a second effect. Enforce
+idempotency at the callee when an effect must happen once regardless of model arguments.
 
 ## Long work
 
-In pi and LangGraph, `ask` keeps each model request alive, not the tool's body.
-Wrap slow work of a tool's own in `ctx.working` so Restate does not restart the
-attempt at the inactivity timeout
-([long work](../actors/long-work.md#what-keeps-an-attempt-alive)), and hand the
-framework's signal to the work so a cancellation stops it. In OpenCode, the
-integration keeps each model step and each tool run alive itself.
+In pi and LangGraph, `ask` keeps each model request alive, not the tool body. Wrap slow local work in `ctx.working` so
+Restate does not shut down the attempt at the inactivity timeout
+([long work](../actors/long-work.md#what-keeps-an-attempt-alive)), and pass the framework's abort signal so
+cancellation stops the work. In OpenCode, the integration keeps both model steps and tool runs alive automatically.
 
-The model picks the URL, so these tools fetch only from the hosts they name
-(`HOSTS`, beside them in the file).
+Because the model chooses the URL, these tools fetch only from the hosts listed in `HOSTS`, beside them in the file:
 
 <!-- from: packages/examples/docs/tools-work.ts#pi -->
 
@@ -230,35 +222,31 @@ const openCodeReadPage: Plugin.Plugin = {
 
 ## Waiting on another service
 
-In pi and LangGraph, a tool that awaits a plain `ctx.rpc` outside `ctx.working`
-(as `transfer` above does) lets Restate suspend the invocation if the call takes
-longer than the inactivity timeout, holding no process
-([long work](../actors/long-work.md#what-suspends)). When the call answers:
+In pi and LangGraph, awaiting a plain `ctx.rpc` outside `ctx.working` (as `transfer` does) lets Restate suspend the
+invocation once the call exceeds the inactivity timeout, holding no process
+([long work](../actors/long-work.md#what-suspends)). When the callee answers:
 
-- the next attempt resumes the turn and runs the tool call again under the
-  same call id; the keyed call gets the callee's result;
-- the model is not asked again for the reply that called the tool;
-- what the tool did before its `ctx.rpc` is done again.
+- the next attempt resumes the turn, re-runs the tool call under the same call id, and gets the callee's result via the
+  idempotency key;
+- the model is not asked again for the reply that emitted the tool call;
+- any work the tool performed before its `ctx.rpc` runs again.
 
-To hold the process instead (for example so a cancellation reaches the callee
-while it waits), wrap the `ctx.rpc` in `ctx.working`.
+To hold the process instead (for instance, so cancelling the turn also cancels the in-flight `ctx.rpc`), wrap the
+`ctx.rpc` call in `ctx.working`.
 
-In OpenCode, the integration keeps every tool run alive, so a tool awaiting
-`ctx.rpc` holds the process rather than suspending. After a crash, `SessionRestart`
-marks the cut-off tool call as interrupted, adds a synthetic restart notice, and
-makes one model request: whether the model calls the tool again (reaching the
-callee by its key) or answers without knowing the tool's result is the model's
-choice.
+In OpenCode, the integration keeps every tool run alive, so a tool awaiting `ctx.rpc` holds the process and never
+suspends. After a crash, `SessionRestart` marks the cut-off tool call as interrupted, appends a synthetic restart
+notice, and makes one model request: whether the model calls the tool again (reaching the callee via its key) or
+answers without knowing the tool's result is up to the model.
 
-A cancellation of a suspended invocation ends the turn, but the call it was
-suspended on is not cancelled and runs to its end ([limits](limits.md)).
+Cancelling a suspended invocation ends the turn, but leaves the call it was suspended on running to completion
+([limits](limits.md)).
 
 ## Waiting for a person
 
-A tool that waits for a person's decision is a tool waiting on another
-service: the decision is a workflow's durable promise, which the person
-resolves with `decide`, and the tool awaits a shared handler that waits for
-it. Each approval is one workflow, keyed by the tool call (shown in pi):
+A tool that waits for human approval awaits another service: a workflow holds a durable promise that a person resolves
+by calling `decide`, and the tool calls a shared handler (`decision`) that awaits that promise. Key one approval
+workflow per tool call (shown in pi):
 
 <!-- from: packages/examples/docs/tools-approval.ts#approvals -->
 
@@ -278,9 +266,8 @@ export const approvals = restate.workflow({
 });
 ```
 
-The tool awaits `decision` directly (outside `ctx.working`), so the turn
-suspends until the person decides, holding no process; the resumed turn makes
-the same keyed call and gets the decision:
+Await `decision` outside `ctx.working` so the turn suspends without holding a process until a supervisor calls
+`decide`; the resumed turn repeats the keyed call and receives the decision:
 
 <!-- from: packages/examples/docs/tools-approval.ts#tool -->
 
@@ -300,12 +287,10 @@ export const requestApproval = (ctx: restate.ActorContext) =>
   });
 ```
 
-Each approval that waits is an invocation of `approvals/<key>/decision`
-that has not completed (Restate's invocations list shows it); the person
-answers with `decide` on that key. Do not await the workflow's `run`
-instead: `run` runs once per key, and the resumed turn's call of it fails
-with "the workflow method was already invoked", which the model then gets
-as the tool's result in place of the decision.
+Each pending approval appears in Restate's invocations list as an open invocation of `approvals/<key>/decision`, and the
+supervisor resolves it by calling `decide` on that key. Never await the workflow's `run` handler from a tool: `run` can
+be invoked only once per workflow key, so the resumed turn's call fails with "the workflow method was already invoked"
+and hands that error to the model as the tool's output.
 
 ```mermaid
 sequenceDiagram
@@ -322,21 +307,21 @@ sequenceDiagram
     A2->>A2: the tool's result goes to the model
 ```
 
-- The model's word is no approval. The service that moves the money checks the decision itself (in the `approvals`
-  workflow, or a token `decide` returns), and `decide` checks who may decide for that key.
-- A turn cancelled while it waits leaves the approval open: its `decision` call is not cancelled
-  ([limits](limits.md#across-the-frameworks)). If a late decision must not count, record the cancelled turn and check
-  it before acting.
-- A workflow fits a decision that outlives the turn and that others look up by its key. A signal to the invocation
-  ([signals](../actors/signals.md)) fits events that belong to one invocation and end with it.
-- In OpenCode, tool runs are kept alive and do not suspend; after a crash, the resumed turn asks the model again,
-  which may answer without calling `request_approval` again ([waiting on another service](#waiting-on-another-service)).
+- Do not trust the model's word that a transfer was approved. Verify the approval inside the service that moves the
+  money (by checking the `approvals` workflow or a token returned by `decide`), and check who is allowed to call
+  `decide` for that key.
+- Cancelling a turn while it is suspended leaves the approval open: its `decision` call is not cancelled
+  ([limits](limits.md#across-the-frameworks)). If a late decision must not take effect, record the cancelled turn and
+  check it before acting.
+- Use a workflow when the decision outlives the turn and external callers look it up by key. Use an invocation signal
+  ([signals](../actors/signals.md)) for events scoped to a single invocation that end with it.
+- In OpenCode, tool runs stay alive and do not suspend; after a crash, the resumed turn asks the model again, which may
+  answer without calling `request_approval` ([waiting on another service](#waiting-on-another-service)).
 
 ## Stopping
 
-A cancellation aborts the signal the framework hands the tool. A tool need
-not pass the signal to its `ctx.rpc` calls: a cancellation rejects and
-cancels the pending ones
+Cancellation aborts the signal that the framework passes to the tool. You do not need to forward that signal to
+`ctx.rpc` calls, because a cancellation rejects and cancels pending `ctx.rpc` calls
 ([cancellation](../actors/cancellation.md#how-a-cancellation-reaches-the-handler)).
 
 | Framework | The signal                                        | A tool that ignores it                                                                        |
@@ -345,30 +330,24 @@ cancels the pending ones
 | LangGraph | `signal` of the second argument (`config.signal`) | The turn ends at once; the tool runs on in the process.                                       |
 | OpenCode  | `signal` of the second argument (`{ signal }`)    | After OpenCode's ~5 s grace window, the turn ends cancelled; the tool runs on in the process. |
 
-A tool call that starts after the cancellation does not run: pi and OpenCode check the signal before each tool, and in
+A tool call scheduled after cancellation does not start: pi and OpenCode check the abort signal before each tool, and in
 LangGraph `actorContext(config)` throws once `config.signal` has aborted.
 
 ## A tool that throws
 
-pi answers a tool whose `execute` throws with an error result, and the run
-goes on: the model sees the result, marked as an error, with the error's
-message as its text, and answers. A `TerminalError` is no exception: it does
-not end the turn or the invocation, and Restate never sees it. A tool may
-also return a result with `isError: true` and the text it chooses.
-
-LangGraph's `ToolNode` answers a tool that throws with a `ToolMessage` of
-status `error` whose text is the error's message and a request to fix the
-mistake, and the run goes on, as LangGraph does on any host (its
-`handleToolErrors` option, on by default). The tool's span ends with the
-error.
-
-OpenCode catches a tool's throw, records it as an error tool result for the
-model, ends the tool's span with the error, and continues the run.
+- **pi:** catches any error thrown by `execute`, records an error tool result containing the error's message for the
+  model, and continues the run. Even a `TerminalError` becomes an error result for the model rather than ending the
+  turn or the invocation or reaching Restate. A tool can also return a result with `isError: true` and its own text.
+- **LangGraph:** `ToolNode` catches tool errors by default (`handleToolErrors`), returns a `ToolMessage` with status
+  `error` containing the error message and a prompt to fix the mistake, and continues the run, as LangGraph does on any
+  host. The tool's span ends with the error.
+- **OpenCode:** catches any error thrown by a tool, records an error tool result for the model, marks the tool span
+  with the error, and continues the run.
 
 ## Where the frameworks differ
 
-In all three, each tool call is a span `tool <name>`, with what the tool does
-beside it. A call cut off by a crash: [turns](turns.md#where-the-frameworks-differ).
+In all three frameworks, each tool call opens a `tool <name>` span with the tool's own calls and commits beside it. For
+how each framework handles a tool call cut off by a crash, see [turns](turns.md#where-the-frameworks-differ).
 
 |                    | pi                                                         | LangGraph                                               | OpenCode                                                                                       |
 | ------------------ | ---------------------------------------------------------- | ------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
@@ -380,17 +359,12 @@ beside it. A call cut off by a crash: [turns](turns.md#where-the-frameworks-diff
 
 ## Exactly
 
-- [U-1 to U-5, U-7, U-9, U-10](../semantics.md#5-suspension-in-a-turn): what keeps a turn
-  alive and when it suspends.
-- [C-4, C-5, C-6, C-7, C-12 to C-14](../semantics.md#4-cancellation-of-a-turn): a tool
-  cancelled.
-- [T-14](../semantics.md#pi), [T-23](../semantics.md#langgraph), [T-41, T-48](../semantics.md#opencode): a tool
-  call cut off by a crash.
-- [T-39, T-40, T-47](../semantics.md#3-turn): a tool call's span.
-- [A-32](../semantics.md#authors-and-model-providers): the idempotency key is
-  the author's.
-- [A-9](../semantics.md#restate): a workflow's `run` cannot be called again
-  by key.
-- [S-25, S-27, S-28](../semantics.md#suspension),
-  [S-29](../semantics.md#calls-and-sends-across-attempts): suspension
+- [U-1 to U-5, U-7, U-9, U-10](../semantics.md#5-suspension-in-a-turn): what keeps a turn alive and when it suspends.
+- [C-4, C-5, C-6, C-7, C-12 to C-14](../semantics.md#4-cancellation-of-a-turn): tool cancellation.
+- [T-14](../semantics.md#pi), [T-23](../semantics.md#langgraph), [T-41, T-48](../semantics.md#opencode): tool calls cut
+  off by a crash.
+- [T-39, T-40, T-47](../semantics.md#3-turn): tool call spans.
+- [A-32](../semantics.md#authors-and-model-providers): tool authors supply idempotency keys.
+- [A-9](../semantics.md#restate): a workflow's `run` cannot be called again by key.
+- [S-25, S-27, S-28](../semantics.md#suspension), [S-29](../semantics.md#calls-and-sends-across-attempts): suspension
   and keyed calls.

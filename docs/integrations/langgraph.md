@@ -1,13 +1,9 @@
 # LangGraph
 
-This page shows how to run a LangGraph app on an actor with
-`SqlCheckpointSaver`, `ask`, `messages`, `runConfig` and `actorContext`:
-define the tools and compile the graph once at module scope, run turns under a
-request id, read history in a view, and write your own `invoke`. It also says
-what a crash, a retry and a cancellation do to a LangGraph turn. The code on
-this page is one file you can run,
-[`packages/examples/docs/langgraph-teller.ts`](../../packages/examples/docs/langgraph-teller.ts);
-its top comment has the commands. Once it runs and is registered:
+Run a LangGraph app on an actor with `SqlCheckpointSaver`, `ask`, `messages`, `runConfig`, and `actorContext`. The code
+on this page comes from
+[`packages/examples/docs/langgraph-teller.ts`](../../packages/examples/docs/langgraph-teller.ts), whose top comment
+lists the commands to run it. Once it runs and is registered:
 
 ```sh
 curl localhost:8080/langgraph_teller/alice/chat --json '"Please move 5 from account 1 to account 2"'
@@ -19,41 +15,35 @@ curl localhost:8080/books/main/moves    # each transfer, recorded once
 
 ## Install
 
-In your project, install `@restatedev/agents` with `@restatedev/actors` and
-LangGraph's packages:
+Install `@restatedev/agents` with `@restatedev/actors` and LangGraph's packages:
 
 ```sh
 npm install @restatedev/agents @restatedev/actors @langchain/langgraph@^1.7.3 @langchain/langgraph-checkpoint@^1.2.2 @langchain/core@^1.4.0
 ```
 
-Add the model provider you use (the example uses `@langchain/openai`) and
-`zod` for tool schemas: `npm install @langchain/openai zod`. pi's packages
-are not needed: each integration's framework is an optional peer of
-`@restatedev/agents`.
+Install your model provider package (this example uses `@langchain/openai`) and `zod` for tool schemas:
+`npm install @langchain/openai zod`. You do not need pi's or OpenCode's packages: each framework is an optional peer
+dependency of `@restatedev/agents`.
 
-Restate runs from its image, and the service is registered as in getting started
-([run it](../start/first-actor.md#run-it)).
+Run Restate from its actor image and register the service as shown in [your first actor](../start/first-actor.md#run-it).
 
 ## The model's key
 
-LangChain's model classes read their key from the environment of the
-process that serves the actor, not from Restate: `ChatOpenAI`
-reads `OPENAI_API_KEY`. Set it where you start the service:
+LangChain model classes read their API key from the environment of the actor process, not from Restate (`ChatOpenAI`
+reads `OPENAI_API_KEY`). Set the variable when starting the service:
 
 ```sh
 OPENAI_API_KEY=… node docs/langgraph-teller.ts    # from packages/examples
 ```
 
-A wrong key fails the model request with the provider's refusal (a 401),
-which ends the invocation with a `TerminalError` ("request refused (401)");
-Restate does not retry it. The provider's message is on the model request's
+An invalid key fails the model request with an HTTP 401 refusal, which ends the invocation with a `TerminalError`
+("request refused (401)") that Restate does not retry. The provider's error message is recorded on the model request
 span in Restate's UI ([when things go wrong](#when-things-go-wrong)).
 
 ## Define the tools and the graph
 
-Define your tools and compile your graph once at module scope. A tool reads
-the invocation's `ActorContext` from its run config with
-`actorContext(config)`:
+Define tools and compile the graph once at module scope. Inside a tool or node, read the current invocation's
+`ActorContext` from the run config with `actorContext(config)`:
 
 <!-- from: packages/examples/docs/langgraph-teller.ts#tool -->
 
@@ -90,20 +80,18 @@ const app = new StateGraph(MessagesAnnotation)
   .compile({ checkpointer: new SqlCheckpointSaver() });
 ```
 
-One compiled `app` serves every invocation of every key concurrently. At run
-time, `ask` (and `runConfig`) carries `ctx` through LangGraph's run config, so
-`SqlCheckpointSaver` reads and writes that invocation's `ctx.db` and
-`actorContext(config)` returns that invocation's `ctx` in any tool, node, or
-subgraph (throwing if `config.signal` has aborted). Nothing of `ctx` is stored
-in a checkpoint or its metadata.
-
-Checkpoints go to `ctx.db`, in tables `langgraph_checkpoints` and
-`langgraph_writes`. Tables are created on first write in a handler. Every
-checkpoint is kept, with its full state at each step; call
-`new SqlCheckpointSaver(ctx.db).deleteThread(threadId)` to drop a thread
-([limits](../agents/limits.md#langgraph)).
+- A single compiled `app` serves all concurrent invocations across all keys. At run time, `ask` (and `runConfig`)
+  passes `ctx` through LangGraph's run config so `SqlCheckpointSaver` reads and writes that invocation's `ctx.db` and
+  `actorContext(config)` returns that invocation's `ctx` in any tool, node, or subgraph (throwing if `config.signal`
+  has aborted). Nothing from `ctx` is persisted in checkpoint data or metadata.
+- Checkpoints live in `ctx.db` in the tables `langgraph_checkpoints` and `langgraph_writes`, created on first write in
+  a handler. Every checkpoint is kept, each with the full graph state at that step; call
+  `new SqlCheckpointSaver(ctx.db).deleteThread(threadId)` to drop a thread when it is no longer needed
+  ([limits](../agents/limits.md#langgraph)).
 
 ## A turn
+
+Run a turn in a handler with `ask`:
 
 <!-- from: packages/examples/docs/langgraph-teller.ts#chat -->
 
@@ -111,47 +99,39 @@ checkpoint is kept, with its full state at each step; call
 chat: (ctx, message: string) => ask(ctx, app, message),
 ```
 
-`ask(ctx, app, message, options?)` runs with `runConfig(ctx, { thread })`
-(`durability: 'sync'`, the invocation's context, `ctx.invocation.cancelSignal`,
-and step spans that keep each model request alive in `ctx.working`). It gives the
-`HumanMessage` the request id and returns the text of the run's last message. A
-retried attempt finds that message in the thread: if its run finished, it
-returns its answer without running; if the run was cut off, it resumes it from
-its last stored step.
+`ask(ctx, app, message, options?)` invokes the graph with `runConfig(ctx, { thread })` (`durability: 'sync'`, the
+invocation context, `ctx.invocation.cancelSignal`, and step spans that keep each model request alive in `ctx.working`). It
+sets the `HumanMessage` id to the request id and returns the text of the run's final message. On retry, `ask` locates
+that `HumanMessage` in the thread: if the run finished, it returns the stored answer without invoking the graph; if the
+run was cut off, it resumes from the last committed checkpoint.
 
-In Restate's UI (the invocation's page, its timeline) each step of a turn is
-a span of its own: each node's run is `node <name>` (`node model`,
-`node tools`), each model request `model <provider>/<model name>`
-(`model openai/gpt-6-sol`), from the names the model gives LangChain, and
-each tool call `tool <name>` (`tool transfer`). Each lasts from the step's
-start to its end; a step that fails ends its span with the error (up to
-1000 characters). The spans are side by side, not nested: LangChain's
-callbacks open them, and nothing runs inside one, so what a tool does (a
-call to another service, a commit) and LangGraph's commits of each step are
-shown beside them. A span left open when the attempt ends (a tool that
-suspends, a crash) has no end in that attempt; the next attempt opens a new
-one when it runs the step again. The spans only show the turn: LangGraph
-makes the same requests and commits with them.
+- **UI spans:** on the invocation's timeline in Restate's UI, each node execution appears as `node <name>`
+  (`node model`, `node tools`), each model request as `model <provider>/<model name>` (`model openai/gpt-6-sol`, using
+  the names reported to LangChain), and each tool call as `tool <name>` (`tool transfer`). Each span covers the step's
+  duration, and a failing step ends its span with the error message (truncated to 1000 characters).
+- **Side-by-side layout:** LangChain callbacks open the spans without running the step inside them, so spans sit side
+  by side and tool actions (service calls, database commits) and LangGraph checkpoint commits appear beside them. A
+  span left open when an attempt ends (on suspension or crash) has no end in that attempt; the next attempt opens a new
+  span when it re-runs the step. Spans are observational only and do not alter requests or commits.
 
 ### The request id
 
-`ask(ctx, app, message, { requestId, thread })` gives the message the id
-`requestId` (default: `ctx.invocation.id`) on `thread` (default: `'main'`).
-`ctx.invocation.id` is the same on every attempt, so a retry finds the message of
-the earlier attempt instead of putting it in again.
+`ask(ctx, app, message, { requestId, thread })` assigns `requestId` (default `ctx.invocation.id`) to the `HumanMessage`
+on `thread` (default `'main'`). Because `ctx.invocation.id` stays constant across attempts, a retry finds the message
+stored by the earlier attempt instead of inserting a duplicate.
 
-One id is one turn in an attempt, the retry across attempts, and the same answer across invocations
+One id identifies one turn within an attempt, the retry across attempts, and the same answer across invocations
 ([turns](../agents/turns.md#what-a-turn-is)). In LangGraph:
 
-- A retry resumes the run of the thread's last message, cut off, as LangGraph resumes a thread with pending steps;
-  another invocation's `ask` under its id does too.
-- `ask` tells a turn by its human message: a graph whose node adds a human message during the run is not resumed
-  after a crash.
-- Once another message followed a run that never ended (cancelled, or left by an invocation never retried), `ask`
-  under its id returns the last message before the next one, which is no answer: the message itself, or the error
-  answer to its cut-off tool call ([limits](../agents/limits.md#langgraph)).
+- A retry — or another invocation calling `ask` with the same id — resumes a cut-off run of the thread's last message
+  from its pending steps.
+- `ask` delimits turns by human messages: if a graph node adds a `HumanMessage` during a run, a crash after that node
+  will not resume the run.
+- Once a new message follows a run that never finished (because it was cancelled or left by an invocation that was never retried), calling
+  `ask` with the earlier request id returns the last message before the new one, which is not an answer: either the
+  user message itself or the synthetic error answer to its open tool call ([limits](../agents/limits.md#langgraph)).
 
-A message under an id of the caller's, given with the message:
+Pass a caller-supplied id with the message to deduplicate across invocations:
 
 <!-- from: packages/examples/docs/langgraph-teller.ts#request-id -->
 
@@ -161,8 +141,8 @@ A message under an id of the caller's, given with the message:
 chatWithId: (ctx, { id, message }: { id: string; message: string }) => ask(ctx, app, message, { requestId: id }),
 ```
 
-Sent twice, it is answered twice with the same text, and the second
-invocation makes no model request and no transfer:
+Sending the same request twice returns the same text both times, and the second invocation makes no model request and
+no transfer:
 
 ```sh
 curl localhost:8080/langgraph_teller/alice/chatWithId --json '{"id": "order-7", "message": "Please move 4 from account 1 to account 3"}'
@@ -170,7 +150,7 @@ curl localhost:8080/langgraph_teller/alice/chatWithId --json '{"id": "order-7", 
 curl localhost:8080/books/main/moves    # one move of 4
 ```
 
-Two turns in one invocation, the second under an id of its own:
+To run two turns in one invocation, give the second `ask` its own deterministic id:
 
 <!-- from: packages/examples/docs/langgraph-teller.ts#confirm -->
 
@@ -185,20 +165,18 @@ confirm: async (ctx, message: string) => {
 },
 ```
 
-A crash in the second turn retries the invocation: the first `ask` returns
-its stored answer, and the second resumes its run. The id must be the same
-on every attempt, as these are: an id made at random in the handler is not
-found by the retry, which then puts the message in again, after an error
-answer to the cut-off run's open tool calls, so one message makes two turns,
-and a tool the model calls runs in each.
+If the process crashes during the second turn, the retry gets the stored answer from the first `ask` and resumes the
+second. Never generate `requestId` randomly inside the handler: a retry will not find the earlier message, so it
+inserts an error answer for the cut-off run's open tool calls and submits the message a second time, running tool calls
+in both turns.
 
-Make the asks of a thread one after the other. `ask` does not queue: two
-asks made at once (`Promise.all`) are two runs of the thread from the same
-checkpoint, as two `invoke`s would be on any host. Each returns its answer,
-but the thread keeps only the run that stored last: the other's message and
-answer are not in its history.
+Run `ask` calls on a thread sequentially. `ask` does not queue concurrent calls (`Promise.all`): two concurrent calls
+branch from the same checkpoint like two concurrent `invoke` calls on any host. Each returns its answer, but the thread
+history keeps only the run that writes its checkpoint last; the other's message and answer are not in it.
 
 ## History in a view
+
+Read the thread's messages in a view or handler with `messages`:
 
 <!-- from: packages/examples/docs/langgraph-teller.ts#history -->
 
@@ -215,81 +193,58 @@ history: async (ctx) =>
   }),
 ```
 
-`messages(ctx.db, thread?)` reads the thread's latest checkpoint directly from
-the database, without compiling a graph, and returns its `messages` channel
-(`[]` for a thread never written). It works in a handler or a view and writes
-nothing. A view does not wait for a running turn: it reads the thread as stored
-when it started ([views](../actors/views.md#what-a-view-sees)).
+`messages(ctx.db, thread?)` reads the thread's latest checkpoint directly from the database without compiling a graph
+and returns its `messages` channel (`[]` for an unwritten thread). Because it writes nothing, it works in both handlers
+and views; in a view, it runs immediately beside a running turn and sees the checkpoint committed when the view started
+([views](../actors/views.md#what-a-view-sees)).
 
 ## Tools
 
-- A tool defined at module scope gets its invocation's `ActorContext` from
-  `actorContext(config)` (the second argument LangGraph hands every tool and
-  node).
-- `ask` and `runConfig` keep each model request alive in `ctx.working`, not the
-  tool's body. A tool that does slow work of its own (a `fetch`, computation, a
-  timer) must wrap it in `ctx.working` or Restate will restart the attempt at
-  the inactivity timeout; a plain `ctx.rpc` outside `ctx.working` lets the
-  invocation suspend while the callee runs ([tools](../agents/tools.md)).
-- `ctx.invocation.cancelSignal` reaches a tool as `config.signal` (the second
-  argument's `signal`).
-- The tool's idempotency key is the actor's key and the tool call's id,
-  never the invocation id. The call id is the one the stored AI message holds,
-  so a run resumed by a retry or by another invocation (an `ask` under the same
-  request id) runs the call under the same id, and providers give each call of
-  a thread an id of its own (A-49). A key with `ctx.invocation.id` in it would
-  differ in the invocation that resumes the run, and the callee would run
-  twice.
-- `ToolNode` runs no tool call whose id a tool message of the thread already
-  answers. Providers give each call an id of its own; a model that repeats
-  one, after the error answer of a cut-off call (below), has its call
-  skipped.
+- **Actor context:** a tool defined at module scope retrieves its invocation's `ActorContext` via
+  `actorContext(config)` from the second argument LangGraph passes to every tool and node.
+- **Keep-alive and suspension:** `ask` and `runConfig` keep each model request alive in `ctx.working`, not the tool
+  body. Wrap slow local tool work (`fetch`, computation, timers) in `ctx.working` so Restate does not restart the
+  attempt at the inactivity timeout; await a plain `ctx.rpc` outside `ctx.working` so the invocation can suspend while
+  the callee runs ([tools](../agents/tools.md)).
+- **Abort signal:** `ctx.invocation.cancelSignal` is forwarded to the tool as `config.signal`.
+- **Idempotency key:** build the key from the actor's key and the tool call's id,
+  never from `ctx.invocation.id`. Because the call id is persisted in the stored AI message, a run resumed by a retry
+  or by a later invocation (calling `ask` with the same request id) re-runs the tool call under the same id, and model
+  providers assign a distinct id to each call in a thread (A-49). Including `ctx.invocation.id` in the key would
+  produce a different key when resumed by another invocation and invoke the callee twice.
+- **Already-answered calls:** `ToolNode` skips any tool call whose id is already answered by a `ToolMessage` in the
+  thread, including if a model repeats an id after a cut-off call's synthetic error answer.
 
 ## When things go wrong
 
-- **The attempt dies during a model request.** The retry resumes the run from
-  its last stored step and makes the request again, with no limit in this
-  package. A model reply that was stored is not requested again.
-- **The attempt dies during a tool call.** The retry runs the tool call again
-  under the same tool call id, unless its result was stored, so the
-  idempotency key reaches the same callee invocation.
-- **A model request is refused (4xx) or LangGraph raises a terminal graph
-  error.** A model request error that carries an HTTP status of 4xx other than
-  408, 409, 425 and 429 (on itself or along its `cause` chain: a bad request, a
-  wrong key, a missing model), or LangChain's `ContextOverflowError`, or
-  LangGraph's `GraphRecursionError`, `InvalidUpdateError` or `EmptyInputError`,
-  ends the invocation with a `TerminalError` naming the error or status only
-  (such as "request refused (401)"). Restate does not retry it. A tool's or
-  node's own 4xx error is not treated as a model refusal and stays retryable.
-  The provider's message is not in the `TerminalError`: it is on the step's
-  span in Restate's UI (cut to 1000 characters). The thread holds the message
-  with no reply, and the next message's request holds both.
-- **A model request fails otherwise.** A 5xx, a 408, 409, 425 or 429, or an
-  error with no status (a network error, a timeout) is retryable: the
-  attempt fails, Restate retries the invocation as its retry policy says, and
-  the retry resumes the run. The provider's message is on the model request's
-  span. pi ends a turn on any model error after its own retries
-  ([limits](../agents/limits.md)).
-- **The invocation is cancelled.** The run rejects at once and the
-  invocation ends with `CancelledError`; the spans of the model request or
-  the tool call it stopped, and of its node, end as `aborted`. During a
-  model request the step is not stored: the thread holds the message with no
-  reply. During a tool the thread holds the model's reply with its tool call,
-  unanswered (below). A tool that ignores `config.signal` runs on in the
-  process after the invocation ended. With no call pending at cancellation, the
-  first `ctx.rpc` a tool makes after it rejects before issuing anything; a
-  second `ctx.rpc` made after catching that rejection still issues the call and
-  leaves the callee running while the turn has ended cancelled (S-19): check
-  `config.signal?.aborted` before a call that must not happen after a
-  cancellation.
-- **A turn left with open tool calls** (cancelled in a tool, or never
-  retried): the next message goes in after one `ToolMessage` per open call,
-  with status `error` and the content "This tool call was cancelled before it
-  finished.", since a model provider rejects a request with an unanswered
-  call. The answer says nothing of what the tool had done: a call it made
-  may have completed.
+- **The attempt dies during a model request.** The retry resumes from the last committed checkpoint and repeats the
+  model request, with no retry limit imposed by this package. Already-stored model replies are not requested again.
+- **The attempt dies during a tool call.** Unless the tool's result was already committed, the retry re-runs the tool
+  call under the same tool call id, so its idempotency key attaches to the original callee invocation.
+- **A model request is refused (4xx) or LangGraph raises a terminal graph error.** A model error carrying an HTTP 4xx
+  status other than 408, 409, 425, or 429 (on the error or its `cause` chain, such as a bad request, invalid key, or
+  missing model), LangChain's `ContextOverflowError`, or LangGraph's `GraphRecursionError`, `InvalidUpdateError`, or
+  `EmptyInputError` ends the invocation with a `TerminalError` naming only the error or status (such as
+  "request refused (401)"). Restate does not retry it. A 4xx error thrown by a tool or node is not treated as a model
+  refusal and remains retryable. The provider's message is recorded on the step span in Restate's UI (truncated to 1000
+  characters), and the unanswered user message stays in the thread ahead of the next turn's message.
+- **A model request fails otherwise.** An HTTP 5xx, 408, 409, 425, or 429, or any error with no status (such as a network
+  error or a timeout), is retryable: the attempt fails, Restate retries the invocation under its retry policy, and the retry resumes the run.
+  The provider's message is recorded on the model request span. pi ends the turn on any model error
+  after its own retries ([limits](../agents/limits.md)).
+- **The invocation is cancelled.** The run rejects immediately, the invocation ends with `CancelledError`, and the
+  in-flight model request or tool span and its enclosing node span end as `aborted`. If cancelled during a model
+  request, the step is not saved and the thread ends with the unanswered user message; if cancelled during a tool call,
+  the thread holds the model's reply with its unanswered tool call (see next bullet). A tool that ignores `config.signal`
+  continues running in the process after the invocation ends. When no call is pending at cancellation, the first
+  `ctx.rpc` a tool makes after cancellation rejects before issuing, whereas a second `ctx.rpc` made after catching that
+  rejection still issues the call and leaves the callee running after the turn has ended cancelled (S-19): check `config.signal?.aborted` before making a call that must not run after cancellation.
+- **A turn left with open tool calls** (cancelled during a tool call, or never retried). Before inserting
+  the next turn's user message, `ask` appends one `ToolMessage` per open call with status `error` and content "This tool call was
+  cancelled before it finished." so the model provider accepts the thread. That message reflects only the conversation
+  state: the callee may still have completed its work.
 
-[Turns](../agents/turns.md) compares these outcomes with pi.
+See [turns](../agents/turns.md) for a comparison with pi and OpenCode.
 
 ## Exports
 
@@ -303,9 +258,9 @@ when it started ([views](../actors/views.md#what-a-view-sees)).
 
 ## Your own invoke
 
-For a run `ask` does not make, such as one with its own `recursionLimit` or
-`stream`, pass `runConfig(ctx)` (which defaults `signal` to
-`ctx.invocation.cancelSignal` and keeps model requests alive in `ctx.working`):
+For a run that `ask` does not make (such as one with a custom `recursionLimit` or `stream`), build the config from
+`runConfig(ctx)` so model requests stay alive in `ctx.working` and `signal` defaults to
+`ctx.invocation.cancelSignal`:
 
 <!-- from: packages/examples/docs/langgraph-teller.ts#invoke -->
 
@@ -324,24 +279,18 @@ chatInSixSteps: async (ctx, message: string) => {
 },
 ```
 
-`runConfig(ctx)` sets the thread, passes `ctx` so `SqlCheckpointSaver` and
-`actorContext(config)` reach this invocation, sets `durability: 'sync'` so each
-step is stored before the next, forwards `ctx.invocation.cancelSignal` (or an
-explicit `signal`), and attaches the step spans callback (which keeps model
-requests alive). Give the message the request id, and on a retry resume with
-`null`, or a second run of the message starts. This example does not answer the
-tool calls a cut-off turn left open; your own `invoke` has to put a
-`ToolMessage` for each ahead of the new message, as `ask` does.
+`runConfig(ctx)` sets the thread, attaches `ctx` for `SqlCheckpointSaver` and `actorContext(config)`, sets
+`durability: 'sync'` so each step commits before the next starts, forwards `ctx.invocation.cancelSignal` (or an
+explicit `signal`), and installs the step spans callback. Assign the request id to the `HumanMessage` and pass `null`
+when resuming on retry so you do not start a second run. Unlike `ask`, this snippet does not close open tool calls left
+by an earlier cancelled or killed turn; your own `invoke` must prepend an error `ToolMessage` for each open call ahead
+of the new message, as `ask` does.
 
 ## Exactly
 
-- [T-2, T-3, T-6 to T-9](../semantics.md#turns): a turn, `messages()`.
-- [T-21 to T-26](../semantics.md#langgraph): `ask`, retries, errors, open tool
-  calls, `messages()`.
-- [T-40](../semantics.md#langgraph): the spans of a turn.
-- [C-2, C-5, C-9, C-10](../semantics.md#4-cancellation-of-a-turn): LangGraph
-  cancelled.
-- [U-2, U-4, U-5](../semantics.md#5-suspension-in-a-turn): suspension in a
-  LangGraph tool.
-- [T-21, T-24, T-26](../semantics.md#7-known-limits-and-open-decisions):
-  known limits.
+- [T-2, T-3, T-6 to T-9](../semantics.md#turns): turns and `messages()`.
+- [T-21 to T-26](../semantics.md#langgraph): `ask`, retries, errors, open tool calls, and `messages()`.
+- [T-40](../semantics.md#langgraph): turn spans.
+- [C-2, C-5, C-9, C-10](../semantics.md#4-cancellation-of-a-turn): LangGraph cancellation.
+- [U-2, U-4, U-5](../semantics.md#5-suspension-in-a-turn): suspension in a LangGraph tool.
+- [T-21, T-24, T-26](../semantics.md#7-known-limits-and-open-decisions): known limits.
