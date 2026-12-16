@@ -149,26 +149,18 @@ key's database, and pi does not support two writing Harnesses open on the same s
 
 ## History
 
-Read the conversation's messages in a handler with `agent.messages(ctx)` (or standalone `messages(ctx)`):
+Read the conversation as plain `{ role, text }` transcript rows with `agent.transcript(ctx)` (or standalone
+`transcript(ctx)`), or read raw pi `Message[]` with `agent.messages(ctx)` / `messages(ctx)`:
 
 <!-- from: packages/examples/docs/pi-teller.ts#history -->
 
 ```ts
-history: async (ctx) =>
-  (await agent.messages(ctx)).flatMap((m) => {
-    if (m.role === 'user') return [{ role: 'user', text: contentText(m.content, '') }];
-    // pi's system prompt and the tools' results are left out.
-    if (m.role !== 'assistant') return [];
-    return m.content.flatMap((c) => {
-      if (c.type === 'text' && c.text !== '') return [{ role: 'assistant', text: c.text }];
-      return c.type === 'toolCall' ? [{ role: 'tool call', text: c.name }] : [];
-    });
-  }),
+history: (ctx) => agent.transcript(ctx),
 ```
 
-`messages(ctx)` checks whether pi's tables exist on the key (returning `[]` without writing on an unwritten key), opens
-a read-only Harness (`readOnly: true`), returns the root conversation's messages as pi stores them, and closes the
-Harness without making a model request or resuming a run.
+`messages(ctx)` and `transcript(ctx)` check whether pi's tables exist on the key (returning `[]` without writing on an
+unwritten key), open a read-only Harness (`readOnly: true`), read the root conversation, and close the Harness without
+making a model request or resuming a run.
 
 Call `messages` in a handler, not a view: once pi's tables exist, `SqliteStorage.open` runs its migrations transaction
 when opening, which a view's read-only database refuses. Because a handler queues behind any running or suspended turn

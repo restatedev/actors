@@ -183,27 +183,19 @@ history keeps only the run that writes its checkpoint last; the other's message 
 
 ## History in a view
 
-Read the thread's messages in a view or handler with `messages`:
+Read the thread as plain `{ role, text }` transcript rows in a view or handler with `agent.transcript(ctx)` (or read
+raw LangChain `BaseMessage[]` with `agent.messages(ctx)`):
 
 <!-- from: packages/examples/docs/langgraph-teller.ts#history -->
 
 ```ts
-history: async (ctx) =>
-  (await agent.messages(ctx)).flatMap((m) => {
-    if (HumanMessage.isInstance(m)) return [{ role: 'user', text: m.text }];
-    // The tools' results are left out.
-    if (!AIMessage.isInstance(m)) return [];
-    const rows = (m.tool_calls ?? []).map((call) => ({ role: 'tool call', text: call.name }));
-    // One that only calls tools often has no text: its calls are its rows.
-    if (m.text !== '') rows.unshift({ role: 'assistant', text: m.text });
-    return rows;
-  }),
+history: (ctx) => agent.transcript(ctx),
 ```
 
-`agent.messages(ctx, thread?)` (or standalone `messages(ctx, thread?)`, which also accepts `ctx.db`) reads the thread's
-latest checkpoint directly from the database without compiling a graph and returns its `messages` channel (`[]` for an
-unwritten thread). Because it writes nothing, it works in both handlers and views; in a view, it runs immediately beside
-a running turn and sees the checkpoint committed when the view started ([views](../actors/views.md#what-a-view-sees)).
+`agent.messages(ctx, thread?)` and `agent.transcript(ctx, thread?)` (or standalone `messages` / `transcript`, which also
+accept `ctx.db`) read the thread's latest checkpoint directly from the database without compiling a graph (`[]` for an
+unwritten thread). Because they write nothing, they work in both handlers and views; in a view, they run immediately
+beside a running turn and see the checkpoint committed when the view started ([views](../actors/views.md#what-a-view-sees)).
 
 ## Tools
 

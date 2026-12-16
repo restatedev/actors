@@ -1,15 +1,17 @@
 import { BaseCallbackHandler, type CallbackHandlerMethods } from '@langchain/core/callbacks/base';
 import { type CallbackManager, ensureHandler } from '@langchain/core/callbacks/manager';
 import { ContextOverflowError } from '@langchain/core/errors';
-import { type AIMessage, type BaseMessage, HumanMessage, ToolMessage } from '@langchain/core/messages';
+import { AIMessage, type BaseMessage, HumanMessage, ToolMessage } from '@langchain/core/messages';
 import type { RunnableConfig } from '@langchain/core/runnables';
 import { EmptyInputError, GraphRecursionError, InvalidUpdateError, type StateSnapshot } from '@langchain/langgraph';
 import type { SerializerProtocol } from '@langchain/langgraph-checkpoint';
 import * as restate from '@restatedev/actors';
 import { runWithContext, unwrapContext } from '@restatedev/actors/internal';
 import { CONTEXT, SqlCheckpointSaver } from './checkpointer.ts';
+import type { TranscriptEntry } from '../transcript.ts';
 
 export { SqlCheckpointSaver };
+export type { TranscriptEntry };
 
 const CUT_OFF = 'This tool call was cancelled before it finished.';
 const RETRYABLE_4XX = new Set([408, 409, 425, 429]);
@@ -95,6 +97,8 @@ export interface LangGraphAgent<App extends CompiledGraphLike = CompiledGraphLik
   open(ctx: restate.ActorContext, options?: OpenOptions): LangGraphSession<App>;
   /** Read a thread's stored messages in a handler or view (`[]` for a thread never written). */
   messages(target: DbOrContext, thread?: string): Promise<BaseMessage[]>;
+  /** Read a thread as plain `{ role, text }` transcript rows in a handler or view (`[]` for a thread never written). */
+  transcript(target: DbOrContext, thread?: string): Promise<TranscriptEntry[]>;
   /** Delete all stored checkpoints and pending writes for a thread. */
   deleteThread(target: WriterOrContext, thread?: string): Promise<void>;
 }
@@ -339,10 +343,33 @@ function isCompilable<App extends CompiledGraphLike>(value: App | CompilableGrap
   return typeof (value as CompilableGraph<App>).compile === 'function';
 }
 
+function toTranscript(thread: readonly BaseMessage[]): TranscriptEntry[] {
+  const rows: TranscriptEntry[] = [];
+  for (const message of thread) {
+    if (HumanMessage.isInstance(message)) {
+      rows.push({ role: 'user', text: message.text });
+      continue;
+    }
+    if (!AIMessage.isInstance(message)) continue;
+    if (message.text !== '') {
+      rows.push({ role: 'assistant', text: message.text });
+    }
+    for (const call of message.tool_calls ?? []) {
+      rows.push({ role: 'tool call', text: call.name });
+    }
+  }
+  return rows;
+}
+
 /** Read a thread's stored messages in a handler or a view; returns `[]` for a thread never written. */
 export async function messages(target: DbOrContext, thread = 'main'): Promise<BaseMessage[]> {
   const tuple = await new SqlCheckpointSaver(dbOf(target)).getTuple({ configurable: { thread_id: thread } });
   return (tuple?.checkpoint.channel_values.messages as BaseMessage[] | undefined) ?? [];
+}
+
+/** Read a thread as plain `{ role, text }` transcript rows in a handler or view (`[]` for a thread never written). */
+export async function transcript(target: DbOrContext, thread = 'main'): Promise<TranscriptEntry[]> {
+  return toTranscript(await messages(target, thread));
 }
 
 /** Configure a LangGraph agent once at module scope for use in Restate actor handlers and views. */
@@ -445,6 +472,7 @@ export function langgraph<App extends CompiledGraphLike = CompiledGraphLike>(
       return await session.ask(message, { requestId: askOptions?.requestId });
     },
     messages: (target, thread = defaultThread) => messages(target, thread),
+    transcript: (target, thread = defaultThread) => transcript(target, thread),
     deleteThread: (target, thread = defaultThread) => new SqlCheckpointSaver(writerOf(target)).deleteThread(thread),
   };
 }

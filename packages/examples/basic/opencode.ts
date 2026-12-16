@@ -15,7 +15,7 @@
  *     # => [{"id":"inv_...","room":"Room A","date":"2026-12-18","time":"14:00"}]
  */
 import * as restate from '@restatedev/actors';
-import { opencode, type OpenCodeMessage } from '@restatedev/agents/opencode';
+import { opencode } from '@restatedev/agents/opencode';
 import type { Plugin } from '@opencode/plugin';
 import { z } from 'zod';
 
@@ -78,38 +78,12 @@ const agent = opencode({
   plugins: [bookRoomPlugin],
 });
 
-type HistoryRow = { role: 'user' | 'assistant' | 'tool call'; text: string };
-
-function formatHistory(session: readonly OpenCodeMessage[]): HistoryRow[] {
-  const rows: HistoryRow[] = [];
-  for (const message of session) {
-    if (message.type === 'user') {
-      rows.push({ role: 'user', text: message.text });
-      continue;
-    }
-    if (message.type !== 'assistant') continue;
-    let text = '';
-    const toolNames: string[] = [];
-    for (const part of message.content) {
-      if (part.type === 'text') text += part.text;
-      else if (part.type === 'tool') toolNames.push(part.name);
-    }
-    if (text !== '') {
-      rows.push({ role: 'assistant', text });
-    }
-    for (const name of toolNames) {
-      rows.push({ role: 'tool call', text: name });
-    }
-  }
-  return rows;
-}
-
 const assistant = restate.actor({
   name: 'assistant',
   handlers: {
     chat: (ctx, message: string) => agent.ask(ctx, message),
     // A handler, not a view: once OpenCode's tables exist, booting OpenCode runs migrations, which a view refuses.
-    history: async (ctx) => formatHistory(await agent.messages(ctx)),
+    history: (ctx) => agent.transcript(ctx),
   },
 });
 

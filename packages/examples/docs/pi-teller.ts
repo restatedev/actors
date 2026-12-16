@@ -14,7 +14,6 @@
  *   curl localhost:8080/pi_teller/alice/reconfigure --json '"gpt-6.1-sol"'
  */
 import * as restate from '@restatedev/actors';
-import { contentText } from '@earendil-works/pi-ai';
 import { defineTool } from '@earendil-works/pi-durable';
 import { int, obj } from '@earendil-works/pi-schema';
 import { pi } from '@restatedev/agents/pi';
@@ -66,16 +65,7 @@ const teller = restate.actor({
     chatWithId: (ctx, { id, message }: { id: string; message: string }) => agent.ask(ctx, message, { requestId: id }),
     // #endregion
     // #region history
-    history: async (ctx) =>
-      (await agent.messages(ctx)).flatMap((m) => {
-        if (m.role === 'user') return [{ role: 'user', text: contentText(m.content, '') }];
-        // pi's system prompt and the tools' results are left out.
-        if (m.role !== 'assistant') return [];
-        return m.content.flatMap((c) => {
-          if (c.type === 'text' && c.text !== '') return [{ role: 'assistant', text: c.text }];
-          return c.type === 'toolCall' ? [{ role: 'tool call', text: c.name }] : [];
-        });
-      }),
+    history: (ctx) => agent.transcript(ctx),
     // #endregion
     // #region reconfigure
     // The `agent` option is what a key's conversation is created with; pi's `configure` changes one that exists.

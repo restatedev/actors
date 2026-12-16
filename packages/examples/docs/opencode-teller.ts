@@ -78,17 +78,7 @@ const teller = restate.actor({
     chatWithId: (ctx, { id, message }: { id: string; message: string }) => agent.ask(ctx, message, { requestId: id }),
     // #endregion
     // #region history
-    history: async (ctx) =>
-      (await agent.messages(ctx)).flatMap((m) => {
-        if (m.type === 'user') return [{ role: 'user', text: m.text }];
-        if (m.type !== 'assistant') return [];
-        const text = m.content.flatMap((part) => (part.type === 'text' ? [part.text] : [])).join('');
-        const rows = m.content.flatMap((part) =>
-          part.type === 'tool' ? [{ role: 'tool call', text: part.name }] : [],
-        );
-        if (text !== '') rows.unshift({ role: 'assistant', text });
-        return rows;
-      }),
+    history: (ctx) => agent.transcript(ctx),
     // #endregion
   },
 });

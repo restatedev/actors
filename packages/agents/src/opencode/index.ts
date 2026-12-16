@@ -8,6 +8,9 @@ import { database, runWithContext, unwrapContext } from '@restatedev/actors/inte
 import { Effect, Option, Queue, Stream } from 'effect';
 import { type BootedHost, bootOpenCode } from './host.ts';
 import { SpanTracker } from './spans.ts';
+import type { TranscriptEntry } from '../transcript.ts';
+
+export type { TranscriptEntry };
 
 const DATABASE_NAME = 'opencode';
 const SESSION_ID = 'ses_main' as Session.ID;
@@ -46,6 +49,8 @@ export interface OpenCodeSession extends AsyncDisposable {
   ask(message: string, options?: AskOptions): Promise<string>;
   /** Read `ses_main`'s stored messages oldest first without sweeping (`[]` before the first turn). */
   messages(): Promise<OpenCodeMessage[]>;
+  /** Read `ses_main` as plain `{ role, text }` transcript rows without sweeping (`[]` before the first turn). */
+  transcript(): Promise<TranscriptEntry[]>;
   /** Tear down the OpenCode host and close open spans / keep-alive scopes. */
   close(): Promise<void>;
   [Symbol.asyncDispose](): Promise<void>;
@@ -59,6 +64,8 @@ export interface OpenCodeAgent {
   open(ctx: restate.ActorContext): Promise<OpenCodeSession>;
   /** Read `ses_main`'s stored messages oldest first without sweeping (`[]` before the first turn). */
   messages(ctx: restate.ActorContext): Promise<OpenCodeMessage[]>;
+  /** Read `ses_main` as plain `{ role, text }` transcript rows without sweeping (`[]` before the first turn). */
+  transcript(ctx: restate.ActorContext): Promise<TranscriptEntry[]>;
 }
 
 const hasTag = (err: unknown, tag: string) =>
@@ -188,6 +195,30 @@ function turn(host: BootedHost, id: SessionMessage.ID, message: string, options:
   );
 }
 
+function toTranscript(session: readonly OpenCodeMessage[]): TranscriptEntry[] {
+  const rows: TranscriptEntry[] = [];
+  for (const message of session) {
+    if (message.type === 'user') {
+      rows.push({ role: 'user', text: message.text });
+      continue;
+    }
+    if (message.type !== 'assistant') continue;
+    let text = '';
+    const toolNames: string[] = [];
+    for (const part of message.content) {
+      if (part.type === 'text') text += part.text;
+      else if (part.type === 'tool') toolNames.push(part.name);
+    }
+    if (text !== '') {
+      rows.push({ role: 'assistant', text });
+    }
+    for (const name of toolNames) {
+      rows.push({ role: 'tool call', text: name });
+    }
+  }
+  return rows;
+}
+
 /** Read the session's stored messages oldest first without resuming any cut-off turn; `[]` if never written. */
 export async function messages(
   ctx: restate.ActorContext,
@@ -205,6 +236,14 @@ export async function messages(
   } finally {
     await host.close().catch(() => undefined);
   }
+}
+
+/** Read the session as plain `{ role, text }` transcript rows without resuming any cut-off turn; `[]` if never written. */
+export async function transcript(
+  ctx: restate.ActorContext,
+  options: Pick<OpenCodeOptions, 'config' | 'fetch'> = {},
+): Promise<TranscriptEntry[]> {
+  return toTranscript(await messages(ctx, options));
 }
 
 /** Configure an OpenCode agent once at module scope for use in Restate actor handlers. */
@@ -318,6 +357,7 @@ export function opencode(options: OpenCodeOptions = {}): OpenCodeAgent {
       session: host.session,
       ask: askInSession,
       messages: messagesInSession,
+      transcript: async () => toTranscript(await messagesInSession()),
       close,
       [Symbol.asyncDispose]: close,
     };
@@ -330,5 +370,6 @@ export function opencode(options: OpenCodeOptions = {}): OpenCodeAgent {
       return await session.ask(message, askOptions);
     },
     messages: (ctx) => messages(ctx, options),
+    transcript: (ctx) => transcript(ctx, options),
   };
 }

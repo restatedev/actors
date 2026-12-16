@@ -50,7 +50,6 @@
  *   curl -X POST localhost:8080/assistant/alice/history
  */
 import * as restate from '@restatedev/actors';
-import { contentText } from '@earendil-works/pi-ai';
 import { defineTool } from '@earendil-works/pi-durable';
 import { int, obj } from '@earendil-works/pi-schema';
 import { pi } from '@restatedev/agents/pi';
@@ -119,16 +118,8 @@ const assistant = restate.actor({
   handlers: {
     // Once per invocation: a retry finds this message again, by the request's id.
     chat: { input: restate.serde.schema(Message), handler: (ctx, message) => agent.ask(ctx, message) },
-    // Read-only: it resumes no work, and asks no model. pi's system prompt and the tools' results are left out.
-    history: async (ctx) =>
-      (await agent.messages(ctx)).flatMap((m) => {
-        if (m.role === 'user') return [{ role: 'user', text: contentText(m.content, '') }];
-        if (m.role !== 'assistant') return [];
-        return m.content.flatMap((c) => {
-          if (c.type === 'text' && c.text !== '') return [{ role: 'assistant', text: c.text }];
-          return c.type === 'toolCall' ? [{ role: 'tool call', text: c.name }] : [];
-        });
-      }),
+    // Read-only: it resumes no work, and asks no model. Use `agent.messages(ctx)` for raw pi messages.
+    history: (ctx) => agent.transcript(ctx),
   },
 });
 
