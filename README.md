@@ -84,25 +84,30 @@ The template is [a tutorial](packages/template/README.md): each lesson adds one 
 
 ### With a coding agent
 
-Paste this into your coding agent, with what you want built in the first line:
+Paste this into your coding agent. It scaffolds a project and builds a small notes app; change the description of the
+app to build something else:
 
 ```text
-Build this with Restate actors (@restatedev/actors): <what you want>.
+Build a small notes app with Restate actors (@restatedev/actors), in a new folder called notes.
 
 First read, in https://github.com/restatedev/actors (branch main): README.md, docs/start/mental-model.md,
-docs/start/first-actor.md, docs/actors/retries.md, docs/actors/database.md and docs/actors/calls-and-sends.md.
-docs/README.md lists the other pages; read the one a question is about before guessing.
+docs/start/first-actor.md, docs/actors/database.md and docs/actors/retries.md. docs/README.md lists the other
+pages; read the one a question is about before guessing.
 
-Start from the template and run Restate as the README's "Getting started" does. Keep to the model:
+Scaffold the project as docs/start/first-actor.md does: npm, one TypeScript file, Node 24. The app is one actor,
+`notes`, with a key per user: handlers to add a note and to remove one, and a view that lists the user's notes.
+
+Keep to the model:
 - Each key of an actor has its own SQL database, ctx.db. It is the key's only state: keep nothing in memory
   between calls.
 - Nothing is journaled or replayed. After a failure the handler runs again from its first line against what the
   database has committed, so write every handler to be safe to run again.
 - Changes that belong together go in one ctx.db.transaction, and a message that must follow them is its tx.send.
-- Call other services with ctx.rpc and an idempotency key. Put slow work in ctx.working.
+- Call other services with ctx.rpc and an idempotency key. Put slow work of your own in ctx.working.
 - Reads that should not wait for a running handler are views.
 
-When it runs, register it with Restate, call it with curl, and show me the output.
+Then start Restate from its image, register the app, add two notes for alice with curl, list them, and show me the
+output.
 ```
 
 ## In Restate's UI
