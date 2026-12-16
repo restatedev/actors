@@ -88,8 +88,7 @@ The template is [a tutorial](packages/template/README.md): each lesson adds one 
 
 ### With a coding agent
 
-Paste this into your coding agent. It scaffolds a project and builds a small notes app; change the description of the
-app to build something else:
+Paste this into your coding agent. It scaffolds a project and builds a small notes app:
 
 ```text
 Build a small notes app with Restate actors (@restatedev/actors), in a new folder called notes.
