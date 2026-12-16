@@ -694,27 +694,29 @@ make them one after the other. Source: `packages/agents/src/opencode/index.ts`
 
 **T-6.** `messages` returns the conversation's stored messages, and `[]` for
 a key never written. It submits, asks and resumes nothing. In pi,
-`messages(ctx, options)` opens a read-only Harness (`readOnly: true`) on
-`openStorage(ctx.db)`, reads the root conversation without creating it, and
-closes the Harness; opening pi's storage runs its migrations transaction every
-time, creating `restate_pi_*` tables on a key where they are missing. In
-LangGraph, `messages(db, thread?)` reads through `SqlCheckpointSaver` and writes
-nothing in either a handler or a view, returning `[]` when the tables do not
-exist yet. In OpenCode, `messages(ctx, options)` boots OpenCode on
-`database(ctx.db, 'opencode')` (running OpenCode's migrations without
-`SessionRestart.sweep()`) and returns `[]` when `ses_main` does not exist yet
-(T-44, A-53). Source: `packages/agents/src/pi/index.ts` `messages`;
-`packages/agents/src/pi/storage.ts` `openStorage`;
-`packages/agents/src/langgraph/index.ts` `messages`;
+`messages(ctx, { prefix? }?)` (and `agent.messages(ctx)`) checks whether pi's
+tables exist in `ctx.db` (returning `[]` without writing when they do not), then
+opens a read-only Harness (`readOnly: true`) on `openStorage(ctx.db, prefix)`,
+reads the root conversation without creating it, and closes the Harness; once
+tables exist, opening pi's storage runs its migrations transaction, which a
+view's read-only database refuses. In LangGraph, `messages(db, thread?)` reads
+through `SqlCheckpointSaver` and writes nothing in either a handler or a view,
+returning `[]` when the tables do not exist yet. In OpenCode, `messages(ctx,
+options)` boots OpenCode on `database(ctx.db, 'opencode')` (running OpenCode's
+migrations without `SessionRestart.sweep()`) and returns `[]` when `ses_main`
+does not exist yet (T-44, A-53). Source: `packages/agents/src/pi/index.ts`
+`messages`; `packages/agents/src/pi/storage.ts` `hasStorageTables`,
+`openStorage`; `packages/agents/src/langgraph/index.ts` `messages`;
 `packages/agents/src/langgraph/checkpointer.ts` `SqlCheckpointSaver`;
 `packages/agents/src/opencode/index.ts` `messages`. Read:
 `@earendil-works/pi-durable@1.8.0` `dist/storage/sqlite/storage.js`
 `applySqliteMigrationsForSchema`; `@earendil-works/chord@1.8.0`
 `dist/sqlite/migrations.js` `applySqliteMigrations`.
 
-**T-7.** pi's and OpenCode's `ask` and `messages` take a handler's context only; LangGraph's
+**T-7.** pi's (`agent.ask`, `agent.open`, `agent.messages`, `messages`) and
+OpenCode's `ask` and `messages` take a handler's context only; LangGraph's
 `ask` takes a handler's context only, while `messages` takes a handler's or a
-view's database (`ctx.db`). Source: `packages/agents/src/pi/index.ts` `ask`,
+view's database (`ctx.db`). Source: `packages/agents/src/pi/index.ts` `pi`,
 `messages`; `packages/agents/src/langgraph/index.ts` `ask`, `messages`;
 `packages/agents/src/opencode/index.ts` `ask`, `messages`.
 
@@ -725,14 +727,14 @@ Source: `packages/actors/src/actor.ts` `handlerOf`.
 
 **T-9.** Each integration owns these names in the key's databases. pi: the
 root conversation; message id pi's `requestId` = `askOptions.requestId`, by
-default `ctx.invocation.id`; stored in `ctx.db`, tables `restate_pi_*` (pi's),
-and the tools of `options.tools` in the extension `tools`. LangGraph: the
-thread `thread`, default `main`; message id `HumanMessage.id` =
-`options.requestId`, by default `ctx.invocation.id`; stored in `ctx.db`, tables
-`langgraph_checkpoints` and `langgraph_writes`. OpenCode: session `ses_main`;
-message id `msg_${requestId}`, by default `msg_${ctx.invocation.id}`; stored in
-the named database `database(ctx.db, 'opencode')`. Source:
-`packages/agents/src/pi/index.ts` `ask`;
+default `ctx.invocation.id`; stored in `ctx.db`, tables `restate_pi_*` (or
+`options.prefix`), and the tools of `options.tools` in the extension `tools`
+alongside any `options.extensions`. LangGraph: the thread `thread`, default
+`main`; message id `HumanMessage.id` = `options.requestId`, by default
+`ctx.invocation.id`; stored in `ctx.db`, tables `langgraph_checkpoints` and
+`langgraph_writes`. OpenCode: session `ses_main`; message id `msg_${requestId}`,
+by default `msg_${ctx.invocation.id}`; stored in the named database
+`database(ctx.db, 'opencode')`. Source: `packages/agents/src/pi/index.ts` `pi`;
 `packages/agents/src/pi/storage.ts` `openStorage`;
 `packages/agents/src/langgraph/checkpointer.ts` `CREATE_CHECKPOINTS`, `CREATE_WRITES`;
 `packages/agents/src/langgraph/index.ts` `ask`;
@@ -740,25 +742,28 @@ the named database `database(ctx.db, 'opencode')`. Source:
 
 ### pi
 
-**T-11.** `ask(ctx, options, message, askOptions)` uses
-`ctx.invocation.cancelSignal`, installs `options.tools` in a fresh
-registry as `tools`, opens pi's Harness on `openStorage(ctx.db)` with
-`restartLimit: Infinity` and `afterFailedRun: 'continue'` unless
-`options.settings` sets them and
-`telemetry: keepModelsAlive(ctx, open.telemetry ?? spans(ctx, signal))` (which
-runs each `pi.ai.request` and `pi.ai.poll` inside `ctx.working`), opens the
-root conversation with `options.agent`, submits `{ type: 'input', content:
-message, requestId }` (`askOptions.requestId`, by default `ctx.invocation.id`),
-waits for the submission, reads the answer entry, and closes the Harness. If it
-settles `done`, `ask` returns the text of the submission's answer entry.
-Otherwise it rejects with a `TerminalError` whose message is `unanswered:
-<reason>` (pi's status when it gives no reason), and nothing more: the caller
-and the invocation's failure get no provider text. The `agent` option takes
-effect only when this `ask` creates the root conversation, on a key's first
-turn: pi keeps a conversation's agent until `Conversation.configure` changes it
-(A-46). Source: `packages/agents/src/pi/index.ts` `ask`, `keepModelsAlive`,
-`withDefaultSettings`; `packages/agents/src/pi/storage.ts` `openStorage`,
-`SqlDatabase`.
+**T-11.** `pi(options)` configures an agent whose `ask(ctx, message, askOptions)`
+(and `open(ctx)` session) uses `ctx.invocation.cancelSignal`, binds `restate.ctx`
+via `AsyncLocalStorage`, installs `options.tools` (as extension `tools`) and
+`options.extensions` in a fresh registry with tool abort guards, opens pi's
+Harness on `openStorage(ctx.db, prefix)` with `restartLimit: Infinity` and
+`afterFailedRun: 'continue'` unless `options.settings` sets them and
+`telemetry: createTelemetry(ctx, signal, options.telemetry)` (which records
+spans and runs each `pi.ai.request` and `pi.ai.poll` inside `ctx.working`,
+composing with any caller telemetry), opens the root conversation with
+`options.agent`, submits `{ type: 'input', content: message, requestId }`
+(`askOptions.requestId`, by default `ctx.invocation.id`), waits for the
+submission, reads the answer entry, and closes the Harness. If it settles
+`done`, `ask` returns the text of the submission's answer entry. Otherwise it
+rejects with a `TerminalError` whose message is `unanswered: <reason>` (pi's
+status when it gives no reason), and nothing more: the caller and the
+invocation's failure get no provider text. The `agent` option takes effect only
+when this `ask` creates the root conversation, on a key's first turn: pi keeps
+a conversation's agent until `Conversation.configure` changes it (A-46). Source:
+`packages/agents/src/pi/index.ts` `pi`, `withDefaultSettings`;
+`packages/actors/src/actor.ts` `ctx`, `runWithContext`;
+`packages/agents/src/pi/telemetry.ts` `createTelemetry`;
+`packages/agents/src/pi/storage.ts` `openStorage`, `SqlDatabase`.
 
 **T-12.** On a retry, the submit finds the earlier submission by its request id
 and writes nothing (A-15). A run that had ended is answered without a model
@@ -796,12 +801,11 @@ or the error is not retryable, the run ends unanswered and `ask` rejects with
 a `TerminalError`, which Restate does not retry (A-18). Source:
 `packages/agents/src/pi/index.ts` `ask`.
 
-**T-39.** Each model request and each tool call of a pi turn run with
-`spans(ctx, signal?)` as `HarnessOptions.telemetry` (the default inside
-`keepModelsAlive` in `ask`) is a
-span of the invocation (`ctx.span`), shown in Restate's UI; `spans` itself
-observes only and keeps nothing alive (in `ask`, `keepModelsAlive` wraps it so
-each model request runs in `ctx.working`). A model request (`pi.ai.request`
+**T-39.** Each model request and each tool call of a pi turn run through `pi()`
+is observed by `createTelemetry(ctx, signal, options.telemetry)` as a span of
+the invocation (`ctx.span`), shown in Restate's UI, while keeping each model
+request alive in `ctx.working` and composing with any caller-supplied
+`options.telemetry`. A model request (`pi.ai.request`
 or `pi.ai.poll`) is `model <provider>/<model id>`; a tool call
 (`pi.durable.phase` for `pi.tool` with `kind: 'run'`) is `tool <name>`. A
 failed model request ends its span with the provider's error (capped by pi-ai);
@@ -818,26 +822,27 @@ crash) has no end in that attempt's record. Source:
 
 ### LangGraph
 
-**T-21.** `ask(ctx, app, message, options)` runs with
-`runConfig(ctx, { thread, signal: ctx.invocation.cancelSignal })`
-(`configurable: { thread_id, [CONTEXT]: ctx }`, `durability: 'sync'`, `signal`
-defaulting to `ctx.invocation.cancelSignal`,
-`callbacks: [SpanHandler]`; `thread` defaults to `'main'`; `requestId` defaults
-to `ctx.invocation.id`). `actorContext(config)` reads `ctx` from
-`config.configurable` in any tool, node, or subgraph, throwing if absent or if
-`config.signal` has aborted; the symbol key is invisible to checkpoint and
-metadata serialization. If `signal` is already aborted, `ask` throws
-`signal.reason` without reading state or invoking the graph. Otherwise `ask` reads
-the thread's state and looks for the human message whose id is the request id
-(T-2); a message of another kind with that id is not it. If it is the thread's
-last human message and tasks are pending, it resumes the run with `invoke(null,
-config)`. If it is found otherwise (its run ended, or another human message
-followed it), it returns, without running, the text of the message before the
-next human message (or the thread's last). If none has the id, it invokes with
-the answers of T-26 followed by `HumanMessage({ id: requestId, content: message
-})`. It returns the text of the run's last message. Source:
-`packages/agents/src/langgraph/index.ts` `ask`, `runConfig`;
-`packages/agents/src/langgraph/checkpointer.ts` `actorContext`.
+**T-21.** `agent = langgraph(graphOrApp, options?)` compiles an uncompiled graph
+with `new SqlCheckpointSaver(undefined, options?.serde)` (or wraps an already
+compiled app). `agent.ask(ctx, message, options)` opens a scoped session via
+`agent.open(ctx, { thread, config })` (`configurable: { thread_id, [CONTEXT]: ctx }`,
+`durability: 'sync'`, `signal` defaulting to `ctx.invocation.cancelSignal`,
+`callbacks: [SpanHandler]`; `thread` defaults to `options?.thread ?? 'main'`;
+`requestId` defaults to `ctx.invocation.id`) and binds `restate.ctx` via
+`AsyncLocalStorage` so tools, nodes, and subgraphs read the current invocation's
+context directly; the symbol key is invisible to checkpoint and metadata
+serialization. If `signal` is already aborted, `ask` throws `signal.reason`
+without reading state or invoking the graph. Otherwise `ask` reads the thread's
+state and looks for the human message whose id is the request id (T-2); a
+message of another kind with that id is not it. If it is the thread's last human
+message and tasks are pending, it resumes the run with `invoke(null, config)`.
+If it is found otherwise (its run ended, or another human message followed it),
+it returns, without running, the text of the message before the next human
+message (or the thread's last). If none has the id, it invokes with the answers
+of T-26 followed by `HumanMessage({ id: requestId, content: message })`. It
+returns the text of the run's last message. Source:
+`packages/agents/src/langgraph/index.ts` `langgraph`, `open`;
+`packages/actors/src/actor.ts` `ctx`, `runWithContext`.
 
 **T-22.** A retry resumes the run from its last stored step (A-21, A-22): a
 model reply stored is not requested again; a model request cut off is made
@@ -882,7 +887,7 @@ answers, in thread order. A retry of the same request adds none. LangGraph's
 Source: `packages/agents/src/langgraph/index.ts` `answersToOpenCalls`, `CUT_OFF`. Stated inexactly: see [section 7](#rules-this-document-states-inexactly).
 
 **T-40.** Each node's run, each model request and each tool call of a
-LangGraph turn run with `runConfig(ctx, { signal })` (which `ask` uses) is a
+LangGraph turn run through `langgraph()` (`ask` or `open`) is a
 span of the invocation (`ctx.span`), shown in Restate's UI; `SpanHandler` also
 opens a `ctx.working` call for each model request (`handleChatModelStart` /
 `handleLLMStart`) and releases it when that request ends, fails or aborts
@@ -894,36 +899,38 @@ callback and ended by its end or error callback, with the error's message
 bounded to 1000 characters when the step fails, or `aborted` when
 `cancelSignal` has aborted with `CancelledError` or the error is
 `CancelledError`. Nothing runs inside a span, so spans are side by side under
-any outer span, and tool actions and commits appear beside them. `ask` closes
-any still-open spans and releases any `ctx.working` holds in its `finally`
-block. With the handler, LangGraph makes the same requests, calls and
-commits as without it. A span open when the attempt ends (a suspension or
-crash) has no end in that attempt's record. Source:
-`packages/agents/src/langgraph/index.ts` `runConfig`, `SpanHandler`, `ABORTED`.
+any outer span, and tool actions and commits appear beside them. Disposing the
+session (which `ask` does automatically via `await using`) closes any still-open
+spans and releases any `ctx.working` holds. With the handler, LangGraph makes
+the same requests, calls and commits as without it. A span open when the attempt
+ends (a suspension or crash) has no end in that attempt's record. Source:
+`packages/agents/src/langgraph/index.ts` `langgraph`, `SpanHandler`, `ABORTED`.
 
 ### OpenCode
 
-**T-41.** `ask(ctx, options, message, { requestId? }?)` uses
-`ctx.invocation.cancelSignal`. It boots a fresh embedded OpenCode host
-over `database(ctx.db, 'opencode')` (session `ses_main`). If `cancelSignal` is
-already aborted with `CancelledError`, it ends any claimed turn as interrupted
-while releasing its claim (`interruptClaimed`, C-7) without running
-`SessionRestart.sweep()` or asking the model, and throws `cancelSignal.reason`;
-if `cancelSignal` is aborted for any other reason, it closes without storing
-and throws `cancelSignal.reason`. Otherwise it runs `turn`:
-`SessionRestart.sweep()` (with `maxAttempts: Infinity`), checks the session's
-stored messages for `msg_${requestId}` (`requestId` defaults to
+**T-41.** `agent = opencode(options?)` configures an OpenCode agent once at
+module scope. `agent.ask(ctx, message, { requestId? }?)` opens a scoped session
+via `agent.open(ctx)` using `ctx.invocation.cancelSignal`, booting an embedded
+OpenCode host over `database(ctx.db, 'opencode')` (session `ses_main`). If
+`cancelSignal` is already aborted with `CancelledError`, it short-circuits on
+an empty `opencode` database (no tables yet) or otherwise boots, ends any
+claimed turn as interrupted while releasing its claim (`interruptClaimed`, C-7)
+without running `SessionRestart.sweep()` or asking the model, and throws
+`cancelSignal.reason`; if `cancelSignal` is aborted for any other reason, it
+throws `cancelSignal.reason` without booting or storing. Otherwise it runs
+`turn`: `SessionRestart.sweep()` (with `maxAttempts: Infinity`), checks the
+session's stored messages for `msg_${requestId}` (`requestId` defaults to
 `ctx.invocation.id`), submits `msg_${requestId}` if absent, waits via
 OpenCode's `Bus` (`Execution.Succeeded`, `Failed`, `Interrupted`) and `Queue`
-until settled (T-42), and closes the host before returning. While the turn
-runs, `SpanTracker` keeps each model step and each tool run alive in
+until settled (T-42), and closes the host when the session disposes. While the
+turn runs, `SpanTracker` keeps each model step and each tool run alive in
 `ctx.working` (T-47). When resuming a cut-off tool call after a crash or
 shutdown, `SessionRestart.sweep()` marks the call interrupted, appends a
 synthetic restart notice, and makes one model request after the resume (A-56,
 U-10); whether the model calls the tool again is the model's choice (the
 scripted tests re-call it; observed with `gpt-6-sol` in one kill run and one
 suspension run, the model answered without re-calling it). Source:
-`packages/agents/src/opencode/index.ts` `ask`, `turn`, `interruptClaimed`;
+`packages/agents/src/opencode/index.ts` `opencode`, `turn`, `interruptClaimed`;
 `packages/agents/src/opencode/host.ts` `bootOpenCode`.
 
 **T-42.** `ask` extracts the answer of `msg_${requestId}` positionally: from
@@ -947,13 +954,16 @@ as `SqlError`, and unwraps `TerminalError` through Effect/`SqlError` wrappers
 `TerminalError`. Source: `packages/agents/src/opencode/sql.ts`
 `sqlClientLayer`, `runTransaction`, `unwrapTerminal`.
 
-**T-44.** `messages(ctx, options)` boots an embedded OpenCode host over
-`database(ctx.db, 'opencode')` without calling `SessionRestart.sweep()`, reads
+**T-44.** `messages(ctx, options?)` (and `agent.messages(ctx)`) checks
+`sqlite_master` on `database(ctx.db, 'opencode')` first and returns `[]`
+immediately without booting or writing when no tables exist yet. Otherwise it
+boots an embedded OpenCode host over `database(ctx.db, 'opencode')` without
+calling `SessionRestart.sweep()`, reads
 `Session.Service.messages({ sessionID: 'ses_main', order: 'asc' })`, returns
 `[]` when the session does not exist yet, and closes the host before returning.
 It requires a handler context (not a view) because booting OpenCode runs its
-SQLite migrations (A-53). Source: `packages/agents/src/opencode/index.ts`
-`messages`.
+SQLite migrations once tables exist (A-53). Source:
+`packages/agents/src/opencode/index.ts` `messages`.
 
 **T-45.** Booting on a non-empty `opencode` database that has no `session`
 table fails cleanly without hanging (A-53). When the attempt ends or is killed,
@@ -1035,13 +1045,12 @@ its work in `ctx.working`, A-20). Source:
 **C-5.** During a tool's own work, LangGraph: the run rejects at once and the
 invocation ends with `CancelledError`, whether or not the tool honours its
 `config.signal`. A tool that ignores the signal runs on in the process after
-the invocation ended; if it already got `ctx` from `actorContext(config)`
-before the cancellation and makes a `ctx.rpc` after it while no wait was
-pending at the cancellation, that first `ctx.rpc` rejects with `CancelledError`
-before issuing anything (S-19), while a second call after catching it issues
-(check `config.signal?.aborted` before a call that must not happen after a
-cancellation). Source: `packages/agents/src/langgraph/index.ts`
-`ask`; `packages/agents/src/langgraph/checkpointer.ts` `actorContext`.
+the invocation ended; if it makes a `ctx.rpc` after cancellation while no wait
+was pending at the cancellation, that first `ctx.rpc` rejects with
+`CancelledError` before issuing anything (S-19), while a second call after
+catching it issues (check `config.signal?.aborted` before a call that must not
+happen after a cancellation). Source: `packages/agents/src/langgraph/index.ts`
+`langgraph`.
 
 **C-6.** During a tool's call to another service made in this attempt, in pi,
 LangGraph or OpenCode: the call's result rejects with `CancelledError`, and the
@@ -1159,12 +1168,12 @@ for the reply that called the tool (A-16). What the tool did before its
 tool's task, which `restartLimit: Infinity` does not limit (A-17). Source:
 `packages/agents/src/pi/index.ts` `withDefaultSettings`, `ask`.
 
-**U-4.** LangGraph: `runConfig` (which `ask` uses) keeps each model request
+**U-4.** LangGraph: `langgraph()` (`ask` and `open`) keeps each model request
 alive in `ctx.working` (through `SpanHandler`), and does not wrap tool bodies
 or nodes. A tool that simply awaits a `ctx.rpc` runs with keep-alive count 0
 and lets Restate suspend the invocation after the inactivity timeout; a tool
 with slow work of its own wraps that work in `ctx.working`. Source:
-`packages/agents/src/langgraph/index.ts` `ask`, `SpanHandler`.
+`packages/agents/src/langgraph/index.ts` `langgraph`, `SpanHandler`.
 
 **U-5.** LangGraph, when the call answers: the next attempt's `ask` resumes the
 run (T-21), the tools step runs again with the same tool call ids, the keyed
@@ -1594,7 +1603,7 @@ call's id in the next turn"; a tool the model called that never ran. Read:
 | C-13                  | An OpenCode tool that ignores `signal` holds cancellation for OpenCode's ~5 s interrupt grace window before ending cancelled and leaving the tool running in the process.                                                                                                                                                                                                                                                                                                      | Pass `signal` to slow work inside tools.                                                                                                                                                                                                                   |
 | C-14                  | OpenCode batches streamed text deltas for about 100 ms, so the last moments of streamed text can be lost on an interrupt.                                                                                                                                                                                                                                                                                                                                                      | Treat interrupted turns as unanswered.                                                                                                                                                                                                                     |
 | T-46, A-54            | With discovery off, OpenCode 2.4.5's runtime still probes `~/.aws/*` and `~/.config/gcloud/*` and creates empty XDG/temp directories on the host filesystem.                                                                                                                                                                                                                                                                                                                   | Run in a container or restricted environment.                                                                                                                                                                                                              |
-| S-19, C-5             | A LangGraph tool or node that already got `ctx` from `actorContext(config)` before the cancellation, was busy with its own work, and makes a second `ctx.rpc` after catching the first's `CancelledError` (or any `ctx.rpc` when another wait took the cancellation) still makes the call and leaves the callee running while the turn has ended cancelled (S-19).                                                                                                             | Refuse every `ctx.rpc` after a cancellation in `@restatedev/actors`; today, check `config.signal?.aborted` before a call that must not happen after a cancellation.                                                                                        |
+| S-19, C-5             | A LangGraph tool or node that was busy with its own work when cancelled and makes a second `ctx.rpc` after catching the first's `CancelledError` (or any `ctx.rpc` when another wait took the cancellation) still makes the call and leaves the callee running while the turn has ended cancelled (S-19).                                                                                                                                                                      | Refuse every `ctx.rpc` after a cancellation in `@restatedev/actors`; today, check `config.signal?.aborted` before a call that must not happen after a cancellation.                                                                                        |
 
 ### Rules this document states inexactly
 
@@ -1687,7 +1696,7 @@ Reasons, one line each (`- <ids>: not unit-testable: <reason>` or
 | S-15 | `actors/test/driver.test.ts` "a retry of a cancelled invocation starts with cancelSignal aborted with CancelledError and abortSignal not aborted"; `actors/test/stop.test.ts` "cancelSignal aborts once: with CancelledError at a cancellation, or with the attempt end if that comes first; abortSignal does not abort at a cancellation"; `actors/test/stop.test.ts` "when an attempt ends without a cancellation, cancelSignal fires before abortSignal with the same error" | `turns.ts` "cancelled during a tool's own work: the work stopped, ends cancelled at once, the tool call's span ends as aborted"; `test/semantics.test.ts` "at a shutdown cancelSignal aborts before abortSignal, with the one error; afterwards rpc rejects with it, a send is dropped, and the database is closed"; `test/semantics.test.ts` "cancelSignal aborts with CancelledError without firing abortSignal; the write made as work stops is stored, and throwing ends cancelled" |  |  |
 | S-16 |  | `concurrency.ts` "a cancellation reaches every pending operation"; `test/protocol.test.ts` "a suspended invocation wakes on its cancellation, and the next attempt knows it from the start"; `test/semantics.test.ts` "an invocation suspended by an attempt that knew of the cancellation stays suspended until a result its attempt waited for arrives; the call made after the cancellation is neither failed nor cancelled" | decided between the driver, the VM and Restate on the protocol's wire, which only the runtime speaks; the unit tests run attempts without shared-core's VM (`driver.test.ts` drives the driver on a VM of its own, for which waits a cancellation takes), so these are checked against the runtime image (`test/*.test.ts`). |  |
 | S-18 | `actors/test/driver.test.ts` "a cancellation rejects a pending ctx.rpc and signal read, and leaves an invocation-state read, a key listing and a signal send waiting"; `actors/test/driver.test.ts` "with an ordinary wait and waits that opted out pending, a cancellation rejects only the ordinary one, and the next ordinary call is issued"; `actors/test/stop.test.ts` "cancel marks cancelled true immediately; pending wait rejection is set only when no wait was rejected, and cleared on take or end" | `concurrency.ts` "a cancellation reaches every pending operation"; `turns.ts` "cancelled during a tool's call: ends cancelled at once, the callee cancelled, no request answered after; the next message is one request"; `test/protocol.test.ts` "a cancellation cancels the call under way and fails its await"; `test/saga.test.ts` "b: cancelled while reserve is pending: reserve is cancelled, released, and the invocation ends cancelled"; `test/semantics.test.ts` "cancelSignal aborts with CancelledError without firing abortSignal; the write made as work stops is stored, and throwing ends cancelled"; `test/semantics.test.ts` "a handler that returns after stopping on cancelSignal answers with its value"; `test/semantics.test.ts` "a call the handler does not await takes the cancellation, and is cancelled; ctx.db after it succeeds"; `test/semantics.test.ts` "a view follows the same cancellation rules: ctx.rpc rejects, ctx.db succeeds, throwing ends cancelled and returning answers" |  |  |
-| S-19 | `actors/test/driver.test.ts` "with none pending, a cancellation refuses the next ctx.rpc or signal read before issuing anything, and the one after works; state reads and signal sends are untouched"; `agents/test/langgraph.test.ts` "window 1c (%s, %s): after actorContext, cancellation before ctx.rpc rejects the call before issuing anything while ask ends cancelled"; `agents/test/langgraph.test.ts` "window 2 (%s): a tool catching CancelledError from ctx.rpc still issues a second ctx.rpc (S-19) while ask ends cancelled" | `concurrency.ts` "a cancellation fails one await, once; what committed is sent, and the handler compensates after it"; `test/saga.test.ts` "e: cancelled while working outside Restate: ctx.db succeeds, the next ctx.rpc is refused before issuing, and it compensates"; `test/semantics.test.ts` "with no call pending at a cancellation, the next ctx.rpc rejects before issuing anything and the one after works; ctx.db works"; `test/transaction-cancel.test.ts` "3: a carried cancellation never fails ctx.db transactions; the next ctx.rpc takes it"; `test/transaction-cancel.test.ts` "5: a body that throws, with the signal arriving during it: rolls back, ctx.db after it succeeds, and the next ctx.rpc gets CancelledError"; `test/transaction-cancel.test.ts` "5b: a body that throws, with the signal carried into it: runs and rolls back, ctx.db after it succeeds, and the next ctx.rpc gets CancelledError" |  |  |
+| S-19 | `actors/test/driver.test.ts` "with none pending, a cancellation refuses the next ctx.rpc or signal read before issuing anything, and the one after works; state reads and signal sends are untouched"; `agents/test/langgraph.test.ts` "window 1c (%s, %s): cancellation before ctx.rpc rejects the call before issuing anything while ask ends cancelled"; `agents/test/langgraph.test.ts` "window 2 (%s): a tool catching CancelledError from ctx.rpc still issues a second ctx.rpc (S-19) while ask ends cancelled" | `concurrency.ts` "a cancellation fails one await, once; what committed is sent, and the handler compensates after it"; `test/saga.test.ts` "e: cancelled while working outside Restate: ctx.db succeeds, the next ctx.rpc is refused before issuing, and it compensates"; `test/semantics.test.ts` "with no call pending at a cancellation, the next ctx.rpc rejects before issuing anything and the one after works; ctx.db works"; `test/transaction-cancel.test.ts` "3: a carried cancellation never fails ctx.db transactions; the next ctx.rpc takes it"; `test/transaction-cancel.test.ts` "5: a body that throws, with the signal arriving during it: rolls back, ctx.db after it succeeds, and the next ctx.rpc gets CancelledError"; `test/transaction-cancel.test.ts` "5b: a body that throws, with the signal carried into it: runs and rolls back, ctx.db after it succeeds, and the next ctx.rpc gets CancelledError" |  |  |
 | S-20 | `actors/test/cancellation.test.ts` "a cancellation never fails ctx.db statements, transactions, database() or schema ensure, inside or outside working"; `actors/test/cancellation.test.ts` "after a cancellation, a handler that only uses ctx.db and throws a plain Error ends with CancelledError with its writes stored; one that returns answers"; `actors/test/cancellation.test.ts` "a view under a cancellation: cancelSignal aborts, ctx.db reads succeed, throwing ends with CancelledError, returning answers"; `actors/test/driver.test.ts` "a cancellation rejects a pending ctx.rpc and signal read, and leaves an invocation-state read, a key listing and a signal send waiting"; `actors/test/driver.test.ts` "with none pending, a cancellation refuses the next ctx.rpc or signal read before issuing anything, and the one after works; state reads and signal sends are untouched" | `concurrency.ts` "a cancellation fails one await, once; what committed is sent, and the handler compensates after it"; `test/invocation.test.ts` "a cancellation of the sender neither refuses nor fails its send"; `test/semantics.test.ts` "a cancelled handler that only writes to ctx.db and throws a plain Error ends cancelled without retry, and its write is stored"; `test/semantics.test.ts` "cancellation never fails ctx.db; a handler that returns answers"; `test/semantics.test.ts` "a send, a cancel and ctx.db do not fail on cancellation: the next ctx.rpc after them takes it"; `test/semantics.test.ts` "a view follows the same cancellation rules: ctx.rpc rejects, ctx.db succeeds, throwing ends cancelled and returning answers"; `test/transaction-cancel.test.ts` "2: the body awaits a call when the signal comes: the call is cancelled, and the transaction rolls back"; `test/transaction-cancel.test.ts` "2b: the body catches the cancellation and goes on: the transaction commits, with its send"; `test/transaction-cancel.test.ts` "3: a carried cancellation never fails ctx.db transactions; the next ctx.rpc takes it"; `test/transaction-cancel.test.ts` "5: a body that throws, with the signal arriving during it: rolls back, ctx.db after it succeeds, and the next ctx.rpc gets CancelledError"; `test/transaction-cancel.test.ts` "5b: a body that throws, with the signal carried into it: runs and rolls back, ctx.db after it succeeds, and the next ctx.rpc gets CancelledError" |  |  |
 | S-21 | `actors/test/driver.test.ts` "a retry of a cancelled invocation starts with cancelSignal aborted with CancelledError and abortSignal not aborted"; `actors/test/driver.test.ts` "an attempt that starts cancelled issues the call and the read that opt out, and refuses the first ordinary one" | `turns.ts` "cancelled while suspended on a tool's call: ends cancelled; the callee runs on to its end (a known limit)"; `turns.ts` "cancelled while it waits 8 s for a retry: Restate acts on the cancellation once the retry is due, and that attempt starts with cancelSignal aborted: ask ends it cancelled, the model never asked"; `test/protocol.test.ts` "a suspended invocation wakes on its cancellation, and the next attempt knows it from the start"; `test/saga.test.ts` "f: suspended in the middle of compensating: the next attempt, cancelled from its start, finishes it with the same keys"; `test/transaction-cancel.test.ts` "3: a carried cancellation never fails ctx.db transactions; the next ctx.rpc takes it" |  |  |
 | S-22 | `actors/test/cancellation.test.ts` "after a cancellation, a handler that only uses ctx.db and throws a plain Error ends with CancelledError with its writes stored; one that returns answers"; `actors/test/cancellation.test.ts` "a view under a cancellation: cancelSignal aborts, ctx.db reads succeed, throwing ends with CancelledError, returning answers"; `actors/test/semantics.test.ts` "once a cancellation has arrived, a handler that rejects ends with a CancelledError, whatever it threw; one that returns answers" | `concurrency.ts` "a cancellation fails one await, once; what committed is sent, and the handler compensates after it"; `turns.ts` "cancelled during a model request: ends cancelled at once, the request aborted, its span ends as aborted; the next message is one request holding both"; `turns.ts` "cancelled during a model request: ends cancelled at once, the request aborted, its span and its node's end as aborted; the next message is one request holding both"; `test/semantics.test.ts` "cancelSignal aborts with CancelledError without firing abortSignal; the write made as work stops is stored, and throwing ends cancelled"; `test/semantics.test.ts` "a handler that returns after stopping on cancelSignal answers with its value"; `test/semantics.test.ts` "a cancelled handler that only writes to ctx.db and throws a plain Error ends cancelled without retry, and its write is stored"; `test/semantics.test.ts` "cancellation never fails ctx.db; a handler that returns answers"; `test/semantics.test.ts` "a handler that throws after cancellation arrived ends as cancelled, whatever it threw"; `test/semantics.test.ts` "a view follows the same cancellation rules: ctx.rpc rejects, ctx.db succeeds, throwing ends cancelled and returning answers" |  |  |
@@ -1742,8 +1751,8 @@ Reasons, one line each (`- <ids>: not unit-testable: <reason>` or
 | C-1 | `agents/test/pi.test.ts` "a rejection from pi abort during cancellation still closes the Harness and ends with CancelledError"; `agents/test/pi.test.ts` "%s during %s leaves no unhandled rejection and no pi timer running"; `agents/test/stop.test.ts` "holds the cancelled message with no reply, read through messages()" | `real-model.ts` "cancelled while the model writes a long answer: ends cancelled; a follow-up is answered"; `turns.ts` "the history holds the cancelled message with no answer, then the next turn's"; `turns.ts` "cancelled during a model request: ends cancelled at once, the request aborted, its span ends as aborted; the next message is one request holding both" |  |  |
 | C-2 | `agents/test/langgraph.test.ts` "cancellation during a model request ends cancelled and ends open spans as aborted" | `real-model.ts` "cancelled while the model writes a long answer: ends cancelled; a follow-up is answered"; `turns.ts` "the history holds the cancelled message with no answer, then the next turn's"; `turns.ts` "cancelled during a model request: ends cancelled at once, the request aborted, its span and its node's end as aborted; the next message is one request holding both" |  |  |
 | C-4 | `agents/test/pi.test.ts` "%s during %s leaves no unhandled rejection and no pi timer running"; `agents/test/tools.test.ts` "pi: the tool runs to its end, and the turn then ends with the CancelledError" | `turns.ts` "cancelled during a tool's own work: the work stopped, ends cancelled at once, the tool call's span ends as aborted" |  |  |
-| C-5 | `agents/test/langgraph.test.ts` "cancellation during a tool own work ends cancelled and ends the tool and node spans as aborted"; `agents/test/langgraph.test.ts` "window 1c (%s, %s): after actorContext, cancellation before ctx.rpc rejects the call before issuing anything while ask ends cancelled"; `agents/test/langgraph.test.ts` "window 2 (%s): a tool catching CancelledError from ctx.rpc still issues a second ctx.rpc (S-19) while ask ends cancelled"; `agents/test/tools.test.ts` "LangGraph: the run ends with the CancelledError at once, and the tool’s function runs on to its end" | `turns.ts` "cancelled during a tool's own work: the work stopped, ends cancelled at once, the tool call's span and its node's end as aborted" |  |  |
-| C-6 | `agents/test/langgraph.test.ts` "cancellation during a tool call ends cancelled and ends the tool and node spans as aborted"; `agents/test/langgraph.test.ts` "window 1a (%s): cancellation during the model checkpoint commit never starts the tool or calls ctx.rpc"; `agents/test/langgraph.test.ts` "window 1b (%s): cancellation during handleChainStart before the node body never issues ctx.rpc"; `agents/test/langgraph.test.ts` "window 1c (%s, before actorContext): cancellation before actorContext throws CancelledError without calling ctx.rpc"; `agents/test/langgraph.test.ts` "window 2 (%s, %s, parallel=%s): cancellation during ctx.rpc never asks the model again or stores a tool result"; `agents/test/opencode.test.ts` "window 2: cancel while tool awaits its call with Session.interrupt delayed: ends cancelled without asking model again"; `agents/test/pi.test.ts` "cancellation delivered while pi commits tool intent does not run the tool or issue its ctx.rpc"; `agents/test/pi.test.ts` "cancellation during a tool ctx.rpc, in a tool that %s: pi does not answer it to the model" | `real-model.ts` "cancelled while the tool's call is in flight: ends cancelled, the callee cancelled; a follow-up is answered"; `turns.ts` "cancelled during a tool's call: ends cancelled at once, the callee cancelled, no request answered after; the next message is one request" |  |  |
+| C-5 | `agents/test/langgraph.test.ts` "cancellation during a tool own work ends cancelled and ends the tool and node spans as aborted"; `agents/test/langgraph.test.ts` "window 1c (%s, %s): cancellation before ctx.rpc rejects the call before issuing anything while ask ends cancelled"; `agents/test/langgraph.test.ts` "window 2 (%s): a tool catching CancelledError from ctx.rpc still issues a second ctx.rpc (S-19) while ask ends cancelled"; `agents/test/tools.test.ts` "LangGraph: the run ends with the CancelledError at once, and the tool’s function runs on to its end" | `turns.ts` "cancelled during a tool's own work: the work stopped, ends cancelled at once, the tool call's span and its node's end as aborted" |  |  |
+| C-6 | `agents/test/langgraph.test.ts` "cancellation during a tool call ends cancelled and ends the tool and node spans as aborted"; `agents/test/langgraph.test.ts` "window 1a (%s): cancellation during the model checkpoint commit never starts the tool or calls ctx.rpc"; `agents/test/langgraph.test.ts` "window 1b (%s): cancellation during handleChainStart before the node body never issues ctx.rpc"; `agents/test/langgraph.test.ts` "window 1c (%s, before rpc): cancellation before ctx.rpc throws CancelledError without calling ctx.rpc"; `agents/test/langgraph.test.ts` "window 2 (%s, %s, parallel=%s): cancellation during ctx.rpc never asks the model again or stores a tool result"; `agents/test/opencode.test.ts` "window 2: cancel while tool awaits its call with Session.interrupt delayed: ends cancelled without asking model again"; `agents/test/pi.test.ts` "cancellation delivered while pi commits tool intent does not run the tool or issue its ctx.rpc"; `agents/test/pi.test.ts` "cancellation during a tool ctx.rpc, in a tool that %s: pi does not answer it to the model" | `real-model.ts` "cancelled while the tool's call is in flight: ends cancelled, the callee cancelled; a follow-up is answered"; `turns.ts` "cancelled during a tool's call: ends cancelled at once, the callee cancelled, no request answered after; the next message is one request" |  |  |
 | C-7 | `agents/test/opencode.test.ts` "an attempt that starts cancelled ends the claimed turn as interrupted without a model request so the next message does not resume it"; `agents/test/pi.test.ts` "cancellation already known when ask starts stores pi abort so the next message does not resume the run"; `agents/test/pi.test.ts` "a ctx.db call before ask succeeds on a cancelled retry so ask still stores pi abort; an earlier ctx.rpc takes the cancellation before ask and leaves pi un-aborted" | `turns.ts` "cancelled while suspended on a tool's call: ends cancelled; the callee runs on to its end (a known limit)"; `turns.ts` "a run left by an invocation cancelled while suspended on a tool's call, then a new message, both under explicit request ids: the left run is not resumed, the new message answered in one request" |  |  |
 | C-8 | `agents/test/pi.test.ts` "cancellation already known when ask starts stores pi abort so the next message does not resume the run"; `agents/test/pi.test.ts` "a ctx.db call before ask succeeds on a cancelled retry so ask still stores pi abort; an earlier ctx.rpc takes the cancellation before ask and leaves pi un-aborted" | `turns.ts` "cancelled while it waits 8 s for a retry: Restate acts on the cancellation once the retry is due, and that attempt starts with cancelSignal aborted: ask ends it cancelled, the model never asked" |  |  |
 | C-9 | `agents/test/pi.test.ts` "cancellation after ask returned leaves ctx.db working, rejects the next ctx.rpc, and returning still answers" | `turns.ts` "cancelled once ask returned: ctx.db calls after ask succeed, and the closure returns: the invocation answers" |  |  |

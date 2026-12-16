@@ -1,6 +1,6 @@
 # OpenCode
 
-Run OpenCode (`@opencode/core` 2.4.5) on an actor with `ask` and `messages`. The code on this page comes from
+Run OpenCode (`@opencode/core` 2.4.5) on an actor with `opencode` and `messages`. The code on this page comes from
 [`packages/examples/docs/opencode-teller.ts`](../../packages/examples/docs/opencode-teller.ts), whose top comment lists
 the commands to run it. Once it runs and is registered:
 
@@ -42,20 +42,20 @@ the model span in Restate's UI ([when things go wrong](#when-things-go-wrong)).
 
 ## Configure
 
-Define `OpenCodeOptions` once at module scope:
+Configure the agent once at module scope with `opencode(...)`:
 
 <!-- from: packages/examples/docs/opencode-teller.ts#options -->
 
 ```ts
-const options: OpenCodeOptions = {
+const agent = opencode({
   config: {
     default_agent: 'build',
     provider: { openai: { options: { apiKey: '{env:OPENAI_API_KEY}' } } },
   },
   model: { providerID: 'openai', id: 'gpt-6-sol' },
   agent: 'build',
-  plugins: (ctx) => [transfer(ctx)],
-};
+  plugins: [transfer],
+});
 ```
 
 - OpenCode stores each key's state in a separate SQLite database beside `ctx.db` (`database(ctx.db, 'opencode')`),
@@ -67,15 +67,15 @@ const options: OpenCodeOptions = {
 
 ## A turn
 
-Run a turn in a handler with `ask`:
+Run a turn in a handler with `agent.ask`:
 
 <!-- from: packages/examples/docs/opencode-teller.ts#chat -->
 
 ```ts
-chat: (ctx, message: string) => ask(ctx, options, message),
+chat: (ctx, message: string) => agent.ask(ctx, message),
 ```
 
-`ask(ctx, options, message, { requestId? }?)` keeps each model step and tool run alive in `ctx.working` and watches
+`agent.ask(ctx, message, { requestId? }?)` keeps each model step and tool run alive in `ctx.working` and watches
 `ctx.invocation.cancelSignal`. It boots a fresh OpenCode host over the key's `opencode` database, sweeps any cut-off turn
 via `SessionRestart` (with `maxAttempts: Infinity`), submits the message under `requestId` (default
 `ctx.invocation.id`) if the session does not already contain it, waits for the session to settle on OpenCode's event
@@ -99,7 +99,7 @@ On the invocation's timeline in Restate's UI, each step and tool call appears as
 
 ### The request id
 
-`ask(ctx, options, message, { requestId })` stores the user message under the OpenCode message id `msg_${requestId}`
+`agent.ask(ctx, message, { requestId })` stores the user message under the OpenCode message id `msg_${requestId}`
 (where `requestId` defaults to `ctx.invocation.id`). Because `ctx.invocation.id` stays constant across attempts, a
 retry finds the earlier attempt's message instead of submitting it again.
 
@@ -115,19 +115,20 @@ Pass a caller-supplied id with the message to deduplicate across invocations:
 ```ts
 // The caller's own id (an order number): asked again under it, by a retry or by another invocation,
 // the message gets the answer of its first run, and makes no second turn.
-chatWithId: (ctx, { id, message }: { id: string; message: string }) =>
-  ask(ctx, options, message, { requestId: id }),
+chatWithId: (ctx, { id, message }: { id: string; message: string }) => agent.ask(ctx, message, { requestId: id }),
 ```
 
-To run two turns in one invocation, give the second `ask` its own deterministic id:
+To run two turns in one invocation without booting OpenCode twice, open a scoped session with `agent.open(ctx)` and give
+the second `ask` its own deterministic id:
 
 <!-- from: packages/examples/docs/opencode-teller.ts#confirm -->
 
 ```ts
-// Two turns in one invocation: the second `ask` has an id of its own, the same on every attempt.
+// Two turns in one invocation on one booted host: the second `ask` has an id of its own, the same on every attempt.
 confirm: async (ctx, message: string) => {
-  const answer = await ask(ctx, options, message);
-  const check = await ask(ctx, options, 'In one line: which accounts and amounts did you just move?', {
+  await using session = await agent.open(ctx);
+  const answer = await session.ask(message);
+  const check = await session.ask('In one line: which accounts and amounts did you just move?', {
     requestId: `${ctx.invocation.id}:check`,
   });
   return { answer, check };
@@ -139,13 +140,13 @@ OpenCode hosts against the same database.
 
 ## History
 
-Read the session's messages in a handler with `messages`:
+Read the session's messages in a handler with `agent.messages` (or standalone `messages(ctx)`):
 
 <!-- from: packages/examples/docs/opencode-teller.ts#history -->
 
 ```ts
 history: async (ctx) =>
-  (await messages(ctx, options)).flatMap((m) => {
+  (await agent.messages(ctx)).flatMap((m) => {
     if (m.type === 'user') return [{ role: 'user', text: m.text }];
     if (m.type !== 'assistant') return [];
     const text = m.content.flatMap((part) => (part.type === 'text' ? [part.text] : [])).join('');
@@ -157,21 +158,22 @@ history: async (ctx) =>
   }),
 ```
 
-`messages(ctx, options)` returns the session's stored `OpenCodeMessage[]` (`SessionMessage.Info[]`) in ascending order,
-or `[]` on a key that has never chatted. It boots OpenCode without calling `SessionRestart.sweep()`, so reading history
-never resumes or modifies a cut-off turn.
+`agent.messages(ctx)` returns the session's stored `OpenCodeMessage[]` (`SessionMessage.Info[]`) in ascending order, or
+`[]` on a key that has never chatted (without booting OpenCode or writing anything). Once OpenCode's tables exist, it
+boots OpenCode without calling `SessionRestart.sweep()`, so reading history never resumes or modifies a cut-off turn.
 
-Define `history` as a **handler**, not a view: booting OpenCode runs its SQLite migrations on the `opencode` database,
-and a view's read-only database refuses writes.
+Define `history` as a **handler**, not a view: once OpenCode's tables exist, booting OpenCode runs its SQLite migrations
+on the `opencode` database, and a view's read-only database refuses writes.
 
 ## Tools
 
-Register OpenCode tools through plugins (`plugins: (ctx) => [...]`), which receive the current attempt's `ctx`:
+Register OpenCode tools through static plugins (`plugins: [transfer]`) using `restate.ctx` directly (or pass
+`plugins: (ctx) => [...]` for dynamic plugins):
 
 <!-- from: packages/examples/docs/opencode-teller.ts#tool -->
 
 ```ts
-const transfer = (ctx: restate.ActorContext): Plugin.Plugin => ({
+const transfer: Plugin.Plugin = {
   id: 'teller.tools',
   async setup(plugin) {
     const reg = await plugin.tool.transform((editor) => {
@@ -184,15 +186,15 @@ const transfer = (ctx: restate.ActorContext): Plugin.Plugin => ({
         options: { codemode: false },
         execute: async (move) => {
           // Key by the invocation, tool name, and explicit effect fields: OpenCode gives a resumed call a new id.
-          const idempotencyKey = `${ctx.invocation.id}:transfer:${move.from}:${move.to}:${move.amount}`;
-          const moved = await ctx.rpc(books, 'main', { idempotencyKey }).transfer(move);
+          const idempotencyKey = `${restate.ctx.invocation.id}:transfer:${move.from}:${move.to}:${move.amount}`;
+          const moved = await restate.ctx.rpc(books, 'main', { idempotencyKey }).transfer(move);
           return { content: moved };
         },
       });
     });
     return () => reg.dispose();
   },
-});
+};
 ```
 
 - **Built-in tools:** OpenCode registers its built-in coding tools (`bash`, `read`, `edit`, …) by default. Remove them
@@ -271,13 +273,15 @@ See [turns](../agents/turns.md) for a comparison with pi and LangGraph.
 
 ## Exports and options
 
-| Name                                          | What it is                                                                                      |
-| --------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| `ask(ctx, options, message, { requestId? }?)` | One retry-safe OpenCode turn, keeping model steps and tool runs alive, with spans and recovery. |
-| `messages(ctx, options)`                      | The session's stored `OpenCodeMessage[]` in ascending order, `[]` before the first turn.        |
-| `OpenCodeOptions`                             | Configuration: `config`, `model`, `agent`, `plugins`, `fetch`.                                  |
-| `AskOptions`                                  | Per-turn options: `requestId` (default `ctx.invocation.id`).                                    |
-| `OpenCodeMessage`                             | Alias for OpenCode's `SessionMessage.Info`.                                                     |
+| Name                      | What it is                                                                                                              |
+| ------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `opencode(options?)`      | Configure an OpenCode agent once at module scope, returning `{ ask, open, messages }`.                                  |
+| `messages(ctx, options?)` | The session's stored `OpenCodeMessage[]` in ascending order, `[]` before the first turn (without booting or migrating). |
+| `OpenCodeOptions`         | Configuration: `config`, `model`, `agent`, `plugins`, `fetch`.                                                          |
+| `OpenCodeAgent`           | Configured agent handle returned by `opencode()`: `{ ask, open, messages }`.                                            |
+| `OpenCodeSession`         | Scoped `AsyncDisposable` host returned by `agent.open(ctx)`: `{ session, ask, messages, close }`.                       |
+| `AskOptions`              | Per-turn options: `requestId` (default `ctx.invocation.id`).                                                            |
+| `OpenCodeMessage`         | Alias for OpenCode's `SessionMessage.Info`.                                                                             |
 
 | Option    | Required | Purpose                                                                                                                                                                                                                                                                                                                  |
 | --------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |

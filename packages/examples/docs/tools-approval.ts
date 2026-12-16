@@ -29,17 +29,16 @@ export const approvals = restate.workflow({
 // #endregion
 
 // #region tool
-export const requestApproval = (ctx: restate.ActorContext) =>
-  defineTool({
-    name: 'request_approval',
-    description: 'Ask a supervisor to approve a transfer. Returns "approved" or "rejected: <why>".',
-    parameters: obj({ from: int(), to: int(), amount: int({ minimum: 1 }) }),
-    replay: 'safe',
-    execute: async (request, { callId }) => {
-      // One approval per tool call: the same key in every invocation that runs or resumes this call.
-      const key = `${ctx.key}:${callId}`;
-      const decision = await ctx.rpc(approvals, key, { idempotencyKey: key }).decision(request);
-      return { output: [{ type: 'text', text: decision }] };
-    },
-  });
+export const requestApproval = defineTool({
+  name: 'request_approval',
+  description: 'Ask a supervisor to approve a transfer. Returns "approved" or "rejected: <why>".',
+  parameters: obj({ from: int(), to: int(), amount: int({ minimum: 1 }) }),
+  replay: 'safe',
+  execute: async (request, { callId }) => {
+    // One approval per tool call: the same key in every invocation that runs or resumes this call.
+    const key = `${restate.ctx.key}:${callId}`;
+    const decision = await restate.ctx.rpc(approvals, key, { idempotencyKey: key }).decision(request);
+    return { output: [{ type: 'text', text: decision }] };
+  },
+});
 // #endregion

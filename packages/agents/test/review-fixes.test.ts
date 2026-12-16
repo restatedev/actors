@@ -6,9 +6,11 @@ import type { Session } from '@opencode/core/session';
 import type { SessionMessage } from '@opencode/core/session/message';
 import * as restate from '@restatedev/actors';
 import { database } from '@restatedev/actors/internal';
-import { ask as langgraphAsk, runConfig, SqlCheckpointSaver } from '@restatedev/agents/langgraph';
-import { ask as opencodeAsk } from '@restatedev/agents/opencode';
-import { ask as piAsk, spans as piSpans, SqlDatabase } from '@restatedev/agents/pi';
+import { langgraph, SqlCheckpointSaver } from '@restatedev/agents/langgraph';
+import { opencode } from '@restatedev/agents/opencode';
+import { pi } from '@restatedev/agents/pi';
+import { SqlDatabase } from '../src/pi/storage.ts';
+import { createTelemetry } from '../src/pi/telemetry.ts';
 import { createModels } from '@earendil-works/pi-ai/models';
 import { defineTool } from '@earendil-works/pi-durable';
 import { obj } from '@earendil-works/pi-schema';
@@ -61,10 +63,11 @@ describe('LangGraph fixes (AG-1, M-AG1, M-AG2, M-AG3, L-AG1)', () => {
         return { messages: [new AIMessage('should not run')] };
       },
     };
+    const agent = langgraph(app);
     const gate = Promise.withResolvers<void>();
     const run = actor.run('inv1', async (ctx) => {
       await gate.promise;
-      return langgraphAsk(ctx, app, 'hi');
+      return agent.ask(ctx, 'hi');
     });
     run.cancel();
     gate.resolve();
@@ -73,7 +76,7 @@ describe('LangGraph fixes (AG-1, M-AG1, M-AG2, M-AG3, L-AG1)', () => {
     expect(invokeCalls).toBe(0);
   });
 
-  it('M-AG1: SpanHandler leaves spans open on attempt shutdown, ignores late callbacks after close, and closes on cancel for direct runConfig()', async () => {
+  it('M-AG1: SpanHandler leaves spans open on attempt shutdown, ignores late callbacks after close, and closes on cancel for direct open()', async () => {
     // 1. Attempt shutdown leaves open spans unended (not marked aborted).
     const actor1 = actorOf(lgObj, async () => undefined);
     const spans1: Span[] = [];
@@ -96,7 +99,7 @@ describe('LangGraph fixes (AG-1, M-AG1, M-AG2, M-AG3, L-AG1)', () => {
             return { messages: [] };
           },
         };
-        return langgraphAsk(ctx, app, 'hi');
+        return langgraph(app).ask(ctx, 'hi');
       },
       { spans: spans1 },
     );
@@ -106,16 +109,21 @@ describe('LangGraph fixes (AG-1, M-AG1, M-AG2, M-AG3, L-AG1)', () => {
     expect(spans1).toEqual([{ name: 'model test/m1' }]);
     expect(endOf(spans1[0]!)).toBeUndefined();
 
-    // 2. Direct runConfig() caller cancelling via signal ends open spans as 'aborted'.
+    // 2. Direct open() caller cancelling via signal ends open spans as 'aborted'.
     const actor2 = actorOf(lgObj, async () => undefined);
     const spans2: Span[] = [];
     const inDirect = Promise.withResolvers<void>();
+    const noopApp = {
+      getState: async () => ({ values: { messages: [] }, tasks: [] }) as never,
+      invoke: async () => ({ messages: [] }),
+    };
     const run2 = actor2.run(
       'inv2',
       async (ctx) => {
         const signal = ctx.invocation.cancelSignal;
-        const cfg = runConfig(ctx, { signal });
-        const cb = cfg.callbacks[0] as unknown as {
+        await using session = langgraph(noopApp).open(ctx, { signal });
+        const callbacks = session.config.callbacks;
+        const cb = (Array.isArray(callbacks) ? callbacks[0] : callbacks.handlers[0]) as unknown as {
           handleLLMStart: (...a: unknown[]) => void;
           close: () => void;
         };
@@ -212,29 +220,25 @@ describe('LangGraph fixes (AG-1, M-AG1, M-AG2, M-AG3, L-AG1)', () => {
     // 1. M-AG3: cut-off tool call synthetic ToolMessage carries `name: call.name`.
     const seenInputs: unknown[] = [];
     await actor.run('inv1', (ctx) =>
-      langgraphAsk(
-        ctx,
-        {
-          getState: async () =>
-            ({
-              values: {
-                messages: [
-                  new HumanMessage({ id: 'old', content: 'move' }),
-                  new AIMessage({
-                    content: '',
-                    tool_calls: [{ id: 'tc_1', name: 'transfer', args: { amount: 5 } }],
-                  }),
-                ],
-              },
-              tasks: [],
-            }) as never,
-          invoke: async (input) => {
-            seenInputs.push(input);
-            return { messages: [new AIMessage('ok')] };
-          },
+      langgraph({
+        getState: async () =>
+          ({
+            values: {
+              messages: [
+                new HumanMessage({ id: 'old', content: 'move' }),
+                new AIMessage({
+                  content: '',
+                  tool_calls: [{ id: 'tc_1', name: 'transfer', args: { amount: 5 } }],
+                }),
+              ],
+            },
+            tasks: [],
+          }) as never,
+        invoke: async (input) => {
+          seenInputs.push(input);
+          return { messages: [new AIMessage('ok')] };
         },
-        'next',
-      ),
+      }).ask(ctx, 'next'),
     ).result;
     const msgs = (seenInputs[0] as { messages: unknown[] }).messages;
     const synthetic = msgs[0] as ToolMessage;
@@ -245,33 +249,25 @@ describe('LangGraph fixes (AG-1, M-AG1, M-AG2, M-AG3, L-AG1)', () => {
     // 2. L-AG1: wrapper carrying status 400 around an llmErrors cause maps to TerminalError.
     await expect(
       actor.run('inv2', (ctx) =>
-        langgraphAsk(
-          ctx,
-          {
-            getState: async () => ({ values: { messages: [] }, tasks: [] }) as never,
-            invoke: async (_input, config) => {
-              const inner = new Error('raw model failure');
-              const cb = (config.callbacks as { handleLLMError: (e: unknown, id: string) => void }[])[0]!;
-              cb.handleLLMError(inner, 'run-1');
-              throw Object.assign(new Error('wrapper'), { status: 400, cause: inner });
-            },
+        langgraph({
+          getState: async () => ({ values: { messages: [] }, tasks: [] }) as never,
+          invoke: async (_input, config) => {
+            const inner = new Error('raw model failure');
+            const cb = (config.callbacks as { handleLLMError: (e: unknown, id: string) => void }[])[0]!;
+            cb.handleLLMError(inner, 'run-1');
+            throw Object.assign(new Error('wrapper'), { status: 400, cause: inner });
           },
-          'fail',
-        ),
+        }).ask(ctx, 'fail'),
       ).result,
     ).rejects.toMatchObject({ name: 'TerminalError', message: 'request refused (400)' });
 
     // 3. L-AG1: empty messages returned by graph throws TerminalError instead of TypeError.
     await expect(
       actor.run('inv3', (ctx) =>
-        langgraphAsk(
-          ctx,
-          {
-            getState: async () => ({ values: { messages: [] }, tasks: [] }) as never,
-            invoke: async () => ({ messages: [] }),
-          },
-          'empty',
-        ),
+        langgraph({
+          getState: async () => ({ values: { messages: [] }, tasks: [] }) as never,
+          invoke: async () => ({ messages: [] }),
+        }).ask(ctx, 'empty'),
       ).result,
     ).rejects.toBeInstanceOf(restate.TerminalError);
   });
@@ -289,9 +285,10 @@ describe('OpenCode fixes (AG-2, AG-3, AG-4, AG-5, C1, M-AG5)', () => {
   it('AG-3: fresh-cancelled key does not migrate opencode DB, and already-ended attempt throws attempt reason', async () => {
     const actor = actorOf(ocObj, async () => undefined);
     const gate = Promise.withResolvers<void>();
+    const ocAgent = opencode({ config: { default_agent: 'build' }, model: MODEL, fetch: scriptedFetch });
     const run = actor.run('inv1', async (ctx) => {
       await gate.promise;
-      return opencodeAsk(ctx, { config: { default_agent: 'build' }, model: MODEL, fetch: scriptedFetch }, 'hi');
+      return ocAgent.ask(ctx, 'hi');
     });
     run.cancel();
     gate.resolve();
@@ -307,7 +304,7 @@ describe('OpenCode fixes (AG-2, AG-3, AG-4, AG-5, C1, M-AG5)', () => {
     const endedGate = Promise.withResolvers<void>();
     const killed = endedObj.run('inv-ended', async (ctx) => {
       await endedGate.promise;
-      return opencodeAsk(ctx, { config: { default_agent: 'build' }, model: MODEL, fetch: scriptedFetch }, 'hi');
+      return ocAgent.ask(ctx, 'hi');
     });
     killed.kill();
     endedGate.resolve();
@@ -449,7 +446,7 @@ describe('OpenCode fixes (AG-2, AG-3, AG-4, AG-5, C1, M-AG5)', () => {
     }).result;
 
     script.reply = () => ({ text: 'From inbox' });
-    const answer = await actor.run('inv-queued', (ctx) => opencodeAsk(ctx, opts, 'Hello', { requestId: 'queued' }))
+    const answer = await actor.run('inv-queued', (ctx) => opencode(opts).ask(ctx, 'Hello', { requestId: 'queued' }))
       .result;
     expect(answer).toBe('From inbox');
   }, 30_000);
@@ -470,7 +467,8 @@ describe('OpenCode fixes (AG-2, AG-3, AG-4, AG-5, C1, M-AG5)', () => {
         inModel.resolve();
         signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
       });
-    const first = actor.run('inv-seed', (ctx) => opencodeAsk(ctx, opts, 'Hello', { requestId: 'orphan' }));
+    const ocAgent = opencode(opts);
+    const first = actor.run('inv-seed', (ctx) => ocAgent.ask(ctx, 'Hello', { requestId: 'orphan' }));
     await inModel.promise;
     first.kill();
     await first.result.catch(() => {});
@@ -485,7 +483,7 @@ describe('OpenCode fixes (AG-2, AG-3, AG-4, AG-5, C1, M-AG5)', () => {
     }).result;
 
     await expect(
-      actor.run('inv-orphan', (ctx) => opencodeAsk(ctx, opts, 'Hello', { requestId: 'orphan' })).result,
+      actor.run('inv-orphan', (ctx) => ocAgent.ask(ctx, 'Hello', { requestId: 'orphan' })).result,
     ).rejects.toMatchObject({ name: 'TerminalError', message: 'unanswered: no active execution' });
   }, 30_000);
 });
@@ -498,9 +496,10 @@ describe('pi fixes (AG-6, AG-7, M-AG4)', () => {
     // 1. Already-ended attempt throws without opening storage.
     const endedObj = actorOf(piObj, async () => undefined);
     const endedGate = Promise.withResolvers<void>();
+    const endedAgent = pi({ models, agent: { model: { provider: 'teller', modelId: 'teller' } } });
     const endedRun = endedObj.run('inv-ended', async (ctx) => {
       await endedGate.promise;
-      return piAsk(ctx, { models, agent: { model: { provider: 'teller', modelId: 'teller' } } }, 'hi');
+      return endedAgent.ask(ctx, 'hi');
     });
     endedRun.kill();
     endedGate.resolve();
@@ -520,9 +519,12 @@ describe('pi fixes (AG-6, AG-7, M-AG4)', () => {
       },
     });
     const obj2 = actorOf(piObj, async () => undefined);
-    const run2 = obj2.run('inv-stubborn', (ctx) =>
-      piAsk(ctx, { models, agent: { model: { provider: 'teller', modelId: 'teller' } }, tools: [stubborn] }, 'go'),
-    );
+    const stubbornAgent = pi({
+      models,
+      agent: { model: { provider: 'teller', modelId: 'teller' } },
+      tools: [stubborn],
+    });
+    const run2 = obj2.run('inv-stubborn', (ctx) => stubbornAgent.ask(ctx, 'go'));
     await started.promise;
     run2.cancel();
     // Attempt shuts down while stubborn tool is still stuck.
@@ -539,7 +541,7 @@ describe('pi fixes (AG-6, AG-7, M-AG4)', () => {
     await obj1.run(
       'inv1',
       async (ctx) => {
-        const tel = piSpans(ctx);
+        const tel = createTelemetry(ctx);
         await expect(
           tel.startSpan({ name: 'pi.ai.request', attributes: { provider: 'p', model: 'm' } }, async () => {
             throw new Error(longMsg);
@@ -557,7 +559,7 @@ describe('pi fixes (AG-6, AG-7, M-AG4)', () => {
       'inv2',
       async (ctx) => {
         const ac = new AbortController();
-        const tel = piSpans(ctx, ac.signal);
+        const tel = createTelemetry(ctx, ac.signal);
         await tel.startSpan({ name: 'pi.ai.request', attributes: { provider: 'p', model: 'm' } }, async () => {
           ac.abort(new restate.CancelledError());
           return 'ok';
@@ -575,7 +577,7 @@ describe('pi fixes (AG-6, AG-7, M-AG4)', () => {
     const run3 = obj3.run(
       'inv3',
       async (ctx) => {
-        const tel = piSpans(ctx);
+        const tel = createTelemetry(ctx);
         await tel.startSpan({ name: 'pi.ai.request', attributes: { provider: 'p', model: 'm' } }, async () => {
           inSpan.resolve();
           await finishSpan.promise;

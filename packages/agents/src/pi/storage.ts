@@ -1,10 +1,12 @@
-import type { Database, DatabaseWriter } from '@restatedev/actors';
+import type { Database, DatabaseReader, DatabaseWriter } from '@restatedev/actors';
 import {
   SqliteStorage,
   type SqliteDatabase,
   type SqliteExecutor,
   type SqliteValue,
 } from '@earendil-works/pi-durable/storage/sqlite';
+
+export const DEFAULT_PREFIX = 'restate_pi_';
 
 class Executor<D extends DatabaseWriter = DatabaseWriter> implements SqliteExecutor {
   protected readonly db: D;
@@ -53,7 +55,15 @@ export class SqlDatabase extends Executor<Database> implements SqliteDatabase {
   async close(): Promise<void> {}
 }
 
+/** Whether pi-durable's tables have already been initialized in `db` under `prefix`. */
+export async function hasStorageTables(db: DatabaseReader, prefix = DEFAULT_PREFIX): Promise<boolean> {
+  const row = await db.get("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", [
+    `${prefix}durable_metadata`,
+  ]);
+  return row !== undefined;
+}
+
 /** Open pi-durable's `SqliteStorage` on `db` under its own table prefix (`restate_pi_` by default). */
-export function openStorage(db: Database, prefix = 'restate_pi_'): Promise<SqliteStorage> {
+export function openStorage(db: Database, prefix = DEFAULT_PREFIX): Promise<SqliteStorage> {
   return SqliteStorage.open(new SqlDatabase(db), { prefix });
 }

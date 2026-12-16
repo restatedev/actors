@@ -9,7 +9,7 @@ import type { SessionMessage } from '@opencode/core/session/message';
 import type { Plugin } from '@opencode/plugin';
 import * as restate from '@restatedev/actors';
 import { database } from '@restatedev/actors/internal';
-import { ask, messages, type OpenCodeMessage, type OpenCodeOptions } from '@restatedev/agents/opencode';
+import { messages, opencode, type OpenCodeMessage } from '@restatedev/agents/opencode';
 import { bootOpenCode } from '../src/opencode/host.ts';
 import { sqlClientLayer, unwrapTerminal } from '../src/opencode/sql.ts';
 import { Cause, Effect, Exit, Fiber } from 'effect';
@@ -87,7 +87,7 @@ function apiError(statusCode: number, message: string, isRetryable = false) {
   });
 }
 
-function tellerTools(ctx: restate.ActorContext, onCallId?: (id: string) => void): Plugin.Plugin {
+function tellerTools(onCallId?: (id: string) => void): Plugin.Plugin {
   return {
     id: 'test.teller',
     async setup(plugin) {
@@ -100,8 +100,8 @@ function tellerTools(ctx: restate.ActorContext, onCallId?: (id: string) => void)
           options: { codemode: false },
           execute: async (move, toolCtx) => {
             onCallId?.(toolCtx.id);
-            const idempotencyKey = `${ctx.invocation.id}:transfer:${move.from}:${move.to}:${move.amount}`;
-            return { content: await ctx.rpc(books, 'main', { idempotencyKey }).transfer(move) };
+            const idempotencyKey = `${restate.ctx.invocation.id}:transfer:${move.from}:${move.to}:${move.amount}`;
+            return { content: await restate.ctx.rpc(books, 'main', { idempotencyKey }).transfer(move) };
           },
         });
         editor.add({
@@ -110,8 +110,8 @@ function tellerTools(ctx: restate.ActorContext, onCallId?: (id: string) => void)
           input: z.object({}),
           options: { codemode: false },
           execute: async () => {
-            const out = await ctx
-              .rpc(books, 'main', { idempotencyKey: `${ctx.invocation.id}:audit` })
+            const out = await restate.ctx
+              .rpc(books, 'main', { idempotencyKey: `${restate.ctx.invocation.id}:audit` })
               .transfer({ from: 0, to: 0, amount: 0 });
             return { content: `audited: ${out}` };
           },
@@ -122,14 +122,14 @@ function tellerTools(ctx: restate.ActorContext, onCallId?: (id: string) => void)
   };
 }
 
-function optionsOf(extra: Plugin.Plugin[] = [], onCallId?: (id: string) => void): OpenCodeOptions {
-  return {
+function agentOf(extra: Plugin.Plugin[] = [], onCallId?: (id: string) => void) {
+  return opencode({
     config: { default_agent: 'build' },
     model: MODEL,
     agent: 'build',
     fetch: scriptedFetch,
-    plugins: (ctx) => [scriptedPlugin, tellerTools(ctx, onCallId), ...extra],
-  };
+    plugins: [scriptedPlugin, tellerTools(onCallId), ...extra],
+  });
 }
 
 function summary(all: OpenCodeMessage[]): string[] {
@@ -155,15 +155,19 @@ beforeEach(() => {
 describe('ask and messages: turns, history, and idempotency', () => {
   it('[T-2][T-6][T-9][T-41][T-44][A-53] runs a teller turn, stores history in the opencode database, and reads [] on a fresh key', async () => {
     const { actor, calls } = bankDyingIn(bank, []);
-    const opts = optionsOf();
-    expect(await actor.run('empty', (ctx) => messages(ctx, opts)).result).toEqual([]);
+    const agent = agentOf();
+    let commits = 0;
+    expect(
+      await actor.run('empty', (ctx) => agent.messages(ctx), { onSync: async () => void commits++ }).result,
+    ).toEqual([]);
+    expect(commits).toBe(0);
 
-    const answer = await actor.run('inv1', (ctx) => ask(ctx, opts, 'Please move 5 from 1 to 2')).result;
+    const answer = await actor.run('inv1', (ctx) => agent.ask(ctx, 'Please move 5 from 1 to 2')).result;
     expect(answer).toBe('Done: moved 5');
     expect(calls).toHaveLength(1);
     expect(calls[0]![1].idempotencyKey).toBe('inv1:transfer:1:2:5');
 
-    const stored = await actor.run('read', (ctx) => messages(ctx, opts)).result;
+    const stored = await actor.run('read', (ctx) => messages(ctx)).result;
     expect(summary(stored)).toEqual([
       'user: Please move 5 from 1 to 2',
       'assistant: On it.',
@@ -181,13 +185,13 @@ describe('ask and messages: turns, history, and idempotency', () => {
 
   it('[T-3][T-41] re-asking under the same requestId returns the stored answer with no model request or second tool call', async () => {
     const { actor, calls } = bankDyingIn(bank, []);
-    const opts = optionsOf();
+    const agent = agentOf();
     const first = await actor.run('inv1', (ctx) =>
-      ask(ctx, opts, 'Please move 4 from 1 to 3', { requestId: 'order-7' }),
+      agent.ask(ctx, 'Please move 4 from 1 to 3', { requestId: 'order-7' }),
     ).result;
     const count = script.requests.length;
     const second = await actor.run('inv2', (ctx) =>
-      ask(ctx, opts, 'Please move 4 from 1 to 3', { requestId: 'order-7' }),
+      agent.ask(ctx, 'Please move 4 from 1 to 3', { requestId: 'order-7' }),
     ).result;
     expect(first).toBe('Done: moved 4');
     expect(second).toBe(first);
@@ -197,12 +201,15 @@ describe('ask and messages: turns, history, and idempotency', () => {
 
   it('[T-3][T-41][T-42] supports two asks in one handler with different requestIds (including reverse-sorting ids) and survives a crash in the second', async () => {
     const { actor, inTool } = bankDyingIn(bank, [2]);
-    const opts = optionsOf();
-    await actor.run('inv1', (ctx) => ask(ctx, opts, 'Hello', { requestId: 'zzz' })).result;
-    const twoAsks = async (ctx: restate.ActorContext) => ({
-      a: await ask(ctx, opts, 'Hello', { requestId: 'zzz' }),
-      b: await ask(ctx, opts, 'Please move 3 from 2 to 1', { requestId: 'AAA' }),
-    });
+    const agent = agentOf();
+    await actor.run('inv1', (ctx) => agent.ask(ctx, 'Hello', { requestId: 'zzz' })).result;
+    const twoAsks = async (ctx: restate.ActorContext) => {
+      await using session = await agent.open(ctx);
+      return {
+        a: await session.ask('Hello', { requestId: 'zzz' }),
+        b: await session.ask('Please move 3 from 2 to 1', { requestId: 'AAA' }),
+      };
+    };
     const firstRun = actor.run('inv2', twoAsks);
     await inTool(2);
     firstRun.kill();
@@ -216,8 +223,8 @@ describe('ask and messages: turns, history, and idempotency', () => {
 
   it('[T-44] messages() does not resume a turn left claimed by a killed attempt', async () => {
     const { actor, inTool } = bankDyingIn(bank, [1]);
-    const opts = optionsOf();
-    const run = actor.run('inv1', (ctx) => ask(ctx, opts, 'Please move 5 from 1 to 2'));
+    const agent = agentOf();
+    const run = actor.run('inv1', (ctx) => agent.ask(ctx, 'Please move 5 from 1 to 2'));
     await inTool(1);
     run.kill();
     await run.result.catch(() => {});
@@ -226,10 +233,26 @@ describe('ask and messages: turns, history, and idempotency', () => {
     script.reply = () => {
       throw new Error('messages() must not ask the model');
     };
-    const stored = await actor.run('read', (ctx) => messages(ctx, opts)).result;
+    const stored = await actor.run('read', (ctx) => agent.messages(ctx)).result;
     expect(script.requests.length).toBe(requestsBefore);
     expect(stored.some((m) => m.type === 'user' && m.text === 'Please move 5 from 1 to 2')).toBe(true);
     expect(stored.some((m) => m.type === 'idle')).toBe(false);
+  }, 30_000);
+
+  it('open() shares one booted host across ask() and messages() calls and disposes cleanly', async () => {
+    const { actor } = bankDyingIn(bank, []);
+    const agent = agentOf();
+    const out = await actor.run('inv1', async (ctx) => {
+      await using session = await agent.open(ctx);
+      expect(await session.messages()).toEqual([]);
+      const first = await session.ask('Hello');
+      const second = await session.ask('Please move 2 from 1 to 2', { requestId: `${ctx.invocation.id}:2` });
+      const stored = await session.messages();
+      return { first, second, count: stored.filter((m) => m.type === 'user').length };
+    }).result;
+    expect(out.first).toContain('Ask me');
+    expect(out.second).toBe('Done: moved 2');
+    expect(out.count).toBe(2);
   }, 30_000);
 });
 
@@ -249,12 +272,12 @@ describe('positional answer lookup', () => {
     };
 
     const actor = actorOf(bank, async () => undefined);
-    const opts = optionsOf();
+    const agent = agentOf();
     await actor.run('seed', async (ctx) => {
       const host = await bootOpenCode(database(ctx.db, 'opencode'), {
         config: { default_agent: 'build' },
         fetch: scriptedFetch,
-        plugins: [scriptedPlugin, tellerTools(ctx)],
+        plugins: [scriptedPlugin, tellerTools()],
       });
       try {
         const sid = 'ses_main' as Session.ID;
@@ -292,7 +315,7 @@ describe('positional answer lookup', () => {
       }
     }).result;
 
-    const all = await actor.run('check', (ctx) => messages(ctx, opts)).result;
+    const all = await actor.run('check', (ctx) => agent.messages(ctx)).result;
     expect(summary(all).slice(0, 5)).toEqual([
       'user: First',
       'assistant: Answer A',
@@ -304,21 +327,21 @@ describe('positional answer lookup', () => {
     script.reply = () => {
       throw new Error('must read stored answer without asking model');
     };
-    expect(await actor.run('r1', (ctx) => ask(ctx, opts, 'First', { requestId: 'a' })).result).toBe('Answer A');
-    await expect(actor.run('r2', (ctx) => ask(ctx, opts, 'Second', { requestId: 'b' })).result).rejects.toThrow(
+    expect(await actor.run('r1', (ctx) => agent.ask(ctx, 'First', { requestId: 'a' })).result).toBe('Answer A');
+    await expect(actor.run('r2', (ctx) => agent.ask(ctx, 'Second', { requestId: 'b' })).result).rejects.toThrow(
       new restate.TerminalError('unanswered: failed'),
     );
   }, 30_000);
 
   it('[T-42][T-48] a turn left claimed by inv1 is resumed by inv2; each requestId reads its own answer', async () => {
     const { actor, inTool, calls } = bankDyingIn(bank, [1]);
-    const opts = optionsOf();
-    const inv1 = actor.run('inv1', (ctx) => ask(ctx, opts, 'Please audit'));
+    const agent = agentOf();
+    const inv1 = actor.run('inv1', (ctx) => agent.ask(ctx, 'Please audit'));
     await inTool(1);
     inv1.kill();
     await inv1.result.catch(() => {});
 
-    expect(await actor.run('inv2', (ctx) => ask(ctx, opts, 'Hello')).result).toBe(
+    expect(await actor.run('inv2', (ctx) => agent.ask(ctx, 'Hello')).result).toBe(
       'Ask me to "move 5 from 1 to 2", or to "audit" the books.',
     );
     expect(calls[1]![1].idempotencyKey).toBe('inv2:audit');
@@ -326,7 +349,7 @@ describe('positional answer lookup', () => {
     script.reply = () => {
       throw new Error('must read stored answer');
     };
-    expect(await actor.run('inv1-read', (ctx) => ask(ctx, opts, 'Please audit', { requestId: 'inv1' })).result).toBe(
+    expect(await actor.run('inv1-read', (ctx) => agent.ask(ctx, 'Please audit', { requestId: 'inv1' })).result).toBe(
       'Done: audited: moved 0',
     );
   }, 30_000);
@@ -338,44 +361,44 @@ describe('positional answer lookup', () => {
       return { text: `Re: ${textOf(prompt.at(-1)!)}` };
     };
     const actor = actorOf(bank, async () => undefined);
-    const opts = optionsOf();
-    await expect(actor.run('inv1', (ctx) => ask(ctx, opts, 'Bad')).result).rejects.toThrow(
+    const agent = agentOf();
+    await expect(actor.run('inv1', (ctx) => agent.ask(ctx, 'Bad')).result).rejects.toThrow(
       new restate.TerminalError('unanswered: failed'),
     );
     fail = false;
-    expect(await actor.run('inv2', (ctx) => ask(ctx, opts, 'Good')).result).toBe('Re: Good');
+    expect(await actor.run('inv2', (ctx) => agent.ask(ctx, 'Good')).result).toBe('Re: Good');
 
     script.reply = () => {
       throw new Error('must not ask model');
     };
-    await expect(actor.run('r1', (ctx) => ask(ctx, opts, 'Bad', { requestId: 'inv1' })).result).rejects.toThrow(
+    await expect(actor.run('r1', (ctx) => agent.ask(ctx, 'Bad', { requestId: 'inv1' })).result).rejects.toThrow(
       new restate.TerminalError('unanswered: failed'),
     );
-    expect(await actor.run('r2', (ctx) => ask(ctx, opts, 'Good', { requestId: 'inv2' })).result).toBe('Re: Good');
+    expect(await actor.run('r2', (ctx) => agent.ask(ctx, 'Good', { requestId: 'inv2' })).result).toBe('Re: Good');
   }, 30_000);
 });
 
 describe('retries, crashes, and tool idempotency', () => {
   it('[T-41][U-10][A-56] crash during tool call: OpenCode resumes with synthetic notice, model gets a new call id, and explicit key deduplicates', async () => {
     const callIds: string[] = [];
-    const opts = optionsOf([], (id) => callIds.push(id));
+    const agent = agentOf([], (id) => callIds.push(id));
     const { actor, inTool, calls } = bankDyingIn(bank, [1]);
-    const first = actor.run('inv1', (ctx) => ask(ctx, opts, 'Please move 5 from 1 to 2'));
+    const first = actor.run('inv1', (ctx) => agent.ask(ctx, 'Please move 5 from 1 to 2'));
     await inTool(1);
     first.kill();
     await first.result.catch(() => {});
 
-    expect(await actor.run('inv1', (ctx) => ask(ctx, opts, 'Please move 5 from 1 to 2')).result).toBe('Done: moved 5');
+    expect(await actor.run('inv1', (ctx) => agent.ask(ctx, 'Please move 5 from 1 to 2')).result).toBe('Done: moved 5');
     expect(callIds).toHaveLength(2);
     expect(callIds[1]).not.toBe(callIds[0]);
     expect(calls[1]![1].idempotencyKey).toBe(calls[0]![1].idempotencyKey);
-    const stored = await actor.run('read', (ctx) => messages(ctx, opts)).result;
+    const stored = await actor.run('read', (ctx) => agent.messages(ctx)).result;
     expect(stored.some((m) => m.type === 'synthetic' && CONTINUE.test(m.text))).toBe(true);
   }, 30_000);
 
   it('[T-41] resumes past OpenCode default 10-attempt limit (no resume limit of our own)', async () => {
     const actor = actorOf(bank, async () => undefined);
-    const opts = optionsOf();
+    const agent = agentOf();
     for (let attempt = 1; attempt <= 11; attempt++) {
       const inModel = Promise.withResolvers<void>();
       script.response = 'waits';
@@ -384,14 +407,14 @@ describe('retries, crashes, and tool idempotency', () => {
           inModel.resolve();
           signal?.addEventListener('abort', () => reject(new Error('killed')), { once: true });
         });
-      const run = actor.run('inv-many', (ctx) => ask(ctx, opts, 'Keep going'));
+      const run = actor.run('inv-many', (ctx) => agent.ask(ctx, 'Keep going'));
       await inModel.promise;
       run.kill();
       await run.result.catch(() => {});
     }
     script.response = 'streams';
     script.reply = () => ({ text: 'Finally done' });
-    expect(await actor.run('inv-many', (ctx) => ask(ctx, opts, 'Keep going')).result).toBe('Finally done');
+    expect(await actor.run('inv-many', (ctx) => agent.ask(ctx, 'Keep going')).result).toBe('Finally done');
   }, 60_000);
 });
 
@@ -496,7 +519,7 @@ describe('database errors, transactions, and cleanup', () => {
     const actor = actorOf(bank, async () => undefined);
     await actor.run('pollute', (ctx) => database(ctx.db, 'opencode').execute('CREATE TABLE foreign_tbl (id INT)'))
       .result;
-    await expect(actor.run('boot', (ctx) => ask(ctx, optionsOf(), 'Hello')).result).rejects.toThrow(
+    await expect(actor.run('boot', (ctx) => agentOf().ask(ctx, 'Hello')).result).rejects.toThrow(
       /not empty and has no session table/i,
     );
   }, 30_000);
@@ -522,7 +545,7 @@ describe('database errors, transactions, and cleanup', () => {
           );
         });
       const actor = actorOf(bank, async () => undefined);
-      const run = actor.run('inv1', (ctx) => ask(ctx, optionsOf(), 'Hello'));
+      const run = actor.run('inv1', (ctx) => agentOf().ask(ctx, 'Hello'));
       await inModel.promise;
       expect(script.signals[0]).toBeUndefined();
       run.kill();
@@ -542,18 +565,18 @@ describe('cancellation', () => {
     script.reply = () => {
       throw new Error('model must not be asked');
     };
-    const run = actor.run('inv1', (ctx) => ask(ctx, optionsOf(), 'Hello'), { cancelled: true });
+    const run = actor.run('inv1', (ctx) => agentOf().ask(ctx, 'Hello'), { cancelled: true });
     await expect(run.result).rejects.toBeInstanceOf(restate.CancelledError);
     expect(script.requests).toHaveLength(0);
   }, 30_000);
 
   it('[C-7][C-12][A-54] an attempt that starts cancelled ends the claimed turn as interrupted without a model request so the next message does not resume it', async () => {
     const callIds: string[] = [];
-    const opts = optionsOf([], (id) => callIds.push(id));
+    const agent = agentOf([], (id) => callIds.push(id));
     const { actor, inTool, calls } = bankDyingIn(bank, [1]);
 
     // Attempt 1 of inv1 enters transfer (callee key inv1:transfer:1:2:5) and dies before returning.
-    const first = actor.run('inv1', (ctx) => ask(ctx, opts, 'Please move 5 from 1 to 2'));
+    const first = actor.run('inv1', (ctx) => agent.ask(ctx, 'Please move 5 from 1 to 2'));
     await inTool(1);
     first.kill();
     await first.result.catch(() => {});
@@ -563,19 +586,19 @@ describe('cancellation', () => {
     // Attempt 2 starts cancelled (suspended or between attempts): ends the claimed turn as interrupted without asking the model.
     const requestsBeforeCancel = script.requests.length;
     await expect(
-      actor.run('inv1', (ctx) => ask(ctx, opts, 'Please move 5 from 1 to 2'), { cancelled: true }).result,
+      actor.run('inv1', (ctx) => agent.ask(ctx, 'Please move 5 from 1 to 2'), { cancelled: true }).result,
     ).rejects.toBeInstanceOf(restate.CancelledError);
     expect(script.requests.length).toBe(requestsBeforeCancel);
 
     // Next invocation inv2's message is answered alone: the cancelled turn is not resumed, its tool is not run again, callee reached once.
-    const ans2 = await actor.run('inv2', (ctx) => ask(ctx, opts, 'Hello')).result;
+    const ans2 = await actor.run('inv2', (ctx) => agent.ask(ctx, 'Hello')).result;
     expect(ans2).toBe('Ask me to "move 5 from 1 to 2", or to "audit" the books.');
     expect(script.requests.length).toBe(requestsBeforeCancel + 1);
     expect(callIds).toHaveLength(1);
     expect(calls).toHaveLength(1);
 
     // History shows the cancelled turn ended as interrupted (with its cut-off tool call marked error) before inv2.
-    const stored = await actor.run('read', (ctx) => messages(ctx, optionsOf())).result;
+    const stored = await actor.run('read', (ctx) => agentOf().messages(ctx)).result;
     const inv1Idx = stored.findIndex((m) => m.id === 'msg_inv1');
     const inv2Idx = stored.findIndex((m) => m.id === 'msg_inv2');
     expect(inv1Idx).toBeGreaterThanOrEqual(0);
@@ -587,17 +610,17 @@ describe('cancellation', () => {
 
     // Re-asking under the cancelled turn's requestId rejects terminally as unanswered: interrupted.
     await expect(
-      actor.run('again', (ctx) => ask(ctx, opts, 'Please move 5 from 1 to 2', { requestId: 'inv1' })).result,
+      actor.run('again', (ctx) => agent.ask(ctx, 'Please move 5 from 1 to 2', { requestId: 'inv1' })).result,
     ).rejects.toMatchObject({ message: 'unanswered: interrupted' });
   }, 30_000);
 
   it('[T-48][U-10][A-56] a turn left by an invocation killed and never retried is resumed by the next invocation under its new call id and invocation id', async () => {
     const callIds: string[] = [];
-    const opts = optionsOf([], (id) => callIds.push(id));
+    const agent = agentOf([], (id) => callIds.push(id));
     const { actor, inTool, calls } = bankDyingIn(bank, [1]);
 
     // Invocation inv1 enters transfer and is killed (never retried, never cancelled).
-    const first = actor.run('inv1', (ctx) => ask(ctx, opts, 'Please move 5 from 1 to 2'));
+    const first = actor.run('inv1', (ctx) => agent.ask(ctx, 'Please move 5 from 1 to 2'));
     await inTool(1);
     first.kill();
     await first.result.catch(() => {});
@@ -606,7 +629,7 @@ describe('cancellation', () => {
 
     // Next invocation inv2 boots OpenCode: SessionRestart resumes inv1's left turn, re-running transfer under a
     // new call id AND inv2's ctx.invocation.id.
-    const ans2 = await actor.run('inv2', (ctx) => ask(ctx, opts, 'Hello')).result;
+    const ans2 = await actor.run('inv2', (ctx) => agent.ask(ctx, 'Hello')).result;
     expect(ans2).toBe('Ask me to "move 5 from 1 to 2", or to "audit" the books.');
     expect(callIds).toHaveLength(2);
     expect(callIds[1]).not.toBe(callIds[0]);
@@ -618,7 +641,7 @@ describe('cancellation', () => {
       throw new Error('must read stored answer');
     };
     expect(
-      await actor.run('read', (ctx) => ask(ctx, opts, 'Please move 5 from 1 to 2', { requestId: 'inv1' })).result,
+      await actor.run('read', (ctx) => agent.ask(ctx, 'Please move 5 from 1 to 2', { requestId: 'inv1' })).result,
     ).toBe('Done: moved 5');
   }, 30_000);
 
@@ -651,12 +674,12 @@ describe('cancellation', () => {
     };
 
     const actor = actorOf(bank, async () => undefined);
-    const run = actor.run('inv1', (ctx) => ask(ctx, optionsOf([watchFlush]), 'Tell me a story'));
+    const run = actor.run('inv1', (ctx) => agentOf([watchFlush]).ask(ctx, 'Tell me a story'));
     await flushed.promise;
     run.cancel();
     await expect(run.result).rejects.toBeInstanceOf(restate.CancelledError);
 
-    const stored = await actor.run('read', (ctx) => messages(ctx, optionsOf())).result;
+    const stored = await actor.run('read', (ctx) => agentOf().messages(ctx)).result;
     const text = stored.flatMap((m) =>
       m.type === 'assistant' ? m.content.flatMap((c) => (c.type === 'text' ? [c.text] : [])) : [],
     );
@@ -706,14 +729,14 @@ describe('cancellation', () => {
 
     // Callee never answers: a call made after cancellation would never be cancelled and would stall.
     const actor = actorOf(bank, () => new Promise(() => {}));
-    const opts: OpenCodeOptions = {
+    const agent = opencode({
       config: { default_agent: 'build' },
       fetch: scriptedFetch,
       model: MODEL,
       agent: 'build',
       plugins: (ctx) => [scriptedPlugin, toolPlugin(ctx), hookPlugin],
-    };
-    const run = actor.run('inv1', (ctx) => ask(ctx, opts, 'Please move 5 from 1 to 2'));
+    });
+    const run = actor.run('inv1', (ctx) => agent.ask(ctx, 'Please move 5 from 1 to 2'));
     await inBefore.promise;
     const cancelledAt = performance.now();
     run.cancel();
@@ -726,7 +749,7 @@ describe('cancellation', () => {
 
   it('[C-6][C-12] window 2: cancel while tool awaits its call with Session.interrupt delayed: ends cancelled without asking model again', async () => {
     const { actor, inTool } = bankDyingIn(bank, [1]);
-    const opts = optionsOf();
+    const agent = agentOf();
     const run = actor.run('inv1', (ctx) => {
       // Forward signal.aborted/reason immediately, but delay abort listeners so ctx.rpc rejects before Session.interrupt runs.
       const real = ctx.invocation.cancelSignal;
@@ -755,7 +778,7 @@ describe('cancellation', () => {
       const delayedCtx: restate.ActorContext = Object.assign(Object.create(Object.getPrototypeOf(ctx)), ctx, {
         invocation: { ...ctx.invocation, cancelSignal: proxy },
       });
-      return ask(delayedCtx, opts, 'Please move 5 from 1 to 2');
+      return agent.ask(delayedCtx, 'Please move 5 from 1 to 2');
     });
     await inTool(1);
     run.cancel();
@@ -765,7 +788,7 @@ describe('cancellation', () => {
 
   it('[C-12] cancelling while an earlier killed turn is resuming removes the queued prompt from session_inbox, the next ask makes one model request for its own message, and re-asking with the cancelled requestId runs a fresh turn', async () => {
     const actor = actorOf(bank, async () => undefined);
-    const opts = optionsOf();
+    const agent = agentOf();
 
     // 1. inv1 starts a model request and is killed mid-turn, leaving ses_main claimed.
     const inFirst = Promise.withResolvers<void>();
@@ -774,7 +797,7 @@ describe('cancellation', () => {
         inFirst.resolve();
         signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
       });
-    const first = actor.run('inv1', (ctx) => ask(ctx, opts, 'First'));
+    const first = actor.run('inv1', (ctx) => agent.ask(ctx, 'First'));
     await inFirst.promise;
     first.kill();
     await first.result.catch(() => {});
@@ -789,7 +812,7 @@ describe('cancellation', () => {
     let ocDb: restate.Database | undefined;
     const second = actor.run('inv2', (ctx) => {
       ocDb = database(ctx.db, 'opencode');
-      return ask(ctx, opts, 'Second');
+      return agent.ask(ctx, 'Second');
     });
     await inResumed.promise;
     const deadline = Date.now() + 4_000;
@@ -809,7 +832,7 @@ describe('cancellation', () => {
     // 4. Next ask makes exactly one model request, for its own message (never running 'Second').
     script.reply = ({ prompt }) => ({ text: `Reply: ${textOf(prompt.at(-1)!)}` });
     const beforeThird = script.requests.length;
-    const third = await actor.run('inv3', (ctx) => ask(ctx, opts, 'Third')).result;
+    const third = await actor.run('inv3', (ctx) => agent.ask(ctx, 'Third')).result;
     expect(third).toBe('Reply: Third');
     const duringThird = script.requests.slice(beforeThird);
     expect(duringThird).toHaveLength(1);
@@ -818,8 +841,16 @@ describe('cancellation', () => {
 
     // 5. Re-asking with the cancelled requestId: msg_inv2 was taken back before promotion, so it runs a fresh turn.
     const beforeReask = script.requests.length;
-    const reasked = await actor.run('inv4', (ctx) => ask(ctx, opts, 'Second again', { requestId: 'inv2' })).result;
+    const reasked = await actor.run('inv4', (ctx) => agent.ask(ctx, 'Second again', { requestId: 'inv2' })).result;
     expect(reasked).toBe('Reply: Second again');
     expect(script.requests.length - beforeReask).toBe(1);
+  }, 30_000);
+
+  it('accepts ambient restate.ctx in ask() without recursing', async () => {
+    const { actor, calls } = bankDyingIn(bank, []);
+    const agent = agentOf();
+    const reply = await actor.run('inv-ambient', () => agent.ask(restate.ctx, 'Please move 5 from 1 to 2')).result;
+    expect(reply).toBe('Done: moved 5');
+    expect(calls).toHaveLength(1);
   }, 30_000);
 });

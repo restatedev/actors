@@ -4,7 +4,7 @@ import { SessionEvent } from '@opencode/core/session/event';
 import type { SessionMessage } from '@opencode/core/session/message';
 import type { Plugin } from '@opencode/plugin';
 import * as restate from '@restatedev/actors';
-import { database } from '@restatedev/actors/internal';
+import { database, runWithContext, unwrapContext } from '@restatedev/actors/internal';
 import { Effect, Option, Queue, Stream } from 'effect';
 import { type BootedHost, bootOpenCode } from './host.ts';
 import { SpanTracker } from './spans.ts';
@@ -36,6 +36,29 @@ export interface OpenCodeOptions {
 export interface AskOptions {
   /** Message id (`msg_` + `requestId`). Default: `ctx.invocation.id`. */
   requestId?: string;
+}
+
+/** A scoped, Restate-wired OpenCode host (`await using session = await agent.open(ctx)`). */
+export interface OpenCodeSession extends AsyncDisposable {
+  /** OpenCode's native `Session.Interface` on the booted embedded host. */
+  readonly session: Session.Interface;
+  /** Run one retry-safe turn on `ses_main` and return the text of its final reply. */
+  ask(message: string, options?: AskOptions): Promise<string>;
+  /** Read `ses_main`'s stored messages oldest first without sweeping (`[]` before the first turn). */
+  messages(): Promise<OpenCodeMessage[]>;
+  /** Tear down the OpenCode host and close open spans / keep-alive scopes. */
+  close(): Promise<void>;
+  [Symbol.asyncDispose](): Promise<void>;
+}
+
+/** An OpenCode agent configured once at module scope and used inside actor handlers. */
+export interface OpenCodeAgent {
+  /** Run one retry-safe OpenCode turn on `ses_main` and return the text of its final reply. */
+  ask(ctx: restate.ActorContext, message: string, options?: AskOptions): Promise<string>;
+  /** Boot a scoped, Restate-wired OpenCode host (`await using session = await agent.open(ctx)`). */
+  open(ctx: restate.ActorContext): Promise<OpenCodeSession>;
+  /** Read `ses_main`'s stored messages oldest first without sweeping (`[]` before the first turn). */
+  messages(ctx: restate.ActorContext): Promise<OpenCodeMessage[]>;
 }
 
 const hasTag = (err: unknown, tag: string) =>
@@ -165,97 +188,15 @@ function turn(host: BootedHost, id: SessionMessage.ID, message: string, options:
   );
 }
 
-/** Run one retry-safe OpenCode turn and return the text of its final reply. */
-export async function ask(
-  ctx: restate.ActorContext,
-  options: OpenCodeOptions,
-  message: string,
-  askOptions?: AskOptions,
-): Promise<string> {
-  const signal = ctx.invocation.cancelSignal;
-  const id = `msg_${askOptions?.requestId ?? ctx.invocation.id}` as SessionMessage.ID;
-  if (signal.aborted && !(signal.reason instanceof restate.CancelledError)) throw signal.reason;
-  const ocDb = database(ctx.db, DATABASE_NAME);
-  if (signal.aborted) {
-    // Fresh-cancelled key with no OpenCode tables yet: nothing is claimed or queued to interrupt.
-    const existing = await ocDb.get("SELECT 1 FROM sqlite_master WHERE type = 'table' LIMIT 1");
-    if (existing === undefined) throw signal.reason;
-  }
-  const plugins = typeof options.plugins === 'function' ? options.plugins(ctx) : (options.plugins ?? []);
-  const spans = new SpanTracker(ctx, signal);
-  const host = await bootOpenCode(ocDb, {
-    config: options.config,
-    plugins: [...plugins, spans.plugin()],
-    fetch: options.fetch,
-    signal,
-  });
-
-  const stopped = Promise.withResolvers<never>();
-  const onAbort = () => stopped.reject(signal.reason);
-  signal.addEventListener('abort', onAbort, { once: true });
-  let running: Promise<string> | undefined;
-  try {
-    if (signal.aborted) throw signal.reason;
-    running = host.run(turn(host, id, message, options), { signal });
-    running.catch(() => undefined);
-    const answer = await Promise.race([running, stopped.promise]);
-    await host.close();
-    return answer;
-  } catch (error) {
-    if (!signal.aborted) {
-      await host.close().catch(() => undefined);
-      throw error;
-    }
-    if (signal.reason instanceof restate.CancelledError) {
-      const endedSignal = ctx.invocation.abortSignal;
-      const ended = { signal: endedSignal };
-      // Wait for an in-flight turn() to finish any DB commit before interrupting/releasing claims.
-      if (running !== undefined) {
-        await raceWithAbort(
-          running.catch(() => undefined),
-          endedSignal,
-        );
-      }
-      if (!endedSignal.aborted) {
-        // Take this turn's queued prompt back first so an attempt end between steps can only leave an earlier turn
-        // (which the next sweep handles), then interrupt a running turn or end a claimed one.
-        try {
-          await host.run(
-            host.session.cancelInbox({ sessionID: SESSION_ID, inboxID: id }).pipe(
-              Effect.catchIf(
-                (err) => isNotFound(err) || hasTag(err, 'Session.InboxConflictError'),
-                () => Effect.void,
-              ),
-            ),
-            ended,
-          );
-          if (await host.run(host.session.interrupt(SESSION_ID), ended)) {
-            await host.run(host.session.wait(SESSION_ID), ended);
-          } else {
-            await interruptClaimed(host, ended);
-          }
-        } catch {
-          // Attempt ended while interrupting, or the session was already gone.
-        }
-      }
-      await raceWithAbort(
-        host.close().catch(() => undefined),
-        endedSignal,
-      );
-    } else {
-      // Attempt ended: store nothing, close without waiting, reject at once.
-      void host.close().catch(() => undefined);
-    }
-    throw signal.reason;
-  } finally {
-    await spans.close();
-    signal.removeEventListener('abort', onAbort);
-  }
-}
-
 /** Read the session's stored messages oldest first without resuming any cut-off turn; `[]` if never written. */
-export async function messages(ctx: restate.ActorContext, options: OpenCodeOptions = {}): Promise<OpenCodeMessage[]> {
-  const host = await bootOpenCode(database(ctx.db, DATABASE_NAME), { config: options.config, fetch: options.fetch });
+export async function messages(
+  ctx: restate.ActorContext,
+  options: Pick<OpenCodeOptions, 'config' | 'fetch'> = {},
+): Promise<OpenCodeMessage[]> {
+  const ocDb = database(ctx.db, DATABASE_NAME);
+  const existing = await ocDb.get("SELECT 1 FROM sqlite_master WHERE type = 'table' LIMIT 1");
+  if (existing === undefined) return [];
+  const host = await bootOpenCode(ocDb, { config: options.config, fetch: options.fetch });
   try {
     return await host.run(host.session.messages({ sessionID: SESSION_ID, order: 'asc' }));
   } catch (err) {
@@ -264,4 +205,130 @@ export async function messages(ctx: restate.ActorContext, options: OpenCodeOptio
   } finally {
     await host.close().catch(() => undefined);
   }
+}
+
+/** Configure an OpenCode agent once at module scope for use in Restate actor handlers. */
+export function opencode(options: OpenCodeOptions = {}): OpenCodeAgent {
+  async function open(rawCtx: restate.ActorContext): Promise<OpenCodeSession> {
+    const ctx = unwrapContext(rawCtx);
+    const signal = ctx.invocation.cancelSignal;
+    if (signal.aborted && !(signal.reason instanceof restate.CancelledError)) throw signal.reason;
+    const ocDb = database(ctx.db, DATABASE_NAME);
+    if (signal.aborted) {
+      // Fresh-cancelled key with no OpenCode tables yet: nothing is claimed or queued to interrupt.
+      const existing = await ocDb.get("SELECT 1 FROM sqlite_master WHERE type = 'table' LIMIT 1");
+      if (existing === undefined) throw signal.reason;
+    }
+    const plugins = typeof options.plugins === 'function' ? options.plugins(ctx) : (options.plugins ?? []);
+    const spans = new SpanTracker(ctx, signal);
+    const host = await runWithContext(ctx, () =>
+      bootOpenCode(ocDb, {
+        config: options.config,
+        plugins: [...plugins, spans.plugin()],
+        fetch: options.fetch,
+        signal,
+      }),
+    );
+
+    let closed = false;
+    let closingHost: Promise<void> | undefined;
+    const closeHost = () => (closingHost ??= host.close().catch(() => undefined));
+
+    const close = async () => {
+      if (closed) return;
+      closed = true;
+      try {
+        if (!signal.aborted) {
+          await closeHost();
+        } else if (signal.reason instanceof restate.CancelledError) {
+          await raceWithAbort(closeHost(), ctx.invocation.abortSignal);
+        } else {
+          void closeHost();
+        }
+      } finally {
+        await spans.close();
+      }
+    };
+
+    const askInSession = async (message: string, askOptions?: AskOptions): Promise<string> => {
+      const id = `msg_${askOptions?.requestId ?? ctx.invocation.id}` as SessionMessage.ID;
+      const stopped = Promise.withResolvers<never>();
+      const onAbort = () => stopped.reject(signal.reason);
+      signal.addEventListener('abort', onAbort, { once: true });
+      let running: Promise<string> | undefined;
+      try {
+        if (signal.aborted) throw signal.reason;
+        running = runWithContext(ctx, () => host.run(turn(host, id, message, options), { signal }));
+        running.catch(() => undefined);
+        return await Promise.race([running, stopped.promise]);
+      } catch (error) {
+        if (!signal.aborted) throw error;
+        if (signal.reason instanceof restate.CancelledError) {
+          const endedSignal = ctx.invocation.abortSignal;
+          const ended = { signal: endedSignal };
+          // Wait for an in-flight turn() to finish any DB commit before interrupting/releasing claims.
+          if (running !== undefined) {
+            await raceWithAbort(
+              running.catch(() => undefined),
+              endedSignal,
+            );
+          }
+          if (!endedSignal.aborted) {
+            // Take this turn's queued prompt back first so an attempt end between steps can only leave an earlier turn
+            // (which the next sweep handles), then interrupt a running turn or end a claimed one.
+            try {
+              await host.run(
+                host.session.cancelInbox({ sessionID: SESSION_ID, inboxID: id }).pipe(
+                  Effect.catchIf(
+                    (err) => isNotFound(err) || hasTag(err, 'Session.InboxConflictError'),
+                    () => Effect.void,
+                  ),
+                ),
+                ended,
+              );
+              if (await host.run(host.session.interrupt(SESSION_ID), ended)) {
+                await host.run(host.session.wait(SESSION_ID), ended);
+              } else {
+                await interruptClaimed(host, ended);
+              }
+            } catch {
+              // Attempt ended while interrupting, or the session was already gone.
+            }
+          }
+        } else {
+          // Attempt ended: store nothing, close without waiting, reject at once.
+          void closeHost();
+        }
+        throw signal.reason;
+      } finally {
+        signal.removeEventListener('abort', onAbort);
+      }
+    };
+
+    const messagesInSession = async (): Promise<OpenCodeMessage[]> => {
+      try {
+        return await host.run(host.session.messages({ sessionID: SESSION_ID, order: 'asc' }));
+      } catch (err) {
+        if (isNotFound(err)) return [];
+        throw err;
+      }
+    };
+
+    return {
+      session: host.session,
+      ask: askInSession,
+      messages: messagesInSession,
+      close,
+      [Symbol.asyncDispose]: close,
+    };
+  }
+
+  return {
+    open,
+    async ask(ctx, message, askOptions) {
+      await using session = await open(ctx);
+      return await session.ask(message, askOptions);
+    },
+    messages: (ctx) => messages(ctx, options),
+  };
 }

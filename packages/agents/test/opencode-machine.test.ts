@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import type { Plugin } from '@opencode/plugin';
 import * as restate from '@restatedev/actors';
 import { database } from '@restatedev/actors/internal';
-import { ask, type OpenCodeOptions } from '@restatedev/agents/opencode';
+import { opencode } from '@restatedev/agents/opencode';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { actorOf } from './attempt.ts';
@@ -117,16 +117,16 @@ afterEach(() => {
 describe('OpenCode machine isolation', () => {
   it('[T-46] carries no planted config, instruction, skill, env var, environment block, or auth.json into model requests or credentials', async () => {
     const o = actorOf(actor, async () => undefined);
-    const opts: OpenCodeOptions = {
+    const agent = opencode({
       config: { default_agent: 'build' },
       model: MODEL,
       agent: 'build',
       fetch: scriptedFetch,
       plugins: [scriptedPlugin, echoTool],
-    };
+    });
     const { answer, credentials, sessions, dumpAll } = await o.run('inv1', async (ctx) => {
       const db = database(ctx.db, 'opencode');
-      const reply = await ask(ctx, opts, 'Hello');
+      const reply = await agent.ask(ctx, 'Hello');
       const tables = await db.query<{ name: string }>(
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
       );

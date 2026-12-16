@@ -18,17 +18,19 @@ A turn is a handler of an actor: the `restate-actors` skill's rules hold here to
 - `ask` keeps each model request alive in `ctx.working`. A cancellation stops the turn with `CancelledError`, and the
   conversation keeps the message with no reply. A model failure pi gives up on is a `TerminalError`.
 
-## `ask` and `messages`
+## `pi()`, `ask`, `open`, and `messages`
 
-`src/09_pi.ts` has the whole assistant. Its options are built per invocation, since the tools close over `ctx`:
-`const pi = (ctx: restate.ActorContext) => ({ models, agent, tools: [deposit(ctx)] });`. Its handlers:
+`src/09_pi.ts` configures the assistant once at module scope with `pi(...)`, and its static tools read the active
+invocation's context directly through `restate.ctx`:
 
 ```ts
+const agent = pi({ models, agent: { model, instructions }, tools: [deposit] });
+
 // Once per invocation: a retry finds this message again, by the request's id.
-chat: { input: restate.serde.schema(Message), handler: (ctx, message) => ask(ctx, pi(ctx), message) },
+chat: { input: restate.serde.schema(Message), handler: (ctx, message) => agent.ask(ctx, message) },
 // Read-only: it resumes no work, and asks no model. pi's system prompt and the tools' results are left out.
 history: async (ctx) =>
-  (await messages(ctx, pi(ctx))).flatMap((m) => {
+  (await agent.messages(ctx)).flatMap((m) => {
     if (m.role === 'user') return [{ role: 'user', text: contentText(m.content, '') }];
     if (m.role !== 'assistant') return [];
     return m.content.flatMap((c) => {
@@ -38,28 +40,27 @@ history: async (ctx) =>
   }),
 ```
 
-- `messages` runs in a handler, not a view (opening pi's storage writes its tables), so it waits while a turn runs.
-- `agent` (model, instructions) applies when a key's first `ask` creates the conversation, not to keys that chatted.
+- `messages` runs in a handler, not a view (once pi's tables exist, opening pi's storage runs its migrations transaction), so it waits while a turn runs.
+- `agent` (model, instructions) applies when a key's first `ask` creates the conversation, not to keys that chatted; use `await using session = await agent.open(ctx)` to call `root.configure(...)` or run multiple turns on one session.
 
 ## Tools (from `src/09_pi.ts`)
 
 ```ts
-const deposit = (ctx: restate.ActorContext) =>
-  defineTool({
-    name: 'deposit',
-    description: "Put an amount of money into the user's wallet.",
-    parameters: obj({ amount: int({ minimum: 1 }) }),
-    replay: 'safe',
-    execute: async ({ amount }, { callId }) => {
-      // The actor's key and the call id: the same in every invocation that runs or resumes this call.
-      const id = `${ctx.key}:${callId}`;
-      // Awaited outside ctx.working: Restate may suspend the invocation on the wallet call.
-      const balance = await ctx
-        .rpc(wallet, ctx.key, { idempotencyKey: id })
-        .deposit({ id, amount, note: 'from the assistant' });
-      return { output: [{ type: 'text', text: `deposited ${amount}; the balance is ${balance}` }] };
-    },
-  });
+const deposit = defineTool({
+  name: 'deposit',
+  description: "Put an amount of money into the user's wallet.",
+  parameters: obj({ amount: int({ minimum: 1 }) }),
+  replay: 'safe',
+  execute: async ({ amount }, { callId }) => {
+    // The actor's key and the call id: the same in every invocation that runs or resumes this call.
+    const id = `${restate.ctx.key}:${callId}`;
+    // Awaited outside ctx.working: Restate may suspend the invocation on the wallet call.
+    const balance = await restate.ctx
+      .rpc(wallet, restate.ctx.key, { idempotencyKey: id })
+      .deposit({ id, amount, note: 'from the assistant' });
+    return { output: [{ type: 'text', text: `deposited ${amount}; the balance is ${balance}` }] };
+  },
+});
 ```
 
 - **A tool keys its call by `${ctx.key}:${callId}`, never `ctx.invocation.id`** (a handler's own calls use that): a
@@ -88,7 +89,7 @@ handlers: {
     handler: async (ctx, message) => {
       // Under the invocation id, the same on every attempt: a retry finds the row, and a view sees it at once.
       await ctx.db.execute('INSERT OR IGNORE INTO turns (id, message) VALUES (?, ?)', [ctx.invocation.id, message]);
-      const answer = await ask(ctx, pi(ctx), message);
+      const answer = await agent.ask(ctx, message);
       await ctx.db.execute('UPDATE turns SET answer = ? WHERE id = ?', [answer, ctx.invocation.id]);
       return answer;
     },
@@ -109,12 +110,12 @@ cancellation rejects that call (never `ctx.db`), and `ask` would not run to stop
 ## The request id
 
 The default, `ctx.invocation.id`, makes a retry the same turn. An id from the caller,
-`ask(ctx, pi(ctx), message, { requestId: id })`, makes a message sent twice one turn. A second `ask` in one invocation
+`agent.ask(ctx, message, { requestId: id })`, makes a message sent twice one turn. A second `ask` in one invocation
 needs its own id (`${ctx.invocation.id}:check`); never a random one.
 
 ## Other frameworks
 
-- [LangGraph](https://github.com/restatedev/actors/blob/main/docs/integrations/langgraph.md): `ask(ctx, app, message)`
-  on a graph compiled once with `SqlCheckpointSaver`; its `messages(ctx.db)` can be read in a view.
-- [OpenCode](https://github.com/restatedev/actors/blob/main/docs/integrations/opencode.md): `ask(ctx, options, message)`
-  with your tools in plugins, and its session in a database of its own beside `ctx.db`.
+- [LangGraph](https://github.com/restatedev/actors/blob/main/docs/integrations/langgraph.md): `langgraph(graph)`
+  with `agent.ask(ctx, message)`; its `agent.messages(ctx)` can be read in a view.
+- [OpenCode](https://github.com/restatedev/actors/blob/main/docs/integrations/opencode.md): `opencode(options)`
+  with `agent.ask(ctx, message)`, tools in plugins, and its session in a database of its own beside `ctx.db`.

@@ -15,6 +15,7 @@ below.
 | Export                     | Signature / Shape                                                                          | Purpose                                                                                                                                  |
 | -------------------------- | ------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
 | `actor(def)`               | `{ name, schema?: readonly Step[], handlers?, views?, description?, metadata?, options? }` | An actor: a database per key, handlers and views.                                                                                        |
+| `ctx`                      | `ActorContext`                                                                             | The current actor handler's `ActorContext` via `AsyncLocalStorage` (throws outside a handler or inside a view).                          |
 | `Step`                     | `string \| ((tx: DatabaseWriter) => Promise<void>)`                                        | A schema step: SQL, or a function of a transaction. Steps are only appended.                                                             |
 | `Entry<C>`                 | `(ctx, input?) => Promise<…>` or `{ handler, ...HandlerOptions }`                          | A handler or a view. With `input: Serde<I>`, the parameter is an `I` ([validate the input](../start/first-actor.md#validate-the-input)). |
 | `serve(...services)`       | `Promise<number>`                                                                          | Serve on `PORT` (9080), honouring `RESTATE_SERVE_ONLY`.                                                                                  |
@@ -76,33 +77,34 @@ with its callee's outcome. Send options do not take `cancelSignal`.
 
 ### `@restatedev/agents/pi`
 
-| Export            | Signature                                                                                            | Purpose                                                               |
-| ----------------- | ---------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
-| `ask`             | `(ctx, options: PiOptions, message: string, askOptions?: { requestId?: string }) => Promise<string>` | Run or resume a durable pi turn, keeping model requests alive.        |
-| `messages`        | `(ctx, options: PiOptions) => Promise<readonly Message[]>`                                           | Read native pi root messages (exclusive handler only).                |
-| `openStorage`     | `(db: Database, prefix = 'restate_pi_') => Promise<SqliteStorage>`                                   | Open pi's SQLite storage directly (e.g., to call `root.configure`).   |
-| `SqlDatabase`     | `class SqlDatabase implements SqliteDatabase`                                                        | Adapter bridging `restate.Database` to pi-durable's `SqliteDatabase`. |
-| `spans`           | `(ctx: ActorContext, signal?: AbortSignal) => TelemetryContext`                                      | Telemetry bridge emitting `model <p>/<m>` and `tool <name>` spans.    |
-| `PiOptions<Tool>` | `Omit<HarnessOptions<Tool>, 'registry' \| 'readOnly'> & { tools?, agent?, context? }`                | Configuration object for `ask` and `messages`.                        |
+| Export            | Signature                                                                                         | Purpose                                                                          |
+| ----------------- | ------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| `pi`              | `(options: PiOptions<Tool>) => PiAgent`                                                           | Configure a pi-durable agent once at module scope (`ask`, `open`, `messages`).   |
+| `messages`        | `(ctx: ActorContext, options?: { prefix?: string }) => Promise<readonly Message[]>`               | Read native pi root messages without an agent config (exclusive handler only).   |
+| `PiOptions<Tool>` | `Omit<HarnessOptions<Tool>, 'registry' \| 'readOnly'> & { tools?, extensions?, agent?, prefix? }` | Configuration object for `pi()`.                                                 |
+| `PiAgent`         | `{ ask(ctx, input, opts?), open(ctx), messages(ctx) }`                                            | Configured pi-durable agent handle returned by `pi()`.                           |
+| `PiSession`       | `AsyncDisposable & { harness, context, root(), ask(input, opts?), messages(), close() }`          | Scoped Restate-wired pi Harness (`await using session = await agent.open(ctx)`). |
 
 ### `@restatedev/agents/langgraph`
 
-| Export               | Signature                                                                                           | Purpose                                                                                                                |
-| -------------------- | --------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `SqlCheckpointSaver` | `new SqlCheckpointSaver(db?: Database \| DatabaseReader, serde?)`                                   | LangGraph checkpointer (`getTuple`, `list`, `put`, `putWrites`, `deleteThread`) backed by `ctx.db`.                    |
-| `ask`                | `(ctx, app, message: string, options?: { requestId?: string; thread?: string }) => Promise<string>` | Run or resume a compiled LangGraph app, keeping model requests alive.                                                  |
-| `messages`           | `(db: Database \| DatabaseReader, thread = 'main') => Promise<BaseMessage[]>`                       | Read latest checkpoint's `messages` channel (safe in **both handlers and views**).                                     |
-| `runConfig`          | `(ctx, options?: { thread?: string; signal?: AbortSignal }) => RunnableConfig`                      | Build a `durability: 'sync'` config carrying `ctx`, `thread_id`, `signal` (default `cancelSignal`), and `SpanHandler`. |
-| `actorContext`       | `(config?) => ActorContext`                                                                         | Retrieve `ctx` inside tools/nodes; throws immediately if `config.signal?.aborted`.                                     |
+| Export               | Signature                                                                                                       | Purpose                                                                                                                           |
+| -------------------- | --------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `langgraph`          | `(graphOrApp, options?: { thread?, serde? }) => LangGraphAgent`                                                 | Configure a LangGraph agent once at module scope (auto-compiling uncompiled graphs with `SqlCheckpointSaver`).                    |
+| `messages`           | `(target: Database \| DatabaseReader \| { db }, thread = 'main') => Promise<BaseMessage[]>`                     | Read latest checkpoint's `messages` channel (safe in **both handlers and views**).                                                |
+| `SqlCheckpointSaver` | `new SqlCheckpointSaver(db?: Database \| DatabaseReader, serde?)`                                               | LangGraph checkpointer (`getTuple`, `list`, `put`, `putWrites`, `deleteThread`) backed by `ctx.db` (e.g. for `createReactAgent`). |
+| `LangGraphAgent`     | `{ app, ask(ctx, message, opts?), open(ctx, opts?), messages(target, thread?), deleteThread(target, thread?) }` | Configured LangGraph agent handle returned by `langgraph()`.                                                                      |
+| `LangGraphSession`   | `AsyncDisposable & { app, config, ask(message, opts?), invoke(input, config?), getState(config?), close() }`    | Scoped Restate-wired LangGraph session (`await using session = agent.open(ctx)`).                                                 |
 
 ### `@restatedev/agents/opencode`
 
-| Export            | Signature                                                                                                  | Purpose                                                                                            |
-| ----------------- | ---------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| `ask`             | `(ctx, options: OpenCodeOptions, message: string, askOptions?: { requestId?: string }) => Promise<string>` | Boot embedded OpenCode on `database(ctx.db, 'opencode')`, sweep, prompt `ses_main`, return answer. |
-| `messages`        | `(ctx, options?: OpenCodeOptions) => Promise<OpenCodeMessage[]>`                                           | Read ascending `SessionMessage.Info[]` from `ses_main` without sweeping (exclusive handler only).  |
-| `OpenCodeOptions` | `{ config?, model?, agent?, plugins?: Plugin[] \| ((ctx) => Plugin[]), fetch? }`                           | Inline OpenCode config, model/agent selection, per-ctx plugins, and custom HTTP `fetch`.           |
-| `OpenCodeMessage` | `type OpenCodeMessage = SessionMessage.Info`                                                               | Native OpenCode session message record.                                                            |
+| Export            | Signature                                                                                   | Purpose                                                                                           |
+| ----------------- | ------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `opencode`        | `(options?: OpenCodeOptions) => OpenCodeAgent`                                              | Configure an OpenCode agent once at module scope (`ask`, `open`, `messages`).                     |
+| `messages`        | `(ctx, options?: Pick<OpenCodeOptions, 'config' \| 'fetch'>) => Promise<OpenCodeMessage[]>` | Read ascending `SessionMessage.Info[]` from `ses_main` without sweeping (exclusive handler only). |
+| `OpenCodeOptions` | `{ config?, model?, agent?, plugins?: Plugin[] \| ((ctx) => Plugin[]), fetch? }`            | Inline OpenCode config, model/agent selection, per-ctx plugins, and custom HTTP `fetch`.          |
+| `OpenCodeAgent`   | `{ ask(ctx, message, opts?), open(ctx), messages(ctx) }`                                    | Configured OpenCode agent handle returned by `opencode()`.                                        |
+| `OpenCodeSession` | `AsyncDisposable & { session, ask(message, opts?), messages(), close() }`                   | Scoped Restate-wired OpenCode host (`await using session = await agent.open(ctx)`).               |
+| `OpenCodeMessage` | `type OpenCodeMessage = SessionMessage.Info`                                                | Native OpenCode session message record.                                                           |
 
 Sources: [`packages/actors/src/index.ts`](../../packages/actors/src/index.ts),
 [`internal.ts`](../../packages/actors/src/internal.ts), and

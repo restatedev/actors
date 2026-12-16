@@ -49,14 +49,9 @@ import { MessagesAnnotation, StateGraph } from '@langchain/langgraph';
 import { ToolNode, toolsCondition } from '@langchain/langgraph/prebuilt';
 import { ChatOpenAI } from '@langchain/openai';
 import { z } from 'zod';
-import { ask as piAsk, messages as piMessages } from '@restatedev/agents/pi';
-import {
-  ask as langgraphAsk,
-  messages as langgraphMessages,
-  actorContext,
-  SqlCheckpointSaver,
-} from '@restatedev/agents/langgraph';
-import { ask as opencodeAsk, messages as opencodeMessages, type OpenCodeOptions } from '@restatedev/agents/opencode';
+import { pi } from '@restatedev/agents/pi';
+import { langgraph } from '@restatedev/agents/langgraph';
+import { opencode } from '@restatedev/agents/opencode';
 import type { Plugin } from '@opencode/plugin';
 import { spawnServer } from './restate-server.ts';
 import {
@@ -135,7 +130,7 @@ piModels.setProvider(
       }
     : piOpenAI,
 );
-const piOptions = (ctx: restate.ActorContext) => ({
+const piAgent = pi({
   models: piModels,
   agent: { model: { provider: 'openai', modelId: 'gpt-6-sol' } },
   tools: [
@@ -145,8 +140,8 @@ const piOptions = (ctx: restate.ActorContext) => ({
       parameters: obj({}),
       replay: 'safe',
       execute: async (_args, { callId }) => {
-        const idempotencyKey = `${ctx.key}:${callId}`;
-        const napped = await ctx.rpc(piNapper, ctx.key, { idempotencyKey }).nap(NAP_SECONDS);
+        const idempotencyKey = `${restate.ctx.key}:${callId}`;
+        const napped = await restate.ctx.rpc(piNapper, restate.ctx.key, { idempotencyKey }).nap(NAP_SECONDS);
         return { output: [{ type: 'text', text: napped }] };
       },
     }),
@@ -155,9 +150,9 @@ const piOptions = (ctx: restate.ActorContext) => ({
 const realPi = restate.actor({
   name: 'RealPi',
   handlers: {
-    chat: (ctx, message: string) => piAsk(ctx, piOptions(ctx), message),
+    chat: (ctx, message: string) => piAgent.ask(ctx, message),
     history: async (ctx) =>
-      (await piMessages(ctx, piOptions(ctx))).map((m) => ({
+      (await piAgent.messages(ctx)).map((m) => ({
         role: m.role,
         text: 'content' in m ? contentText(m.content, '') : '',
       })),
@@ -169,35 +164,35 @@ const langGraphNapper = napperOf('RealLangGraphNap');
 const model = new ChatOpenAI({ model: 'gpt-6-sol', useResponsesApi: true });
 const napTool = tool(
   async (_input, config) => {
-    const ctx = actorContext(config);
     if (!config.toolCall?.id) throw new Error('a tool call without an id');
-    const idempotencyKey = `${ctx.key}:${config.toolCall.id}`;
-    return ctx.rpc(langGraphNapper, ctx.key, { idempotencyKey }).nap(NAP_SECONDS);
+    const idempotencyKey = `${restate.ctx.key}:${config.toolCall.id}`;
+    return restate.ctx.rpc(langGraphNapper, restate.ctx.key, { idempotencyKey }).nap(NAP_SECONDS);
   },
   { name: 'nap', description: NAP, schema: z.object({}) },
 );
 const langgraphTools = [napTool];
 const modelWithNap = model.bindTools(langgraphTools);
-const langgraphApp = new StateGraph(MessagesAnnotation)
-  .addNode('model', async ({ messages }) => ({ messages: [await modelWithNap.invoke(messages)] }))
-  .addNode('tools', new ToolNode(langgraphTools))
-  .addEdge('__start__', 'model')
-  .addConditionalEdges('model', toolsCondition)
-  .addEdge('tools', 'model')
-  .compile({ checkpointer: new SqlCheckpointSaver() });
+const langgraphAgent = langgraph(
+  new StateGraph(MessagesAnnotation)
+    .addNode('model', async ({ messages }) => ({ messages: [await modelWithNap.invoke(messages)] }))
+    .addNode('tools', new ToolNode(langgraphTools))
+    .addEdge('__start__', 'model')
+    .addConditionalEdges('model', toolsCondition)
+    .addEdge('tools', 'model'),
+);
 const realLangGraph = restate.actor({
   name: 'RealLangGraph',
   handlers: {
-    chat: (ctx, message: string) => langgraphAsk(ctx, langgraphApp, message),
+    chat: (ctx, message: string) => langgraphAgent.ask(ctx, message),
   },
   views: {
-    history: async (ctx) => (await langgraphMessages(ctx.db)).map((m) => ({ role: m.getType(), text: m.text })),
+    history: async (ctx) => (await langgraphAgent.messages(ctx)).map((m) => ({ role: m.getType(), text: m.text })),
   },
 });
 
 // OpenCode, wired as examples/basic/opencode.ts.
 const openCodeNapper = napperOf('RealOpenCodeNap');
-const openCodeOptions: OpenCodeOptions = {
+const openCodeAgent = opencode({
   config: {
     default_agent: 'build',
     provider: {
@@ -211,7 +206,7 @@ const openCodeOptions: OpenCodeOptions = {
   },
   model: { providerID: 'openai', id: 'gpt-6-sol' },
   agent: 'build',
-  plugins: (ctx) => [
+  plugins: [
     {
       id: 'real.nap',
       async setup(plugin) {
@@ -223,8 +218,10 @@ const openCodeOptions: OpenCodeOptions = {
             input: z.object({}),
             options: { codemode: false },
             execute: async () => {
-              const idempotencyKey = `${ctx.invocation.id}:nap`;
-              const napped = await ctx.rpc(openCodeNapper, ctx.key, { idempotencyKey }).nap(NAP_SECONDS);
+              const idempotencyKey = `${restate.ctx.invocation.id}:nap`;
+              const napped = await restate.ctx
+                .rpc(openCodeNapper, restate.ctx.key, { idempotencyKey })
+                .nap(NAP_SECONDS);
               return { content: napped };
             },
           });
@@ -233,13 +230,13 @@ const openCodeOptions: OpenCodeOptions = {
       },
     } satisfies Plugin.Plugin,
   ],
-};
+});
 const realOpenCode = restate.actor({
   name: 'RealOpenCode',
   handlers: {
-    chat: (ctx, message: string) => opencodeAsk(ctx, openCodeOptions, message),
+    chat: (ctx, message: string) => openCodeAgent.ask(ctx, message),
     history: async (ctx) =>
-      (await opencodeMessages(ctx, openCodeOptions))
+      (await openCodeAgent.messages(ctx))
         .filter((m) => m.type === 'user' || m.type === 'assistant')
         .map((m) => ({
           role: m.type,

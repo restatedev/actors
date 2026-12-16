@@ -1,10 +1,10 @@
-// Test only: a plain actor running OpenCode through @restatedev/agents/opencode (`ask`, `messages`).
+// Test only: a plain actor running OpenCode through @restatedev/agents/opencode (`opencode`, `messages`).
 import { randomUUID } from 'node:crypto';
 import { APICallError, type LanguageModelV3Message } from '@ai-sdk/provider';
 import type { Plugin } from '@opencode/plugin';
 import * as restate from '@restatedev/actors';
 import { serveIfMain } from '@restatedev/actors/test/faults';
-import { ask, messages, type OpenCodeMessage, type OpenCodeOptions } from '@restatedev/agents/opencode';
+import { messages, opencode, type OpenCodeMessage, type OpenCodeOptions } from '@restatedev/agents/opencode';
 import { z } from 'zod';
 import { CONTINUE, MODEL, script, scriptedFetch, scriptedPlugin, textOf } from './fakes/opencode.ts';
 import {
@@ -135,13 +135,13 @@ export async function answer(
     }
     return { text: said };
   };
-  const options: OpenCodeOptions = {
+  const agent = opencode({
     ...baseOptions,
     plugins: [scriptedPlugin, tools(ctx, toolSeconds, workSeconds, heeds, readsSignal)],
-  };
-  const reply = await ask(ctx, options, message, { requestId });
+  });
+  const reply = await agent.ask(ctx, message, { requestId });
   if (holds) await holdAfterAsk(ctx);
-  return again === undefined ? reply : ask(ctx, options, again, { requestId: againId });
+  return again === undefined ? reply : agent.ask(ctx, again, { requestId: againId });
 }
 
 function textOfMessage(m: OpenCodeMessage): string {

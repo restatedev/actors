@@ -1,9 +1,8 @@
-import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { AssistantMessage, TranscriptContext } from '@earendil-works/pi-ai';
 import { createModels } from '@earendil-works/pi-ai/models';
 import { fauxProvider } from '@earendil-works/pi-ai/providers/faux';
 import {
-  createRegistry,
+  defineExtension,
   defineTool,
   Harness,
   type HarnessOptions,
@@ -12,7 +11,8 @@ import {
 import { int, obj } from '@earendil-works/pi-schema';
 import * as restate from '@restatedev/actors';
 import { describe, expect, it, vi } from 'vitest';
-import { ask, messages, openStorage, type PiOptions } from '@restatedev/agents/pi';
+import { messages, pi, type PiOptions } from '@restatedev/agents/pi';
+import { createTelemetry } from '../src/pi/telemetry.ts';
 import { bankDyingIn, actorOf, type Span, until } from './attempt.ts';
 import { callTools, fakeProvider, say, teller, textOf, unavailable } from './fakes/pi.ts';
 
@@ -25,17 +25,24 @@ const MODEL = { provider: 'teller', modelId: 'teller' };
 const FAST_RETRY = { retry: { enabled: true, maxRetries: 3, baseDelayMs: 10, maxAgentDelayMs: 50 } };
 const NO_RETRY = { retry: { enabled: false } };
 
-const transferTool = (ctx: restate.ActorContext, replay: 'safe' | 'unsafe' = 'safe') =>
+const transferTool = (replay: 'safe' | 'unsafe' = 'safe') =>
   defineTool({
     name: 'transfer',
     description: 'Move money between accounts.',
     parameters: obj({ from: int(), to: int(), amount: int() }),
     replay,
-    execute: async (move, { callId }) => ({
-      output: [
-        { type: 'text', text: await ctx.rpc(books, 'main', { idempotencyKey: `${ctx.key}:${callId}` }).transfer(move) },
-      ],
-    }),
+    execute: async (move, { callId }) => {
+      return {
+        output: [
+          {
+            type: 'text',
+            text: await restate.ctx
+              .rpc(books, 'main', { idempotencyKey: `${restate.ctx.key}:${callId}` })
+              .transfer(move),
+          },
+        ],
+      };
+    },
   });
 
 const emptyTool = (
@@ -102,7 +109,8 @@ async function killInModel(respond: (n: number) => AssistantMessage) {
     return Promise.resolve(respond(n));
   });
   const actor = actorOf(bank, async () => undefined);
-  const left = actor.run('inv-left', (ctx) => ask(ctx, piOf(ctx, models, [], { settings: FAST_RETRY }), 'First'));
+  const agent = agentOf(models, [], { settings: FAST_RETRY });
+  const left = actor.run('inv-left', (ctx) => agent.ask(ctx, 'First'));
   await inModel.promise;
   left.kill();
   await until(() => requests[0]!.how !== undefined, 'first request aborted');
@@ -121,12 +129,11 @@ const returning = (tool: ToolRegistration): ToolRegistration => ({
   },
 });
 
-const piOf = (
-  ctx: restate.ActorContext,
+const agentOf = (
   models: ReturnType<typeof createModels>,
-  tools: readonly ToolRegistration[] = [transferTool(ctx)],
+  tools: PiOptions['tools'] = [transferTool()],
   extra: Partial<PiOptions> = {},
-): PiOptions => ({ models, agent: { model: MODEL }, tools, ...extra });
+) => pi({ models, agent: { model: MODEL }, tools, ...extra });
 
 /** Tracks every timer pi arms through `HarnessOptions.setTimer` and reports how many remain live. */
 function timerTracker() {
@@ -164,16 +171,15 @@ async function captureUnhandled(work: () => Promise<void>): Promise<unknown[]> {
 describe('ask: turns, storage, and retries', () => {
   it('[T-2][T-6][T-7][T-8][T-9][T-11] answers a new message, stores the conversation, and reads it with messages()', async () => {
     const { models, asked } = tellerModels();
+    const agent = agentOf(models);
     const { actor, calls } = bankDyingIn(bank, []);
-    expect(await actor.run('empty', (ctx) => messages(ctx, piOf(ctx, models))).result).toEqual([]);
+    expect(await actor.run('empty', (ctx) => agent.messages(ctx)).result).toEqual([]);
 
-    expect(await actor.run('inv1', (ctx) => ask(ctx, piOf(ctx, models), 'Please move 5 from 1 to 2')).result).toBe(
-      'Done: moved 5',
-    );
+    expect(await actor.run('inv1', (ctx) => agent.ask(ctx, 'Please move 5 from 1 to 2')).result).toBe('Done: moved 5');
     expect(asked).toEqual(['Please move 5 from 1 to 2', 'moved 5']);
     expect(calls).toHaveLength(1);
 
-    const stored = await actor.run('read', (ctx) => messages(ctx, piOf(ctx, models))).result;
+    const stored = await actor.run('read', (ctx) => agent.messages(ctx)).result;
     expect(
       stored.filter((m) => m.role === 'user' || m.role === 'assistant').map((m) => [m.role, textOf(m.content)]),
     ).toEqual([
@@ -192,30 +198,28 @@ describe('ask: turns, storage, and retries', () => {
       }
       return Promise.resolve(teller(context));
     });
+    const agent = agentOf(models, [], { settings: FAST_RETRY });
     const actor = actorOf(bank, async () => undefined);
-    const first = actor.run('inv1', (ctx) => ask(ctx, piOf(ctx, models, [], { settings: FAST_RETRY }), 'Hello'));
+    const first = actor.run('inv1', (ctx) => agent.ask(ctx, 'Hello'));
     await inModel.promise;
     first.kill();
     await until(() => requests[0]!.how !== undefined, 'first request aborted');
     expect(requests[0]!.how).toBe('aborted');
 
-    expect(
-      await actor.run('inv1', (ctx) => ask(ctx, piOf(ctx, models, [], { settings: FAST_RETRY }), 'Hello')).result,
-    ).toContain('Ask me');
-    const stored = await actor.run('read', (ctx) => messages(ctx, piOf(ctx, models))).result;
+    expect(await actor.run('inv1', (ctx) => agent.ask(ctx, 'Hello')).result).toContain('Ask me');
+    const stored = await actor.run('read', (ctx) => agent.messages(ctx)).result;
     expect(stored.filter((m) => m.role === 'user')).toHaveLength(1);
   });
 
   it('[T-12][T-14][U-3][A-16][A-32] retries after a kill in a replay-safe tool call under the same call id without re-asking the model', async () => {
     const { models, asked } = tellerModels();
+    const agent = agentOf(models);
     const { actor, calls, inTool } = bankDyingIn(bank, [1]);
-    const first = actor.run('inv1', (ctx) => ask(ctx, piOf(ctx, models), 'Please move 5 from 1 to 2'));
+    const first = actor.run('inv1', (ctx) => agent.ask(ctx, 'Please move 5 from 1 to 2'));
     await inTool(1);
     first.kill();
 
-    expect(await actor.run('inv1', (ctx) => ask(ctx, piOf(ctx, models), 'Please move 5 from 1 to 2')).result).toBe(
-      'Done: moved 5',
-    );
+    expect(await actor.run('inv1', (ctx) => agent.ask(ctx, 'Please move 5 from 1 to 2')).result).toBe('Done: moved 5');
     expect(asked).toEqual(['Please move 5 from 1 to 2', 'moved 5']);
     expect(calls).toHaveLength(2);
     expect(calls[1]![1].idempotencyKey).toBe(calls[0]![1].idempotencyKey);
@@ -223,9 +227,9 @@ describe('ask: turns, storage, and retries', () => {
 
   it('[T-14][A-16] answers an unsafe tool call cut off by a kill as interrupted without running it again', async () => {
     const { models, asked } = tellerModels();
+    const agent = agentOf(models, [transferTool('unsafe')]);
     const { actor, calls, inTool } = bankDyingIn(bank, [1]);
-    const run = (ctx: restate.ActorContext) =>
-      ask(ctx, piOf(ctx, models, [transferTool(ctx, 'unsafe')]), 'Please move 5 from 1 to 2');
+    const run = (ctx: restate.ActorContext) => agent.ask(ctx, 'Please move 5 from 1 to 2');
     const first = actor.run('inv1', run);
     await inTool(1);
     first.kill();
@@ -237,33 +241,37 @@ describe('ask: turns, storage, and retries', () => {
 
   it('[T-2][T-12][A-15] retries after the run ended: returns the stored answer without a model request', async () => {
     const { models, asked } = tellerModels();
+    const agent = agentOf(models);
     const { actor } = bankDyingIn(bank, []);
-    const first = await actor.run('inv1', (ctx) => ask(ctx, piOf(ctx, models), 'Hello')).result;
-    expect(await actor.run('inv1', (ctx) => ask(ctx, piOf(ctx, models), 'Hello')).result).toBe(first);
+    const first = await actor.run('inv1', (ctx) => agent.ask(ctx, 'Hello')).result;
+    expect(await actor.run('inv1', (ctx) => agent.ask(ctx, 'Hello')).result).toBe(first);
     expect(asked).toEqual(['Hello']);
   });
 
   it('[T-3][A-15] asking the same request id twice in one attempt or across invocations returns the first answer', async () => {
     const { models, asked } = tellerModels();
+    const agent = agentOf(models);
     const { actor } = bankDyingIn(bank, []);
     const [a, b] = await actor.run('inv1', async (ctx) => [
-      await ask(ctx, piOf(ctx, models), 'First'),
-      await ask(ctx, piOf(ctx, models), 'Ignored second'),
+      await agent.ask(ctx, 'First'),
+      await agent.ask(ctx, 'Ignored second'),
     ]).result;
     expect(b).toBe(a);
-    expect(
-      await actor.run('inv2', (ctx) => ask(ctx, piOf(ctx, models), 'Ignored third', { requestId: 'inv1' })).result,
-    ).toBe(a);
+    expect(await actor.run('inv2', (ctx) => agent.ask(ctx, 'Ignored third', { requestId: 'inv1' })).result).toBe(a);
     expect(asked).toEqual(['First']);
   });
 
   it('[T-2][T-3][T-12] two different request ids in one invocation both run and survive a crash in the second', async () => {
     const { models, asked } = tellerModels();
+    const agent = agentOf(models);
     const { actor, calls, inTool } = bankDyingIn(bank, [1]);
-    const run = async (ctx: restate.ActorContext) => [
-      await ask(ctx, piOf(ctx, models), 'Hello', { requestId: `${ctx.invocation.id}:1` }),
-      await ask(ctx, piOf(ctx, models), 'Please move 3 from 1 to 2', { requestId: `${ctx.invocation.id}:2` }),
-    ];
+    const run = async (ctx: restate.ActorContext) => {
+      await using session = await agent.open(ctx);
+      return [
+        await session.ask('Hello', { requestId: `${ctx.invocation.id}:1` }),
+        await session.ask('Please move 3 from 1 to 2', { requestId: `${ctx.invocation.id}:2` }),
+      ];
+    };
     const first = actor.run('inv1', run);
     await inTool(1);
     first.kill();
@@ -277,9 +285,10 @@ describe('ask: turns, storage, and retries', () => {
   it('[T-11][T-15] an unanswered turn rejects with a TerminalError naming pi reason only, not provider detail', async () => {
     const secret = 'provider error echoing secret-prompt-token';
     const { models } = scripted(async () => unavailable(secret));
+    const agent = agentOf(models, [], { settings: NO_RETRY });
     const spans: Span[] = [];
     const error = await actorOf(bank, async () => undefined)
-      .run('inv1', (ctx) => ask(ctx, piOf(ctx, models, [], { settings: NO_RETRY }), 'Hello'), { spans })
+      .run('inv1', (ctx) => agent.ask(ctx, 'Hello'), { spans })
       .result.catch((e: unknown) => e);
     expect(error).toBeInstanceOf(restate.TerminalError);
     expect((error as Error).message).toBe('unanswered: model_error');
@@ -289,8 +298,9 @@ describe('ask: turns, storage, and retries', () => {
 
   it('[T-11][A-17] sets restartLimit to Infinity by default, and honours a caller restartLimit', async () => {
     const { models } = tellerModels();
+    const agent = agentOf(models);
     const { actor, inTool } = bankDyingIn(bank, [1, 2, 3, 4, 5, 6]);
-    const move = (ctx: restate.ActorContext) => ask(ctx, piOf(ctx, models), 'Please move 5 from 1 to 2');
+    const move = (ctx: restate.ActorContext) => agent.ask(ctx, 'Please move 5 from 1 to 2');
     for (let i = 1; i <= 6; i++) {
       const attempt = actor.run('inv1', move);
       await inTool(i);
@@ -299,13 +309,9 @@ describe('ask: turns, storage, and retries', () => {
     expect(await actor.run('inv1', move).result).toBe('Done: moved 5');
 
     const limited = tellerModels();
+    const limitedAgent = agentOf(limited.models, [transferTool()], { settings: { restartLimit: 1 } });
     const { actor: o2, calls: c2, inTool: inTool2 } = bankDyingIn(bank, [1]);
-    const moveLimited = (ctx: restate.ActorContext) =>
-      ask(
-        ctx,
-        piOf(ctx, limited.models, [transferTool(ctx)], { settings: { restartLimit: 1 } }),
-        'Please move 5 from 1 to 2',
-      );
+    const moveLimited = (ctx: restate.ActorContext) => limitedAgent.ask(ctx, 'Please move 5 from 1 to 2');
     const cut = o2.run('inv1', moveLimited);
     await inTool2(1);
     cut.kill();
@@ -321,37 +327,28 @@ describe('ask: turns, storage, and retries', () => {
     });
     const actor = actorOf(bank, async () => undefined);
     const brisk = { provider: 'teller', modelId: 'brisk' };
-    expect(await actor.run('inv1', (ctx) => ask(ctx, { models, agent: { model: MODEL } }, 'Hi')).result).toBe(
-      'by teller',
-    );
-    expect(await actor.run('inv2', (ctx) => ask(ctx, { models, agent: { model: brisk } }, 'Hi')).result).toBe(
-      'by teller',
-    );
+    const firstAgent = pi({ models, agent: { model: MODEL } });
+    const secondAgent = pi({ models, agent: { model: brisk } });
+    expect(await actor.run('inv1', (ctx) => firstAgent.ask(ctx, 'Hi')).result).toBe('by teller');
+    expect(await actor.run('inv2', (ctx) => secondAgent.ask(ctx, 'Hi')).result).toBe('by teller');
 
     await actor.run('cfg', async (ctx) => {
-      const harness = await Harness.open(
-        await openStorage(ctx.db),
-        { models, registry: createRegistry() },
-        BACKGROUND_CONTEXT,
-      );
-      try {
-        await (await harness.root(BACKGROUND_CONTEXT)).configure({ model: brisk }, BACKGROUND_CONTEXT);
-      } finally {
-        await harness.close(BACKGROUND_CONTEXT);
-      }
+      await using session = await firstAgent.open(ctx);
+      await (await session.root()).configure({ model: brisk }, session.context);
     }).result;
-    expect(await actor.run('inv3', (ctx) => ask(ctx, { models }, 'Hi')).result).toBe('by brisk');
+    expect(await actor.run('inv3', (ctx) => pi({ models }).ask(ctx, 'Hi')).result).toBe('by brisk');
     expect(seen).toEqual(['teller', 'teller', 'brisk']);
   });
 
   it('[T-12][T-14][A-17][A-32] a run left by a killed invocation finishes when the next message arrives, reusing ${ctx.key}:${callId}', async () => {
     const { models, asked } = tellerModels();
+    const agent = agentOf(models);
     const { actor, calls, inTool } = bankDyingIn(bank, [1]);
-    const left = actor.run('inv-left', (ctx) => ask(ctx, piOf(ctx, models), 'Please move 5 from 1 to 2'));
+    const left = actor.run('inv-left', (ctx) => agent.ask(ctx, 'Please move 5 from 1 to 2'));
     await inTool(1);
     left.kill();
 
-    expect(await actor.run('inv-next', (ctx) => ask(ctx, piOf(ctx, models), 'Hello')).result).toContain('Ask me');
+    expect(await actor.run('inv-next', (ctx) => agent.ask(ctx, 'Hello')).result).toContain('Ask me');
     expect(asked).toEqual(['Please move 5 from 1 to 2', 'moved 5', 'Hello']);
     expect(calls).toHaveLength(2);
     expect(calls[1]![1].idempotencyKey).toBe(calls[0]![1].idempotencyKey);
@@ -361,12 +358,11 @@ describe('ask: turns, storage, and retries', () => {
     const { actor, models, requests } = await killInModel((n) =>
       n === 2 ? unavailable('400 Bad Request') : say('Second answer'),
     );
-    expect(
-      await actor.run('inv-next', (ctx) => ask(ctx, piOf(ctx, models, [], { settings: FAST_RETRY }), 'Second')).result,
-    ).toBe('Second answer');
+    const agent = agentOf(models, [], { settings: FAST_RETRY });
+    expect(await actor.run('inv-next', (ctx) => agent.ask(ctx, 'Second')).result).toBe('Second answer');
     expect(requests.map((r) => r.last)).toEqual(['First', 'First', 'Second']);
 
-    const stored = await actor.run('read', (ctx) => messages(ctx, piOf(ctx, models))).result;
+    const stored = await actor.run('read', (ctx) => agent.messages(ctx)).result;
     expect(
       stored.filter((m) => m.role === 'user' || m.role === 'assistant').map((m) => [m.role, textOf(m.content)]),
     ).toEqual([
@@ -378,9 +374,8 @@ describe('ask: turns, storage, and retries', () => {
 
   it('[T-11][T-12][T-15] a run left by a killed invocation that fails on resume, followed by a failing next message, rejects with model_error', async () => {
     const { actor, models, requests } = await killInModel(() => unavailable('400 Bad Request'));
-    const error = await actor
-      .run('inv-next', (ctx) => ask(ctx, piOf(ctx, models, [], { settings: () => FAST_RETRY }), 'Second'))
-      .result.catch((e: unknown) => e);
+    const agent = agentOf(models, [], { settings: () => FAST_RETRY });
+    const error = await actor.run('inv-next', (ctx) => agent.ask(ctx, 'Second')).result.catch((e: unknown) => e);
     expect(error).toBeInstanceOf(restate.TerminalError);
     expect((error as Error).message).toBe('unanswered: model_error');
     expect(requests.map((r) => r.last)).toEqual(['First', 'First', 'Second']);
@@ -393,16 +388,13 @@ describe('ask: turns, storage, and retries', () => {
       const { actor, models, requests } = await killInModel((n) =>
         n === 2 ? unavailable('400 Bad Request') : say('Third answer'),
       );
-      const error = await actor
-        .run('inv-next', (ctx) => ask(ctx, piOf(ctx, models, [], { settings }), 'Second'))
-        .result.catch((e: unknown) => e);
+      const agent = agentOf(models, [], { settings });
+      const error = await actor.run('inv-next', (ctx) => agent.ask(ctx, 'Second')).result.catch((e: unknown) => e);
       expect(error).toBeInstanceOf(restate.TerminalError);
       expect((error as Error).message).toBe('unanswered: run_failed');
       expect(requests.map((r) => r.last)).toEqual(['First', 'First']);
 
-      expect(await actor.run('inv-third', (ctx) => ask(ctx, piOf(ctx, models, [], { settings }), 'Third')).result).toBe(
-        'Third answer',
-      );
+      expect(await actor.run('inv-third', (ctx) => agent.ask(ctx, 'Third')).result).toBe('Third answer');
       expect(requests.map((r) => r.last)).toEqual(['First', 'First', 'Third']);
     }
   });
@@ -421,21 +413,19 @@ describe('keep-alive of model requests and tools', () => {
         const last = context.messages.at(-1)!;
         return last.role === 'toolResult' ? say(`Done: ${textOf(last.content)}`) : callTools([['audit', {}]]);
       });
-      const audit = (ctx: restate.ActorContext) =>
-        emptyTool('audit', async () => {
+      const audit = emptyTool('audit', async () => {
+        inTool.push(actor.open());
+        await restate.ctx
+          .rpc(books, 'main', { idempotencyKey: `${restate.ctx.key}:audit` })
+          .transfer({ from: 1, to: 2, amount: 1 });
+        await restate.ctx.working(async () => {
           inTool.push(actor.open());
-          await ctx.rpc(books, 'main', { idempotencyKey: `${ctx.key}:audit` }).transfer({ from: 1, to: 2, amount: 1 });
-          await ctx.working(async () => {
-            inTool.push(actor.open());
-          });
-          inTool.push(actor.open());
-          return { output: [{ type: 'text', text: 'audited' }] };
         });
-      expect(
-        await actor.run(`inv-${flaky}`, (ctx) =>
-          ask(ctx, piOf(ctx, models, [audit(ctx)], { settings: FAST_RETRY }), 'audit please'),
-        ).result,
-      ).toBe('Done: audited');
+        inTool.push(actor.open());
+        return { output: [{ type: 'text', text: 'audited' }] };
+      });
+      const agent = agentOf(models, [audit], { settings: FAST_RETRY });
+      expect(await actor.run(`inv-${flaky}`, (ctx) => agent.ask(ctx, 'audit please')).result).toBe('Done: audited');
       expect(inModel).toEqual(flaky ? [1, 1, 1] : [1, 1]);
       expect(inTool).toEqual([0, 1, 0]);
       expect(actor.open()).toBe(0);
@@ -462,20 +452,15 @@ describe('keep-alive of model requests and tools', () => {
         releaseWaiter.resolve();
         return { output: [{ type: 'text' as const, text: 'worked' }] };
       };
-      await actor.run(`inv-${wrapped}`, (ctx) =>
-        ask(
-          ctx,
-          piOf(ctx, models, [
-            emptyTool('waiter', async () => {
-              waiterReady.resolve();
-              await releaseWaiter.promise;
-              return { output: [{ type: 'text', text: 'waited' }] };
-            }),
-            emptyTool('worker', () => (wrapped ? ctx.working(doWork) : doWork())),
-          ]),
-          'run both',
-        ),
-      ).result;
+      const agent = agentOf(models, [
+        emptyTool('waiter', async () => {
+          waiterReady.resolve();
+          await releaseWaiter.promise;
+          return { output: [{ type: 'text', text: 'waited' }] };
+        }),
+        emptyTool('worker', () => (wrapped ? restate.ctx.working(doWork) : doWork())),
+      ]);
+      await actor.run(`inv-${wrapped}`, (ctx) => agent.ask(ctx, 'run both')).result;
       expect(openDuringWorker).toBe(wrapped ? 1 : 0);
     }
   });
@@ -484,17 +469,18 @@ describe('keep-alive of model requests and tools', () => {
 describe('cancellation, shutdown, timers, and unhandled rejections', () => {
   it('[C-7][C-8][C-10] cancellation already known when ask starts stores pi abort so the next message does not resume the run', async () => {
     const { models, asked } = tellerModels();
+    const agent = agentOf(models);
     const { actor, inTool } = bankDyingIn(bank, [1]);
-    const attempt1 = actor.run('inv1', (ctx) => ask(ctx, piOf(ctx, models), 'Please move 5 from 1 to 2'));
+    const attempt1 = actor.run('inv1', (ctx) => agent.ask(ctx, 'Please move 5 from 1 to 2'));
     await inTool(1);
     attempt1.kill();
 
-    const attempt2 = actor.run('inv1', (ctx) => ask(ctx, piOf(ctx, models), 'Please move 5 from 1 to 2'), {
+    const attempt2 = actor.run('inv1', (ctx) => agent.ask(ctx, 'Please move 5 from 1 to 2'), {
       cancelled: true,
     });
     await expect(attempt2.result).rejects.toBeInstanceOf(restate.CancelledError);
 
-    expect(await actor.run('inv2', (ctx) => ask(ctx, piOf(ctx, models), 'Hello')).result).toContain('Ask me');
+    expect(await actor.run('inv2', (ctx) => agent.ask(ctx, 'Hello')).result).toContain('Ask me');
     expect(asked).toEqual(['Please move 5 from 1 to 2', 'Hello']);
   });
 
@@ -502,11 +488,12 @@ describe('cancellation, shutdown, timers, and unhandled rejections', () => {
     // 1. ctx.db before ask: succeeds, ask still aborts pi, next message does not resume the run.
     {
       const { models, asked } = tellerModels();
+      const agent = agentOf(models);
       const { actor, inTool } = bankDyingIn(bank, [2]);
       await actor.run('init', (ctx) => ctx.db.execute('CREATE TABLE turns (id TEXT PRIMARY KEY)')).result;
       const chat = async (ctx: restate.ActorContext, message: string) => {
         await ctx.db.execute('INSERT OR IGNORE INTO turns (id) VALUES (?)', [ctx.invocation.id]);
-        return ask(ctx, piOf(ctx, models), message);
+        return agent.ask(ctx, message);
       };
 
       const attempt1 = actor.run('inv1', (ctx) => chat(ctx, 'Please move 5 from 1 to 2'));
@@ -523,10 +510,11 @@ describe('cancellation, shutdown, timers, and unhandled rejections', () => {
     // 2. ctx.rpc before ask: rejects with CancelledError before ask runs, so the next message finishes the run first.
     {
       const { models, asked } = tellerModels();
+      const agent = agentOf(models);
       const { actor, calls, inTool } = bankDyingIn(bank, [1]);
       const chat = async (ctx: restate.ActorContext, message: string, preRpc = false) => {
         if (preRpc) await ctx.rpc(books, 'main').transfer({ from: 1, to: 2, amount: 1 });
-        return ask(ctx, piOf(ctx, models), message);
+        return agent.ask(ctx, message);
       };
 
       const attempt1 = actor.run('inv1', (ctx) => chat(ctx, 'Please move 5 from 1 to 2'));
@@ -550,6 +538,7 @@ describe('cancellation, shutdown, timers, and unhandled rejections', () => {
       inModel.resolve();
       return waitAbort(signal);
     });
+    const agent = agentOf(models, [], { settings: FAST_RETRY, setTimer: timers.setTimer });
     const realOpen = Harness.open.bind(Harness);
     let closeCalls = 0;
     const openSpy = vi.spyOn(Harness, 'open').mockImplementationOnce(async (...args) => {
@@ -568,9 +557,7 @@ describe('cancellation, shutdown, timers, and unhandled rejections', () => {
       return harness;
     });
     try {
-      const run = actorOf(bank, async () => undefined).run('inv1', (ctx) =>
-        ask(ctx, piOf(ctx, models, [], { settings: FAST_RETRY, setTimer: timers.setTimer }), 'Hello'),
-      );
+      const run = actorOf(bank, async () => undefined).run('inv1', (ctx) => agent.ask(ctx, 'Hello'));
       await inModel.promise;
       run.cancel();
       await expect(run.result).rejects.toBeInstanceOf(restate.CancelledError);
@@ -583,10 +570,11 @@ describe('cancellation, shutdown, timers, and unhandled rejections', () => {
 
   it('[C-6] cancellation delivered while pi commits tool intent does not run the tool or issue its ctx.rpc', async () => {
     const { models, asked } = tellerModels();
+    const agent = agentOf(models);
     const { actor, calls } = bankDyingIn(bank, [1]);
     const spans: Span[] = [];
     let cancelled = false;
-    const run = actor.run('inv1', (ctx) => ask(ctx, piOf(ctx, models), 'Please move 5 from 1 to 2'), {
+    const run = actor.run('inv1', (ctx) => agent.ask(ctx, 'Please move 5 from 1 to 2'), {
       spans,
       onSync: async () => {
         // The commit right after the tool span opens is pi's tool-intent commit, just before `tool.execute`.
@@ -610,12 +598,13 @@ describe('cancellation, shutdown, timers, and unhandled rejections', () => {
   });
 
   it.each([
-    ['throws', (ctx: restate.ActorContext) => transferTool(ctx)],
-    ['catches the failure and returns it as its result', (ctx: restate.ActorContext) => returning(transferTool(ctx))],
+    ['throws', () => transferTool()],
+    ['catches the failure and returns it as its result', () => returning(transferTool())],
   ] as const)(
     '[C-6] cancellation during a tool ctx.rpc, in a tool that %s: pi does not answer it to the model',
     async (_how, toolOf) => {
       const { models, asked } = tellerModels();
+      const agent = agentOf(models, [toolOf()]);
       const { actor, inTool } = bankDyingIn(bank, [1]);
       const realOpen = Harness.open.bind(Harness);
       const openSpy = vi.spyOn(Harness, 'open').mockImplementationOnce(async (...args) => {
@@ -628,12 +617,12 @@ describe('cancellation, shutdown, timers, and unhandled rejections', () => {
         return harness;
       });
       try {
-        const run = actor.run('inv1', (ctx) => ask(ctx, piOf(ctx, models, [toolOf(ctx)]), 'Please move 5 from 1 to 2'));
+        const run = actor.run('inv1', (ctx) => agent.ask(ctx, 'Please move 5 from 1 to 2'));
         await inTool(1);
         run.cancel();
         await expect(run.result).rejects.toBeInstanceOf(restate.CancelledError);
         expect(asked).toEqual(['Please move 5 from 1 to 2']);
-        const stored = await actor.run('read', (ctx) => messages(ctx, piOf(ctx, models))).result;
+        const stored = await actor.run('read', (ctx) => agent.messages(ctx)).result;
         expect(stored.filter((m) => m.role === 'assistant').map((m) => textOf(m.content))).toEqual(['On it.']);
       } finally {
         openSpy.mockRestore();
@@ -643,11 +632,12 @@ describe('cancellation, shutdown, timers, and unhandled rejections', () => {
 
   it('[C-9] cancellation after ask returned leaves ctx.db working, rejects the next ctx.rpc, and returning still answers', async () => {
     const { models } = tellerModels();
+    const agent = agentOf(models);
     const afterAsk = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
     let rpcError: unknown;
     const run = actorOf(bank, async () => undefined).run('inv1', async (ctx) => {
-      const answer = await ask(ctx, piOf(ctx, models), 'Hello');
+      const answer = await agent.ask(ctx, 'Hello');
       afterAsk.resolve();
       await release.promise;
       expect(ctx.invocation.cancelSignal.aborted).toBe(true);
@@ -683,11 +673,10 @@ describe('cancellation, shutdown, timers, and unhandled rejections', () => {
       phase === 'backoff'
         ? { retry: { enabled: true, maxRetries: 3, baseDelayMs: 60_000, maxAgentDelayMs: 60_000 } }
         : FAST_RETRY;
+    const agent = agentOf(models, [], { settings, setTimer: timers.setTimer });
     const actor = actorOf(bank, async () => undefined);
     const unhandled = await captureUnhandled(async () => {
-      const run = actor.run('inv1', (ctx) =>
-        ask(ctx, piOf(ctx, models, [], { settings, setTimer: timers.setTimer }), 'Hello'),
-      );
+      const run = actor.run('inv1', (ctx) => agent.ask(ctx, 'Hello'));
       if (phase === 'backoff') await until(() => timers.live() > 0, 'pi backoff timer armed', 2_000);
       else await ready.promise;
       if (how === 'cancel') run.cancel();
@@ -702,36 +691,18 @@ describe('cancellation, shutdown, timers, and unhandled rejections', () => {
 
 describe('spans', () => {
   it('[T-39] records model and tool spans in order, records errors and aborted, and produces the same turn with and without spans', async () => {
-    const noop: NonNullable<HarnessOptions['telemetry']> = {
-      startSpan: (_o, cb) =>
-        Promise.resolve(
-          cb({
-            startSpan: (o, c) => noop.startSpan(o, c),
-            addLink() {},
-            addEvent() {},
-            setAttributes() {},
-            setStatus() {},
-          }),
-        ),
-    };
-
     const results: { answer: string; asked: string[]; commits: number }[] = [];
     let observedSpans: Span[] = [];
     for (const withSpans of [true, false]) {
       const { models, asked } = tellerModels();
+      const agent = agentOf(models, [transferTool()]);
       const { actor } = bankDyingIn(bank, []);
       const spans: Span[] = [];
       let commits = 0;
-      const answer = await actor.run(
-        'inv1',
-        (ctx) =>
-          ask(
-            ctx,
-            piOf(ctx, models, [transferTool(ctx)], withSpans ? {} : { telemetry: noop }),
-            'Please move 5 from 1 to 2',
-          ),
-        { spans, onSync: async () => void commits++ },
-      ).result;
+      const answer = await actor.run('inv1', (ctx) => agent.ask(ctx, 'Please move 5 from 1 to 2'), {
+        ...(withSpans ? { spans } : {}),
+        onSync: async () => void commits++,
+      }).result;
       results.push({ answer, asked, commits });
       if (withSpans) observedSpans = spans;
     }
@@ -753,10 +724,8 @@ describe('spans', () => {
     expect(
       await actorOf(bank, async () => undefined).run(
         'inv1',
-        (ctx) => ask(ctx, piOf(ctx, brokenModels, [brokenTool]), 'go'),
-        {
-          spans: brokenSpans,
-        },
+        (ctx) => agentOf(brokenModels, [brokenTool]).ask(ctx, 'go'),
+        { spans: brokenSpans },
       ).result,
     ).toBe('recovered');
     expect(brokenSpans).toEqual([
@@ -772,13 +741,9 @@ describe('spans', () => {
       inReq.resolve();
       return waitAbort(signal);
     });
-    const run = actorOf(bank, async () => undefined).run(
-      'inv1',
-      (ctx) => ask(ctx, piOf(ctx, cancelModels, []), 'wait'),
-      {
-        spans: cancelSpans,
-      },
-    );
+    const run = actorOf(bank, async () => undefined).run('inv1', (ctx) => agentOf(cancelModels, []).ask(ctx, 'wait'), {
+      spans: cancelSpans,
+    });
     await inReq.promise;
     run.cancel();
     await expect(run.result).rejects.toBeInstanceOf(restate.CancelledError);
@@ -795,12 +760,230 @@ describe('spans', () => {
     });
     const toolRun = actorOf(bank, async () => undefined).run(
       'inv1',
-      (ctx) => ask(ctx, piOf(ctx, toolCancelModels, [slowWork]), 'go'),
+      (ctx) => agentOf(toolCancelModels, [slowWork]).ask(ctx, 'go'),
       { spans: toolCancelSpans },
     );
     await inWork.promise;
     toolRun.cancel();
     await expect(toolRun.result).rejects.toBeInstanceOf(restate.CancelledError);
     expect(toolCancelSpans).toEqual([{ name: 'model teller/teller' }, { name: 'tool slow_work', failure: 'aborted' }]);
+  });
+});
+
+describe('pi() ergonomics: restate.ctx, extensions, open(), messages(), and telemetry composition', () => {
+  it('restate.ctx throws outside a handler and returns the current invocation context inside tools', async () => {
+    expect(() => restate.ctx.key).toThrow(/only available inside an actor handler/);
+
+    const seen: { key: string; id: string }[] = [];
+    const { models } = scripted(async (context) =>
+      context.messages.some((m) => m.role === 'toolResult') ? say('done') : callTools([['inspect', {}]]),
+    );
+    const inspect = emptyTool('inspect', async () => {
+      seen.push({ key: restate.ctx.key, id: restate.ctx.invocation.id });
+      return { output: [{ type: 'text', text: `${restate.ctx.key}:${restate.ctx.invocation.id}` }] };
+    });
+    const agent = agentOf(models, [inspect]);
+    const actor = actorOf(bank, async () => undefined, 'alice');
+    expect(await actor.run('inv-42', (ctx) => agent.ask(ctx, 'go')).result).toBe('done');
+    expect(seen).toEqual([{ key: 'alice', id: 'inv-42' }]);
+  });
+
+  it('supports static and per-invocation extensions and guards tools inside extensions on cancellation', async () => {
+    const { models, asked } = tellerModels();
+    const ext = defineExtension({ name: 'banking', tools: [transferTool()] });
+    const agent = pi({ models, agent: { model: MODEL }, extensions: [ext] });
+    const { actor, calls } = bankDyingIn(bank, []);
+    expect(await actor.run('inv1', (ctx) => agent.ask(ctx, 'Please move 5 from 1 to 2')).result).toBe('Done: moved 5');
+    expect(calls).toHaveLength(1);
+    expect(asked).toEqual(['Please move 5 from 1 to 2', 'moved 5']);
+
+    // Cancellation while pi commits tool intent guards tools installed via `extensions`.
+    const { models: cancelModels, asked: cancelAsked } = tellerModels();
+    const cancelAgent = pi({
+      models: cancelModels,
+      agent: { model: MODEL },
+      extensions: () => [defineExtension({ name: 'banking', tools: [transferTool()] })],
+    });
+    const { actor: cancelActor, calls: cancelCalls } = bankDyingIn(bank, [1]);
+    const spans: Span[] = [];
+    let cancelled = false;
+    const run = cancelActor.run('inv-cancel', (ctx) => cancelAgent.ask(ctx, 'Please move 5 from 1 to 2'), {
+      spans,
+      onSync: async () => {
+        if (!cancelled && spans.some((s) => s.name === 'tool transfer')) {
+          cancelled = true;
+          run.cancel();
+        }
+      },
+    });
+    await expect(run.result).rejects.toBeInstanceOf(restate.CancelledError);
+    expect(cancelled).toBe(true);
+    expect(cancelCalls).toHaveLength(0);
+    expect(cancelAsked).toEqual(['Please move 5 from 1 to 2']);
+  });
+
+  it('messages(ctx) and fresh-cancelled ask() do not create tables on an empty key', async () => {
+    const { models } = tellerModels();
+    const agent = agentOf(models, []);
+    const actor = actorOf(bank, async () => undefined);
+
+    expect(await actor.run('read-empty', (ctx) => messages(ctx)).result).toEqual([]);
+    expect(await actor.run('agent-read-empty', (ctx) => agent.messages(ctx)).result).toEqual([]);
+
+    const cancelled = actor.run('cancel-empty', (ctx) => agent.ask(ctx, 'never'), { cancelled: true });
+    await expect(cancelled.result).rejects.toBeInstanceOf(restate.CancelledError);
+
+    const tables = await actor.run('check', (ctx) =>
+      ctx.db.query<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table'"),
+    ).result;
+    expect(tables).toEqual([]);
+  });
+
+  it('open(ctx) keeps Harness wired across multiple turns, messages(), and root() operations with await using', async () => {
+    const { models, asked } = tellerModels();
+    const agent = agentOf(models);
+    const { actor } = bankDyingIn(bank, []);
+    const result = await actor.run('inv1', async (ctx) => {
+      await using session = await agent.open(ctx);
+      expect(await session.messages()).toEqual([]);
+      const first = await session.ask('Hello');
+      const second = await session.ask('Please move 2 from 1 to 3', { requestId: `${ctx.invocation.id}:2` });
+      const stored = await session.messages();
+      return { first, second, count: stored.filter((m) => m.role === 'user').length };
+    }).result;
+    expect(result).toEqual({ first: expect.stringContaining('Ask me'), second: 'Done: moved 2', count: 2 });
+    expect(asked).toEqual(['Hello', 'Please move 2 from 1 to 3', 'moved 2']);
+  });
+
+  it('composes caller telemetry with Restate UI spans and model keep-alive', async () => {
+    const { models } = tellerModels();
+    const { actor } = bankDyingIn(bank, []);
+    const customSpans: string[] = [];
+    type StartSpan = NonNullable<HarnessOptions['telemetry']>['startSpan'];
+    const startSpan: StartSpan = (options, callback) => {
+      customSpans.push(options.name);
+      return Promise.resolve(
+        callback({
+          startSpan,
+          addLink() {},
+          addEvent() {},
+          setAttributes() {},
+          setStatus() {},
+        }),
+      );
+    };
+    const customTelemetry: NonNullable<HarnessOptions['telemetry']> = { startSpan };
+    const agent = agentOf(models, [transferTool()], { telemetry: customTelemetry });
+    const restateSpans: Span[] = [];
+    expect(
+      await actor.run('inv1', (ctx) => agent.ask(ctx, 'Please move 5 from 1 to 2'), { spans: restateSpans }).result,
+    ).toBe('Done: moved 5');
+    expect(restateSpans).toEqual([
+      { name: 'model teller/teller' },
+      { name: 'tool transfer' },
+      { name: 'model teller/teller' },
+    ]);
+    expect(customSpans).toContain('pi.ai.request');
+    expect(customSpans).toContain('pi.durable.phase');
+  });
+
+  it('accepts ambient restate.ctx in ask() without recursing', async () => {
+    const { models } = tellerModels();
+    const { actor, calls } = bankDyingIn(bank, []);
+    const agent = agentOf(models);
+    const reply = await actor.run('inv-ambient', () => agent.ask(restate.ctx, 'Please move 5 from 1 to 2')).result;
+    expect(reply).toBe('Done: moved 5');
+    expect(calls).toHaveLength(1);
+  });
+
+  it('preserves caller telemetry metrics, propagation (inject/extract), and unwrapped span links', async () => {
+    const actor = actorOf(bank, async () => undefined);
+    const restateSpans: Span[] = [];
+    const seenInjected: unknown[] = [];
+    const seenLinks: unknown[] = [];
+    let workingCalls = 0;
+
+    type Inner = NonNullable<HarnessOptions['telemetry']>;
+    const metrics: NonNullable<Inner['metrics']> = {
+      counter: () => ({ add() {} }),
+      upDownCounter: () => ({ add() {} }),
+      histogram: () => ({ record() {} }),
+    };
+    const makeInner = (tag: string): Inner => {
+      const inner: Inner = {
+        metrics,
+        propagation: {
+          inject: (context) => {
+            seenInjected.push(context);
+            return { traceparent: tag };
+          },
+          extract: (carrier) => makeInner(`extracted:${carrier?.traceparent ?? ''}`),
+        },
+        startSpan: (options, callback) => {
+          if (options.links) seenLinks.push(...options.links.map((l) => l.context));
+          const span: Parameters<typeof callback>[0] = {
+            metrics,
+            propagation: inner.propagation,
+            startSpan: (opts, cb) => inner.startSpan(opts, cb),
+            addLink: (link) => {
+              seenLinks.push(link.context);
+            },
+            addEvent() {},
+            setAttributes() {},
+            setStatus() {},
+          };
+          return Promise.resolve(callback(span));
+        },
+      };
+      return inner;
+    };
+
+    const rootInner = makeInner('root');
+    await actor.run(
+      'inv-telemetry',
+      async (ctx) => {
+        const trackedCtx: restate.ActorContext = {
+          ...ctx,
+          working: (fn) => {
+            workingCalls++;
+            return ctx.working(fn);
+          },
+        };
+        const wrapped = createTelemetry(trackedCtx, ctx.invocation.cancelSignal, rootInner);
+        expect(wrapped.metrics).toBe(metrics);
+        expect(wrapped.propagation).toBeDefined();
+
+        // inject unwraps the wrapped context before calling inner.propagation.inject
+        const carrier = wrapped.propagation!.inject(wrapped);
+        expect(carrier).toEqual({ traceparent: 'root' });
+        expect(seenInjected).toEqual([rootInner]);
+
+        // extract re-wraps the extracted context so model spans still keep-alive and record Restate spans
+        const extracted = wrapped.propagation!.extract(carrier);
+        expect(extracted.metrics).toBe(metrics);
+        await extracted.startSpan(
+          {
+            name: 'pi.ai.request',
+            attributes: { provider: 'teller', model: 'teller' },
+            links: [{ context: wrapped }],
+          },
+          async (span) => {
+            span.addLink({ context: extracted });
+            // inject on a wrapped span unwraps to the inner span
+            const spanCarrier = span.propagation!.inject(span);
+            expect(spanCarrier).toEqual({ traceparent: 'extracted:root' });
+          },
+        );
+      },
+      { spans: restateSpans },
+    ).result;
+
+    expect(workingCalls).toBe(1);
+    expect(restateSpans).toEqual([{ name: 'model teller/teller' }]);
+    // Links passed to inner received unwrapped contexts, not our wrapper objects
+    expect(seenLinks[0]).toBe(rootInner);
+    expect(seenLinks).toHaveLength(2);
+    expect(seenInjected).toHaveLength(2);
+    expect(seenInjected[1]).not.toBe(rootInner);
   });
 });

@@ -60,41 +60,39 @@ export const books = restate.actor({
 });
 ```
 
-In pi, read `callId` from the second argument and set `replay: 'safe'` so a cut-off tool call runs again under the same
-id:
+In pi, read `callId` from the second argument, use `restate.ctx` directly, and set `replay: 'safe'` so a cut-off tool
+call runs again under the same id:
 
 <!-- from: packages/examples/docs/pi-teller.ts#tool -->
 
 ```ts
-const transfer = (ctx: restate.ActorContext) =>
-  defineTool({
-    name: 'transfer',
-    description: 'Move an amount of money from one account to another.',
-    parameters: obj({ from: int(), to: int(), amount: int({ minimum: 1 }) }),
-    // A call a crash cut off runs again under the same call id.
-    replay: 'safe',
-    execute: async (move, { callId }) => {
-      // The actor's key and the call id: the same in every invocation that runs or resumes this call.
-      const idempotencyKey = `${ctx.key}:${callId}`;
-      const moved = await ctx.rpc(books, 'main', { idempotencyKey }).transfer(move);
-      return { output: [{ type: 'text', text: moved }] };
-    },
-  });
+const transfer = defineTool({
+  name: 'transfer',
+  description: 'Move an amount of money from one account to another.',
+  parameters: obj({ from: int(), to: int(), amount: int({ minimum: 1 }) }),
+  // A call a crash cut off runs again under the same call id.
+  replay: 'safe',
+  execute: async (move, { callId }) => {
+    // The actor's key and the call id: the same in every invocation that runs or resumes this call.
+    const idempotencyKey = `${restate.ctx.key}:${callId}`;
+    const moved = await restate.ctx.rpc(books, 'main', { idempotencyKey }).transfer(move);
+    return { output: [{ type: 'text', text: moved }] };
+  },
+});
 ```
 
-In LangGraph, read `config.toolCall.id` and retrieve `ctx` with `actorContext(config)`; a retry re-runs the tool call
-under that same id:
+In LangGraph, read `config.toolCall.id` and use `restate.ctx` directly; a retry re-runs the tool call under that same
+id:
 
 <!-- from: packages/examples/docs/langgraph-teller.ts#tool -->
 
 ```ts
 const transfer = tool(
   async (move, config) => {
-    const ctx = actorContext(config);
     if (!config.toolCall?.id) throw new Error('a tool call without an id');
     // The actor's key and the call id: the same in every invocation that runs or resumes this call.
-    const idempotencyKey = `${ctx.key}:${config.toolCall.id}`;
-    return ctx.rpc(books, 'main', { idempotencyKey }).transfer(move);
+    const idempotencyKey = `${restate.ctx.key}:${config.toolCall.id}`;
+    return restate.ctx.rpc(books, 'main', { idempotencyKey }).transfer(move);
   },
   {
     name: 'transfer',
@@ -105,13 +103,13 @@ const transfer = tool(
 ```
 
 In OpenCode, after a crash, OpenCode marks a cut-off tool call as interrupted and asks the model again, which emits a
-new call id if it retries the tool. Build the key from `ctx.invocation.id`, the tool name, and the explicit fields that
-identify the effect (rather than `JSON.stringify` of raw model input):
+new call id if it retries the tool. Build the key from `restate.ctx.invocation.id`, the tool name, and the explicit
+fields that identify the effect (rather than `JSON.stringify` of raw model input):
 
 <!-- from: packages/examples/docs/opencode-teller.ts#tool -->
 
 ```ts
-const transfer = (ctx: restate.ActorContext): Plugin.Plugin => ({
+const transfer: Plugin.Plugin = {
   id: 'teller.tools',
   async setup(plugin) {
     const reg = await plugin.tool.transform((editor) => {
@@ -124,15 +122,15 @@ const transfer = (ctx: restate.ActorContext): Plugin.Plugin => ({
         options: { codemode: false },
         execute: async (move) => {
           // Key by the invocation, tool name, and explicit effect fields: OpenCode gives a resumed call a new id.
-          const idempotencyKey = `${ctx.invocation.id}:transfer:${move.from}:${move.to}:${move.amount}`;
-          const moved = await ctx.rpc(books, 'main', { idempotencyKey }).transfer(move);
+          const idempotencyKey = `${restate.ctx.invocation.id}:transfer:${move.from}:${move.to}:${move.amount}`;
+          const moved = await restate.ctx.rpc(books, 'main', { idempotencyKey }).transfer(move);
           return { content: moved };
         },
       });
     });
     return () => reg.dispose();
   },
-});
+};
 ```
 
 Keying by effect fields has two trade-offs: two calls to the same tool with identical fields in one invocation
@@ -151,25 +149,24 @@ Because the model chooses the URL, these tools fetch only from the hosts listed 
 <!-- from: packages/examples/docs/tools-work.ts#pi -->
 
 ```ts
-const piReadPage = (ctx: restate.ActorContext) =>
-  defineTool({
-    name: 'read_page',
-    description: 'Read a web page.',
-    parameters: obj({ url: str() }),
-    replay: 'safe',
-    execute: async ({ url }, _api, context) => {
-      const target = URL.parse(url);
-      if (target?.protocol !== 'https:' || !HOSTS.has(target.hostname)) {
-        return { isError: true, output: [{ type: 'text', text: `Only https pages of ${[...HOSTS].join(', ')}.` }] };
-      }
-      // Keep the attempt alive while the tool does slow work of its own.
-      const text = await ctx.working(async () => {
-        const page = await fetch(target, { signal: context.abortSignal, redirect: 'error' });
-        return (await page.text()).slice(0, LIMIT);
-      });
-      return { output: [{ type: 'text', text }] };
-    },
-  });
+const piReadPage = defineTool({
+  name: 'read_page',
+  description: 'Read a web page.',
+  parameters: obj({ url: str() }),
+  replay: 'safe',
+  execute: async ({ url }, _api, context) => {
+    const target = URL.parse(url);
+    if (target?.protocol !== 'https:' || !HOSTS.has(target.hostname)) {
+      return { isError: true, output: [{ type: 'text', text: `Only https pages of ${[...HOSTS].join(', ')}.` }] };
+    }
+    // Keep the attempt alive while the tool does slow work of its own.
+    const text = await restate.ctx.working(async () => {
+      const page = await fetch(target, { signal: context.abortSignal, redirect: 'error' });
+      return (await page.text()).slice(0, LIMIT);
+    });
+    return { output: [{ type: 'text', text }] };
+  },
+});
 ```
 
 <!-- from: packages/examples/docs/tools-work.ts#langgraph -->
@@ -182,7 +179,7 @@ const langGraphReadPage = tool(
       return `Only https pages of ${[...HOSTS].join(', ')}.`;
     }
     // Keep the attempt alive while the tool does slow work of its own.
-    return actorContext(config).working(async () => {
+    return restate.ctx.working(async () => {
       const page = await fetch(target, { signal: config.signal, redirect: 'error' });
       return (await page.text()).slice(0, LIMIT);
     });
@@ -272,19 +269,18 @@ Await `decision` outside `ctx.working` so the turn suspends without holding a pr
 <!-- from: packages/examples/docs/tools-approval.ts#tool -->
 
 ```ts
-export const requestApproval = (ctx: restate.ActorContext) =>
-  defineTool({
-    name: 'request_approval',
-    description: 'Ask a supervisor to approve a transfer. Returns "approved" or "rejected: <why>".',
-    parameters: obj({ from: int(), to: int(), amount: int({ minimum: 1 }) }),
-    replay: 'safe',
-    execute: async (request, { callId }) => {
-      // One approval per tool call: the same key in every invocation that runs or resumes this call.
-      const key = `${ctx.key}:${callId}`;
-      const decision = await ctx.rpc(approvals, key, { idempotencyKey: key }).decision(request);
-      return { output: [{ type: 'text', text: decision }] };
-    },
-  });
+export const requestApproval = defineTool({
+  name: 'request_approval',
+  description: 'Ask a supervisor to approve a transfer. Returns "approved" or "rejected: <why>".',
+  parameters: obj({ from: int(), to: int(), amount: int({ minimum: 1 }) }),
+  replay: 'safe',
+  execute: async (request, { callId }) => {
+    // One approval per tool call: the same key in every invocation that runs or resumes this call.
+    const key = `${restate.ctx.key}:${callId}`;
+    const decision = await restate.ctx.rpc(approvals, key, { idempotencyKey: key }).decision(request);
+    return { output: [{ type: 'text', text: decision }] };
+  },
+});
 ```
 
 Each pending approval appears in Restate's invocations list as an open invocation of `approvals/<key>/decision`, and the
@@ -330,8 +326,10 @@ Cancellation aborts the signal that the framework passes to the tool. You do not
 | LangGraph | `signal` of the second argument (`config.signal`) | The turn ends at once; the tool runs on in the process.                                       |
 | OpenCode  | `signal` of the second argument (`{ signal }`)    | After OpenCode's ~5 s grace window, the turn ends cancelled; the tool runs on in the process. |
 
-A tool call scheduled after cancellation does not start: pi and OpenCode check the abort signal before each tool, and in
-LangGraph `actorContext(config)` throws once `config.signal` has aborted.
+A tool call scheduled after cancellation does not start: pi and OpenCode check the abort signal before each tool. In
+LangGraph, when no wait was pending at cancellation, the first `ctx.rpc` rejects with `CancelledError` before issuing,
+while a second `ctx.rpc` after catching it still issues ([limits](limits.md#langgraph)); check `config.signal?.aborted`
+before making a call that must not run after cancellation.
 
 ## A tool that throws
 
@@ -354,7 +352,7 @@ how each framework handles a tool call cut off by a crash, see [turns](turns.md#
 | Kept alive         | each model request; put slow tool work in `ctx.working`    | each model request; put slow tool work in `ctx.working` | each model step and each tool run                                                              |
 | Suspension         | plain `ctx.rpc` outside `ctx.working` suspends             | plain `ctx.rpc` outside `ctx.working` suspends          | tool runs stay alive; no suspension during tool runs                                           |
 | The call id        | `callId` of the second argument                            | `toolCall.id` of the second argument                    | new id if the model retries on resume; key by invocation, tool name and explicit effect fields |
-| The tool's `ctx`   | built per invocation and passed in `options.tools`         | `actorContext(config)` from the second argument         | `plugins: (ctx) => [...]`                                                                      |
+| The tool's `ctx`   | `restate.ctx` (or `tools: (ctx) => [...]`)                 | `restate.ctx`                                           | `restate.ctx` (or `plugins: (ctx) => [...]`)                                                   |
 | A tool that throws | an error result the model sees, a `TerminalError` included | `ToolNode`'s error message the model sees               | an error result the model sees                                                                 |
 
 ## Exactly

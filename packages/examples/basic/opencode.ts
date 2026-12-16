@@ -15,53 +15,51 @@
  *     # => [{"id":"inv_...","room":"Room A","date":"2026-12-18","time":"14:00"}]
  */
 import * as restate from '@restatedev/actors';
-import { ask, messages, type OpenCodeMessage, type OpenCodeOptions } from '@restatedev/agents/opencode';
+import { opencode, type OpenCodeMessage } from '@restatedev/agents/opencode';
 import type { Plugin } from '@opencode/plugin';
 import { z } from 'zod';
 
 const assistant = restate.actor({
   name: 'assistant',
   handlers: {
-    chat: (ctx, message: string) => ask(ctx, agentOptions, message),
-    // A handler, not a view: OpenCode runs migrations on startup, which a view's read-only database refuses.
-    history: async (ctx) => formatHistory(await messages(ctx, agentOptions)),
+    chat: (ctx, message: string) => agent.ask(ctx, message),
+    // A handler, not a view: once OpenCode's tables exist, booting OpenCode runs migrations, which a view refuses.
+    history: async (ctx) => formatHistory(await agent.messages(ctx)),
   },
 });
 
-const agentOptions: OpenCodeOptions = {
+const bookRoomPlugin: Plugin.Plugin = {
+  id: 'assistant.tools',
+  async setup(plugin) {
+    const registration = await plugin.tool.transform((editor) => {
+      // Remove OpenCode's built-in coding tools (bash, read, edit, ...).
+      for (const { id } of editor.list()) editor.remove(id);
+      editor.add({
+        name: 'book_room',
+        description: 'Book a meeting room for a date and time.',
+        input: z.object({ room: z.string(), date: z.string(), time: z.string() }),
+        options: { codemode: false },
+        execute: async (booking) => {
+          // OpenCode issues a new call id after a restart, so key by invocation, tool name, and effect fields.
+          const idempotencyKey = `${restate.ctx.invocation.id}:book_room:${booking.room}:${booking.date}:${booking.time}`;
+          const confirmation = await restate.ctx.rpc(bookings, 'office', { idempotencyKey }).book(booking);
+          return { content: confirmation };
+        },
+      });
+    });
+    return () => registration.dispose();
+  },
+};
+
+const agent = opencode({
   config: {
     default_agent: 'build',
     provider: { openai: { options: { apiKey: '{env:OPENAI_API_KEY}' } } },
   },
   model: { providerID: 'openai', id: 'gpt-6-sol' },
   agent: 'build',
-  plugins: (ctx) => [bookRoomPlugin(ctx)],
-};
-
-function bookRoomPlugin(ctx: restate.ActorContext): Plugin.Plugin {
-  return {
-    id: 'assistant.tools',
-    async setup(plugin) {
-      const registration = await plugin.tool.transform((editor) => {
-        // Remove OpenCode's built-in coding tools (bash, read, edit, ...).
-        for (const { id } of editor.list()) editor.remove(id);
-        editor.add({
-          name: 'book_room',
-          description: 'Book a meeting room for a date and time.',
-          input: z.object({ room: z.string(), date: z.string(), time: z.string() }),
-          options: { codemode: false },
-          execute: async (booking) => {
-            // OpenCode issues a new call id after a restart, so key by invocation, tool name, and effect fields.
-            const idempotencyKey = `${ctx.invocation.id}:book_room:${booking.room}:${booking.date}:${booking.time}`;
-            const confirmation = await ctx.rpc(bookings, 'office', { idempotencyKey }).book(booking);
-            return { content: confirmation };
-          },
-        });
-      });
-      return () => registration.dispose();
-    },
-  };
-}
+  plugins: [bookRoomPlugin],
+});
 
 type HistoryRow = { role: 'user' | 'assistant' | 'tool call'; text: string };
 

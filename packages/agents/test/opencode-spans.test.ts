@@ -6,7 +6,7 @@ import type { SessionMessage } from '@opencode/core/session/message';
 import type { Plugin } from '@opencode/plugin';
 import * as restate from '@restatedev/actors';
 import { database } from '@restatedev/actors/internal';
-import { ask, type OpenCodeOptions } from '@restatedev/agents/opencode';
+import { opencode } from '@restatedev/agents/opencode';
 import { bootOpenCode } from '../src/opencode/host.ts';
 import { SpanTracker } from '../src/opencode/spans.ts';
 import { beforeEach, describe, expect, it } from 'vitest';
@@ -48,14 +48,14 @@ function transferPlugin(ctx: restate.ActorContext, innerSpan = false): Plugin.Pl
   };
 }
 
-function optionsOf(ctx: restate.ActorContext, extra: Plugin.Plugin[] = [], innerSpan = false): OpenCodeOptions {
-  return {
+function agentOf(extra: Plugin.Plugin[] = [], innerSpan = false) {
+  return opencode({
     config: { default_agent: 'build' },
     model: MODEL,
     agent: 'build',
     fetch: scriptedFetch,
-    plugins: [scriptedPlugin, transferPlugin(ctx, innerSpan), ...extra],
-  };
+    plugins: (ctx) => [scriptedPlugin, transferPlugin(ctx, innerSpan), ...extra],
+  });
 }
 
 beforeEach(() => {
@@ -75,7 +75,7 @@ async function runObservedTurn(withSpans: boolean) {
   const answer = await actor.run(
     'inv1',
     async (ctx) => {
-      if (withSpans) return ask(ctx, optionsOf(ctx), 'Please move 5 from 1 to 2');
+      if (withSpans) return agentOf().ask(ctx, 'Please move 5 from 1 to 2');
       const host = await bootOpenCode(database(ctx.db, 'opencode'), {
         config: { default_agent: 'build' },
         fetch: scriptedFetch,
@@ -128,7 +128,7 @@ describe('OpenCode spans in a turn', () => {
     const spans: Span[] = [];
     const answer = await actor.run(
       'inv1',
-      (ctx) => ctx.span('outer', () => ask(ctx, optionsOf(ctx, [], true), 'Please move 5 from 1 to 2')),
+      (ctx) => ctx.span('outer', () => agentOf([], true).ask(ctx, 'Please move 5 from 1 to 2')),
       { spans },
     ).result;
     expect(answer).toBe('Done: moved 5');
@@ -181,7 +181,7 @@ describe('OpenCode spans in a turn', () => {
     };
     const { actor } = bankDyingIn(bank, []);
     const spans: Span[] = [];
-    const answer = await actor.run('inv1', (ctx) => ask(ctx, optionsOf(ctx, [fastRetry]), 'Hello'), { spans }).result;
+    const answer = await actor.run('inv1', (ctx) => agentOf([fastRetry]).ask(ctx, 'Hello'), { spans }).result;
     expect(answer).toBe('Recovered');
     expect(spans).toEqual([{ name: MODEL_SPAN, failure: `${longDetail.slice(0, 1000)}…` }, { name: MODEL_SPAN }]);
   }, 30_000);
@@ -198,7 +198,7 @@ describe('OpenCode spans in a turn', () => {
         });
       const actor = actorOf(bank, async () => undefined);
       const spans: Span[] = [];
-      const run = actor.run('inv1', (ctx) => ask(ctx, optionsOf(ctx), 'Hello'), { spans });
+      const run = actor.run('inv1', (ctx) => agentOf().ask(ctx, 'Hello'), { spans });
       await inModel.promise;
       run.cancel();
       await expect(run.result).rejects.toBeInstanceOf(restate.CancelledError);
@@ -233,22 +233,14 @@ describe('OpenCode spans in a turn', () => {
     };
     const actor = actorOf(bank, async () => undefined);
     const spans: Span[] = [];
-    const run = actor.run(
-      'inv1',
-      (ctx) =>
-        ask(
-          ctx,
-          {
-            config: { default_agent: 'build' },
-            model: MODEL,
-            agent: 'build',
-            fetch: scriptedFetch,
-            plugins: [scriptedPlugin, waitTool],
-          },
-          'Wait',
-        ),
-      { spans },
-    );
+    const waitAgent = opencode({
+      config: { default_agent: 'build' },
+      model: MODEL,
+      agent: 'build',
+      fetch: scriptedFetch,
+      plugins: [scriptedPlugin, waitTool],
+    });
+    const run = actor.run('inv1', (ctx) => waitAgent.ask(ctx, 'Wait'), { spans });
     await inTool.promise;
     run.cancel();
     await expect(run.result).rejects.toBeInstanceOf(restate.CancelledError);
@@ -269,7 +261,7 @@ describe('OpenCode spans in a turn', () => {
       });
     const actor = actorOf(bank, async () => undefined);
     const spans: Span[] = [];
-    const run = actor.run('inv1', (ctx) => ask(ctx, optionsOf(ctx), 'Hello'), { spans });
+    const run = actor.run('inv1', (ctx) => agentOf().ask(ctx, 'Hello'), { spans });
     await inModel.promise;
     run.kill();
     await run.result.catch(() => {});

@@ -32,9 +32,9 @@ for the limits that have one.
 
 ## pi
 
-- **`messages` writes pi's tables on a new key and cannot run in a view** (T-6). `SqliteStorage.open` runs its
-  migrations transaction every time it opens, creating tables if they are missing, which a view's read-only database
-  refuses. Today: read history in a handler, or record what a view needs in your own table.
+- **`messages` cannot run in a view once pi's tables exist** (T-6). On an unwritten key `messages` returns `[]` without
+  writing, but once pi's tables exist `SqliteStorage.open` runs its migrations transaction when opening, which a view's
+  read-only database refuses. Today: read history in a handler, or record what a view needs in your own table.
 - **A run left by a killed invocation, or by a cancellation `ask` did not observe, finishes on the next message**
   (T-12, C-7, C-8). If an invocation is killed mid-turn in Restate and never retried, pi finishes that left run when
   the next message is submitted, re-running any `replay: 'safe'` tool call under the same call id in the new
@@ -66,14 +66,15 @@ for the limits that have one.
   `settings: { compaction: { backgroundTokens: 0 } }` to compact only inside the turn.
 - **A conversation keeps the agent configuration it was created with** (A-46). The `agent` option applies only when a
   key's first `ask` creates the conversation; deploying a new model or instructions does not update keys that have
-  already chatted. Today: open pi's Harness on `openStorage(ctx.db)` and call `configure` on the root conversation
-  ([pi](../integrations/pi.md#the-agent-of-a-conversation)).
+  already chatted. Today: open a session with `await using session = await agent.open(ctx)` and call `configure` on
+  `await session.root()` ([pi](../integrations/pi.md#the-agent-of-a-conversation)).
 
 ## LangGraph
 
 - **A thread's storage grows with the full state of every step.** Like `@langchain/langgraph-checkpoint-sqlite`,
   `SqlCheckpointSaver` retains every checkpoint with its complete state, so storage grows with thread length. Today:
-  call `new SqlCheckpointSaver(ctx.db).deleteThread(threadId)` when a thread is no longer needed.
+  call `agent.deleteThread(ctx, threadId?)` (or `new SqlCheckpointSaver(ctx.db).deleteThread(threadId)`) when a thread
+  is no longer needed.
 - **A graph that removes the request's human message asks it again on retry** (T-21). `ask` detects a retry by looking
   for a message whose id matches the request id. Today: keep that message in the graph state throughout the run.
 - **A randomly generated request id turns a retry into a second turn** (T-3, T-21). The retry does not find the first
@@ -83,7 +84,7 @@ for the limits that have one.
   the request id of a turn that was cancelled or left by an invocation never retried, after another message has been
   added, returns the last message before that later message: either the user message itself (if stopped during a
   model request) or the synthetic error answer to its open tool call. Today: when such an id may come back, read the
-  thread with `messages(ctx.db)` and
+  thread with `agent.messages(ctx)` (or `messages(ctx)`) and
   check for an AI reply after the request message.
 - **A node that appends a `HumanMessage` is mistaken for the end of the turn** (T-21). Because `ask` delimits turns by
   human messages, a graph that appends a `HumanMessage` mid-run and crashes after it will not resume on retry; `ask`
@@ -100,20 +101,20 @@ for the limits that have one.
   tool call precedes the thread's last message, the synthetic error answer is placed after that last message rather
   than immediately after the tool call. Today: no workaround is needed.
 - **A second `ctx.rpc` made by a tool or node after a cancellation still issues** (S-19, C-5).
-  `actorContext(config)` throws if `config.signal` is already aborted, and when no call is pending at cancellation the
-  first `ctx.rpc` rejects before issuing. However, a tool or node that already held `ctx`, caught `CancelledError` (or
-  ran after a pending call took it), and makes a second `ctx.rpc` will issue that call and leave the callee running
-  after the turn ends cancelled (per runtime rule S-19). Today: check `config.signal?.aborted` before making a call
-  that must not run after cancellation.
+  When no call is pending at cancellation, the first `ctx.rpc` rejects before issuing. However, a tool or node that
+  caught `CancelledError` (or ran after a pending call took it) and makes a second `ctx.rpc` will issue that call and
+  leave the callee running after the turn ends cancelled (per runtime rule S-19). Today: check `config.signal?.aborted`
+  before making a call that must not run after cancellation.
 
 ## OpenCode
 
 - **A key keeps the `model` and `agent` from its first turn.** `options.model` and `options.agent` are applied when
   `ses_main` is created on a key's first `ask`; deploying or calling `ask` later with different values does not update
   existing keys.
-- **`messages()` runs OpenCode's migrations and must run in a handler** (T-6, T-44, A-53). Booting OpenCode runs its
-  SQLite migrations on the `opencode` database, so `messages(ctx, options)` fails in a read-only view. Today: call
-  `messages(ctx, options)` from a handler.
+- **`messages()` cannot run in a view once OpenCode's tables exist** (T-6, T-44, A-53). On an unwritten key `messages`
+  returns `[]` without writing, but once OpenCode's tables exist booting OpenCode runs its SQLite migrations on the
+  `opencode` database, which a view's read-only database refuses. Today: call `agent.messages(ctx)` (or `messages(ctx)`)
+  from a handler.
 - **A cut-off tool call is not re-run directly; the model decides whether to call it again** (T-41, U-9, U-10, A-56).
   OpenCode keeps model steps and tool runs alive, so tools do not suspend. After a crash, `SessionRestart` marks the
   cut-off call as interrupted, appends a synthetic restart notice, and makes one model request (`Tool.durable` and

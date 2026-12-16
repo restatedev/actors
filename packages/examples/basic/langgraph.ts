@@ -15,7 +15,7 @@
  *     # => [{"id":"inv_...","room":"Room A","date":"2026-12-18","time":"14:00"}]
  */
 import * as restate from '@restatedev/actors';
-import { actorContext, ask, messages, SqlCheckpointSaver } from '@restatedev/agents/langgraph';
+import { langgraph } from '@restatedev/agents/langgraph';
 import { AIMessage, type BaseMessage, HumanMessage } from '@langchain/core/messages';
 import { tool } from '@langchain/core/tools';
 import { MessagesAnnotation, StateGraph } from '@langchain/langgraph';
@@ -26,10 +26,10 @@ import { z } from 'zod';
 const assistant = restate.actor({
   name: 'assistant',
   handlers: {
-    chat: (ctx, message: string) => ask(ctx, agent, message),
+    chat: (ctx, message: string) => agent.ask(ctx, message),
   },
   views: {
-    history: async (ctx) => formatHistory(await messages(ctx.db)),
+    history: async (ctx) => formatHistory(await agent.messages(ctx)),
   },
 });
 
@@ -37,24 +37,24 @@ const model = new ChatOpenAI({ model: 'gpt-6-sol', useResponsesApi: true });
 const tools = [bookRoomTool()];
 const modelWithTools = model.bindTools(tools);
 
-const agent = new StateGraph(MessagesAnnotation)
-  .addNode('model', async (state) => ({ messages: [await modelWithTools.invoke(state.messages)] }))
-  .addNode('tools', new ToolNode(tools))
-  .addEdge('__start__', 'model')
-  .addConditionalEdges('model', toolsCondition)
-  .addEdge('tools', 'model')
-  .compile({ checkpointer: new SqlCheckpointSaver() });
+const agent = langgraph(
+  new StateGraph(MessagesAnnotation)
+    .addNode('model', async (state) => ({ messages: [await modelWithTools.invoke(state.messages)] }))
+    .addNode('tools', new ToolNode(tools))
+    .addEdge('__start__', 'model')
+    .addConditionalEdges('model', toolsCondition)
+    .addEdge('tools', 'model'),
+);
 
 function bookRoomTool() {
   return tool(
     async (booking, config) => {
-      const ctx = actorContext(config);
       if (!config.toolCall?.id) {
         throw new Error('Tool call is missing an id.');
       }
-      // ctx.key and toolCall.id stay the same on every retry and resumed turn, so bookings records each call once.
-      const idempotencyKey = `${ctx.key}:${config.toolCall.id}`;
-      return ctx.rpc(bookings, 'office', { idempotencyKey }).book(booking);
+      // restate.ctx.key and toolCall.id stay the same on every retry and resumed turn, so bookings records each call once.
+      const idempotencyKey = `${restate.ctx.key}:${config.toolCall.id}`;
+      return restate.ctx.rpc(bookings, 'office', { idempotencyKey }).book(booking);
     },
     {
       name: 'book_room',

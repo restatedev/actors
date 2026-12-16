@@ -104,15 +104,15 @@ writeFileSync(
 run('npm', ['install', '--no-audit', '--no-fund', '--loglevel=error'], { cwd: app });
 
 // A database opens through the addon, and the pi integration loads in an
-// actor, from the package's JavaScript: `ask`, `messages`, `openStorage`
-// and `spans` with a tool, as docs/integrations/pi.md configures it.
+// actor, from the package's JavaScript: `pi` and `messages`
+// with a tool, as docs/integrations/pi.md configures it.
 writeFileSync(
   join(app, 'agent.ts'),
   `import * as restate from '@restatedev/actors';
 import { createModels } from '@earendil-works/pi-ai/models';
 import { defineTool } from '@earendil-works/pi-durable';
 import { int, obj } from '@earendil-works/pi-schema';
-import { ask, messages, openStorage, spans, SqlDatabase } from '@restatedev/agents/pi';
+import { messages, pi } from '@restatedev/agents/pi';
 import { open } from '@restatedev/actors/internal';
 
 const values = new Map<string, Uint8Array>();
@@ -127,38 +127,45 @@ await db.execute('INSERT INTO t VALUES (42)');
 console.log(\`the addon runs SQL: \${JSON.stringify(await db.values('SELECT n FROM t'))}\`);
 await db.save();
 
-// A tool that reaches its invocation's ctx.
-const double = (ctx: restate.ActorContext) =>
-  defineTool({
-    name: 'double',
-    description: 'Doubles a number.',
-    parameters: obj({ n: int() }),
-    replay: 'safe',
-    execute: async ({ n }, { callId }) => ({ output: [{ type: 'text', text: \`\${2 * n} (\${ctx.key}:\${callId})\` }] }),
-  });
-const pi = (ctx: restate.ActorContext) => ({
+// A static tool that reaches its invocation's context via restate.ctx.
+const double = defineTool({
+  name: 'double',
+  description: 'Doubles a number.',
+  parameters: obj({ n: int() }),
+  replay: 'safe',
+  execute: async ({ n }, { callId }) => {
+    return { output: [{ type: 'text', text: \`\${2 * n} (\${restate.ctx.key}:\${callId})\` }] };
+  },
+});
+const runner = pi({
   models: createModels(),
   agent: { model: { provider: 'openai', modelId: 'gpt-6-sol' } },
-  tools: [double(ctx)],
+  tools: [double],
 });
 
-// pi's storage in the key's database, and a turn and the history through ask/messages.
+// Turns, history, and direct session access through pi().
 export const agent = restate.actor({
   name: 'agent',
   handlers: {
-    storage: async (ctx, message: string) => \`\${typeof (await openStorage(ctx.db))}: \${message}\`,
-    chat: (ctx, message: string) => ask(ctx, pi(ctx), message),
-    history: async (ctx) => (await messages(ctx, pi(ctx))).map((m) => m.role),
+    chat: (ctx, message: string) => runner.ask(ctx, message),
+    history: async (ctx) => (await runner.messages(ctx)).map((m) => m.role),
+    rawHistory: async (ctx) => (await messages(ctx)).map((m) => m.role),
+    inspect: async (ctx) => {
+      await using session = await runner.open(ctx);
+      return (await session.messages()).length;
+    },
   },
 });
-const loaded = [ask, messages, openStorage, spans, SqlDatabase].every((f) => typeof f === 'function');
+const loaded = [pi, messages].every((f) => typeof f === 'function');
 console.log(loaded && Object.keys(agent).length > 0 ? '@restatedev/agents/pi runs' : 'no pi integration');
 
-// Types, not run: the storage takes an actor's database, and \`tools\` gives pi tools.
+// Types, not run: a view's context cannot be passed to \`ask\` or \`messages\`, and \`tools\` requires pi tools.
 // @ts-expect-error
-export const wrong = () => openStorage(42);
+export const noAsk = (ctx: restate.ViewContext) => runner.ask(ctx, 'hi');
 // @ts-expect-error
-export const notTools = (ctx: restate.ActorContext) => ask(ctx, { models: createModels(), tools: [42] }, 'hi');
+export const noMessages = (ctx: restate.ViewContext) => messages(ctx);
+// @ts-expect-error
+export const notTools = () => pi({ models: createModels(), tools: [42] });
 `,
 );
 run(process.execPath, ['agent.ts'], { cwd: app });
@@ -286,13 +293,12 @@ import { tool } from '@langchain/core/tools';
 import { MessagesAnnotation, StateGraph } from '@langchain/langgraph';
 import { ToolNode, toolsCondition } from '@langchain/langgraph/prebuilt';
 import { z } from 'zod';
-import { ask, messages, runConfig, actorContext, SqlCheckpointSaver } from '@restatedev/agents/langgraph';
+import { langgraph, messages, SqlCheckpointSaver } from '@restatedev/agents/langgraph';
 
-// A tool and a graph compiled once at module scope; each invocation passes its ctx through ask() or runConfig().
+// A tool and a graph configured once at module scope; tools read restate.ctx directly.
 const double = tool(
   async ({ n }, config) => {
-    const ctx = actorContext(config);
-    return \`\${2 * n} (\${ctx.key}:\${config.toolCall?.id})\`;
+    return \`\${2 * n} (\${restate.ctx.key}:\${config.toolCall?.id})\`;
   },
   {
     name: 'double',
@@ -300,30 +306,34 @@ const double = tool(
     schema: z.object({ n: z.number() }),
   },
 );
-const app = new StateGraph(MessagesAnnotation)
-  .addNode('model', async () => ({ messages: [] }))
-  .addNode('tools', new ToolNode([double]))
-  .addEdge('__start__', 'model')
-  .addConditionalEdges('model', toolsCondition)
-  .addEdge('tools', 'model')
-  .compile({ checkpointer: new SqlCheckpointSaver() });
+const agent = langgraph(
+  new StateGraph(MessagesAnnotation)
+    .addNode('model', async () => ({ messages: [] }))
+    .addNode('tools', new ToolNode([double]))
+    .addEdge('__start__', 'model')
+    .addConditionalEdges('model', toolsCondition)
+    .addEdge('tools', 'model'),
+);
 
 export const teller = restate.actor({
   name: 'teller',
   handlers: {
-    chat: (ctx, message: string) => ask(ctx, app, message, { requestId: ctx.invocation.id }),
-    custom: (ctx) => ctx.working(() => app.invoke({ messages: [] }, runConfig(ctx))),
+    chat: (ctx, message: string) => agent.ask(ctx, message, { requestId: ctx.invocation.id }),
+    custom: async (ctx) => {
+      await using session = agent.open(ctx);
+      return await session.invoke({ messages: [] });
+    },
   },
   views: {
-    history: async (ctx) => (await messages(ctx.db)).map((m) => m.getType()),
+    history: async (ctx) => (await agent.messages(ctx)).map((m) => m.getType()),
   },
 });
-const loaded = [ask, messages, runConfig, actorContext, SqlCheckpointSaver].every((f) => typeof f === 'function');
+const loaded = [langgraph, messages, SqlCheckpointSaver].every((f) => typeof f === 'function');
 console.log(loaded && Object.keys(teller).length > 0 ? '@restatedev/agents/langgraph runs' : 'no LangGraph integration');
 
 // Types, not run: a view's context cannot be passed to \`ask\`.
 // @ts-expect-error
-export const noAsk = (ctx: restate.ViewContext) => ask(ctx, app, 'Hello');
+export const noAsk = (ctx: restate.ViewContext) => agent.ask(ctx, 'Hello');
 `,
 );
 run(process.execPath, ['langgraph.ts'], { cwd: app });
@@ -363,9 +373,9 @@ writeFileSync(
   `import * as restate from '@restatedev/actors';
 import type { Plugin } from '@opencode/plugin';
 import { z } from 'zod';
-import { ask, messages, type OpenCodeOptions } from '@restatedev/agents/opencode';
+import { messages, opencode } from '@restatedev/agents/opencode';
 
-const double = (ctx: restate.ActorContext): Plugin.Plugin => ({
+const double: Plugin.Plugin = {
   id: 'packaging.double',
   async setup(plugin) {
     const reg = await plugin.tool.transform((editor) => {
@@ -375,35 +385,40 @@ const double = (ctx: restate.ActorContext): Plugin.Plugin => ({
         description: 'Doubles a number.',
         input: z.object({ n: z.number() }),
         options: { codemode: false },
-        execute: async ({ n }) => ({ content: \`\${2 * n} (\${ctx.invocation.id})\` }),
+        execute: async ({ n }) => ({ content: \`\${2 * n} (\${restate.ctx.invocation.id})\` }),
       });
     });
     return () => reg.dispose();
   },
-});
+};
 
-const options: OpenCodeOptions = {
+const agent = opencode({
   config: { default_agent: 'build' },
   model: { providerID: 'openai', id: 'gpt-6-sol' },
   agent: 'build',
-  plugins: (ctx) => [double(ctx)],
-};
+  plugins: [double],
+});
 
 export const teller = restate.actor({
   name: 'opencode_teller',
   handlers: {
-    chat: (ctx, message: string) => ask(ctx, options, message, { requestId: ctx.invocation.id }),
-    history: async (ctx) => (await messages(ctx, options)).map((m) => m.type),
+    chat: (ctx, message: string) => agent.ask(ctx, message, { requestId: ctx.invocation.id }),
+    history: async (ctx) => (await agent.messages(ctx)).map((m) => m.type),
+    rawHistory: async (ctx) => (await messages(ctx)).map((m) => m.type),
+    inspect: async (ctx) => {
+      await using session = await agent.open(ctx);
+      return (await session.messages()).length;
+    },
   },
 });
-const loaded = [ask, messages].every((f) => typeof f === 'function');
+const loaded = [opencode, messages].every((f) => typeof f === 'function');
 console.log(loaded && Object.keys(teller).length > 0 ? '@restatedev/agents/opencode runs' : 'no OpenCode integration');
 
 // Types, not run: a view's context cannot be passed to \`ask\` or \`messages\`.
 // @ts-expect-error
-export const noAsk = (ctx: restate.ViewContext) => ask(ctx, options, 'Hello');
+export const noAsk = (ctx: restate.ViewContext) => agent.ask(ctx, 'Hello');
 // @ts-expect-error
-export const noMessages = (ctx: restate.ViewContext) => messages(ctx, options);
+export const noMessages = (ctx: restate.ViewContext) => messages(ctx);
 `,
 );
 run(process.execPath, ['opencode.ts'], { cwd: app });

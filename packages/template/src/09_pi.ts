@@ -7,9 +7,11 @@
  * database, so the assistant remembers what you said in the last message,
  * and its tool deposits into the user's wallet.
  *
- * `@restatedev/agents/pi` exports plain functions over pi's own storage on
- * `ctx.db`: `ask` runs a turn, `messages` reads the history, and `openStorage`
- * and `spans` let you open pi's Harness directly when you need more.
+ * `@restatedev/agents/pi` binds pi-durable to an actor's database (`ctx.db`):
+ * configure an agent once with `pi(...)`, run turns with `agent.ask(ctx, msg)`,
+ * read history with `agent.messages(ctx)`, open the wired Harness with
+ * `await using session = await agent.open(ctx)`, and reach the active
+ * invocation's context from static tools via `restate.ctx`.
  *
  * - pi's storage is the key's database. Each pi commit is an SQL transaction
  *   there, stored in order with everything else the handler does.
@@ -53,7 +55,7 @@ import { createModels } from '@earendil-works/pi-ai/models';
 import { openaiProvider } from '@earendil-works/pi-ai/providers/openai';
 import { defineTool } from '@earendil-works/pi-durable';
 import { int, obj } from '@earendil-works/pi-schema';
-import { ask, messages } from '@restatedev/agents/pi';
+import { pi } from '@restatedev/agents/pi';
 import { z } from 'zod';
 
 const balanceOf = async (db: restate.DatabaseReader) =>
@@ -88,33 +90,35 @@ const wallet = restate.actor({
   },
 });
 
-/** The assistant's tool: deposits into the user's wallet, through `ctx`. */
-const deposit = (ctx: restate.ActorContext) =>
-  defineTool({
-    name: 'deposit',
-    description: "Put an amount of money into the user's wallet.",
-    parameters: obj({ amount: int({ minimum: 1 }) }),
-    replay: 'safe',
-    execute: async ({ amount }, { callId }) => {
-      // The actor's key and the call id: the same in every invocation that runs or resumes this call.
-      const id = `${ctx.key}:${callId}`;
-      // Awaited outside ctx.working: Restate may suspend the invocation on the wallet call.
-      const balance = await ctx
-        .rpc(wallet, ctx.key, { idempotencyKey: id })
-        .deposit({ id, amount, note: 'from the assistant' });
-      return { output: [{ type: 'text', text: `deposited ${amount}; the balance is ${balance}` }] };
-    },
-  });
+/** The assistant's tool: deposits into the user's wallet, through `restate.ctx`. */
+const deposit = defineTool({
+  name: 'deposit',
+  description: "Put an amount of money into the user's wallet.",
+  parameters: obj({ amount: int({ minimum: 1 }) }),
+  replay: 'safe',
+  execute: async ({ amount }, { callId }) => {
+    // The actor's key and the call id: the same in every invocation that runs or resumes this call.
+    const id = `${restate.ctx.key}:${callId}`;
+    // Awaited outside ctx.working: Restate may suspend the invocation on the wallet call.
+    const balance = await restate.ctx
+      .rpc(wallet, restate.ctx.key, { idempotencyKey: id })
+      .deposit({ id, amount, note: 'from the assistant' });
+    return { output: [{ type: 'text', text: `deposited ${amount}; the balance is ${balance}` }] };
+  },
+});
 
 // The models pi may ask (OpenAI's, with OPENAI_API_KEY).
 const models = createModels();
 models.setProvider(openaiProvider());
 
-const agent = {
-  model: { provider: 'openai', modelId: 'gpt-6-sol' },
-  instructions: 'You look after a wallet. Answer briefly.',
-};
-const pi = (ctx: restate.ActorContext) => ({ models, agent, tools: [deposit(ctx)] });
+const agent = pi({
+  models,
+  agent: {
+    model: { provider: 'openai', modelId: 'gpt-6-sol' },
+    instructions: 'You look after a wallet. Answer briefly.',
+  },
+  tools: [deposit],
+});
 
 const Message = z.string().min(1);
 
@@ -122,10 +126,10 @@ const assistant = restate.actor({
   name: 'assistant',
   handlers: {
     // Once per invocation: a retry finds this message again, by the request's id.
-    chat: { input: restate.serde.schema(Message), handler: (ctx, message) => ask(ctx, pi(ctx), message) },
+    chat: { input: restate.serde.schema(Message), handler: (ctx, message) => agent.ask(ctx, message) },
     // Read-only: it resumes no work, and asks no model. pi's system prompt and the tools' results are left out.
     history: async (ctx) =>
-      (await messages(ctx, pi(ctx))).flatMap((m) => {
+      (await agent.messages(ctx)).flatMap((m) => {
         if (m.role === 'user') return [{ role: 'user', text: contentText(m.content, '') }];
         if (m.role !== 'assistant') return [];
         return m.content.flatMap((c) => {

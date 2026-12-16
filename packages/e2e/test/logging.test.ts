@@ -15,7 +15,7 @@ import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from '@ear
 import { contentText } from '@earendil-works/pi-ai/utils/text';
 import { defineTool } from '@earendil-works/pi-durable';
 import { obj } from '@earendil-works/pi-schema';
-import { ask as piAsk } from '@restatedev/agents/pi';
+import { pi } from '@restatedev/agents/pi';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { AIMessage, type BaseMessage } from '@langchain/core/messages';
 import type { ChatResult } from '@langchain/core/outputs';
@@ -23,7 +23,7 @@ import { tool } from '@langchain/core/tools';
 import { MessagesAnnotation, StateGraph } from '@langchain/langgraph';
 import { ToolNode, toolsCondition } from '@langchain/langgraph/prebuilt';
 import { z } from 'zod';
-import { ask as langgraphAsk, actorContext, SqlCheckpointSaver } from '@restatedev/agents/langgraph';
+import { langgraph } from '@restatedev/agents/langgraph';
 import {
   admin,
   attach,
@@ -94,7 +94,7 @@ function scripted() {
 
 /** pi with the tool `wait`, which awaits the call the test answers. */
 const piModels = scripted();
-const piOptions = (ctx: restate.ActorContext) => ({
+const piAgent = pi({
   models: piModels,
   agent: { model: { provider: 'logged', modelId: 'logged' } },
   tools: [
@@ -104,7 +104,7 @@ const piOptions = (ctx: restate.ActorContext) => ({
       parameters: obj({}),
       replay: 'safe',
       execute: async (_args, { callId }) => {
-        const answer = await wait(ctx, `${ctx.key}:${callId}`);
+        const answer = await wait(restate.ctx, `${restate.ctx.key}:${callId}`);
         return { output: [{ type: 'text' as const, text: answer }] };
       },
     }),
@@ -135,8 +135,7 @@ class Scripted extends BaseChatModel {
 const langgraphTools = [
   tool(
     async (_args, config) => {
-      const ctx = actorContext(config);
-      return wait(ctx, `${ctx.key}:${config.toolCall!.id}`);
+      return wait(restate.ctx, `${restate.ctx.key}:${config.toolCall!.id}`);
     },
     {
       name: 'wait',
@@ -146,13 +145,14 @@ const langgraphTools = [
   ),
 ];
 const langgraphModel = new Scripted({}).bindTools(langgraphTools);
-const langgraphApp = new StateGraph(MessagesAnnotation)
-  .addNode('model', async ({ messages }) => ({ messages: [await langgraphModel.invoke(messages)] }))
-  .addNode('tools', new ToolNode(langgraphTools))
-  .addEdge('__start__', 'model')
-  .addConditionalEdges('model', toolsCondition)
-  .addEdge('tools', 'model')
-  .compile({ checkpointer: new SqlCheckpointSaver() });
+const langgraphAgent = langgraph(
+  new StateGraph(MessagesAnnotation)
+    .addNode('model', async ({ messages }) => ({ messages: [await langgraphModel.invoke(messages)] }))
+    .addNode('tools', new ToolNode(langgraphTools))
+    .addEdge('__start__', 'model')
+    .addConditionalEdges('model', toolsCondition)
+    .addEdge('tools', 'model'),
+);
 
 const logged = restate.actor({
   name: 'Logged',
@@ -208,9 +208,9 @@ const logged = restate.actor({
       return `attempt ${ctx.invocation.attempt}`;
     },
     /** A pi turn whose tool awaits the call the test answers: suspends, then answers. */
-    chat: async (ctx: restate.ActorContext, message: string) => piAsk(ctx, piOptions(ctx), message),
+    chat: async (ctx: restate.ActorContext, message: string) => piAgent.ask(ctx, message),
     /** A LangGraph turn whose tool awaits the call the test answers: suspends, then answers. */
-    graph: async (ctx: restate.ActorContext, message: string) => langgraphAsk(ctx, langgraphApp, message),
+    graph: async (ctx: restate.ActorContext, message: string) => langgraphAgent.ask(ctx, message),
   },
 });
 

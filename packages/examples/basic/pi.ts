@@ -15,7 +15,7 @@
  *     # => [{"id":"inv_...","room":"Room A","date":"2026-12-18","time":"14:00"}]
  */
 import * as restate from '@restatedev/actors';
-import { ask, messages } from '@restatedev/agents/pi';
+import { pi } from '@restatedev/agents/pi';
 import { contentText, type Message } from '@earendil-works/pi-ai';
 import { createModels } from '@earendil-works/pi-ai/models';
 import { openaiProvider } from '@earendil-works/pi-ai/providers/openai';
@@ -25,31 +25,30 @@ import { obj, str } from '@earendil-works/pi-schema';
 const assistant = restate.actor({
   name: 'assistant',
   handlers: {
-    chat: (ctx, message: string) => ask(ctx, agentOptions(ctx), message),
+    chat: (ctx, message: string) => agent.ask(ctx, message),
     // A handler, not a view: pi runs migrations when opening storage, which a view's read-only database refuses.
-    history: async (ctx) => formatHistory(await messages(ctx, agentOptions(ctx))),
+    history: async (ctx) => formatHistory(await agent.messages(ctx)),
   },
 });
 
 const models = createModels();
 models.setProvider(openaiProvider());
 const model = { provider: 'openai', modelId: 'gpt-6-sol' };
-const agentOptions = (ctx: restate.ActorContext) => ({ models, agent: { model }, tools: [bookRoomTool(ctx)] });
 
-function bookRoomTool(ctx: restate.ActorContext) {
-  return defineTool({
-    name: 'book_room',
-    description: 'Book a meeting room for a date and time.',
-    parameters: obj({ room: str(), date: str(), time: str() }),
-    replay: 'safe',
-    execute: async (booking, { callId }) => {
-      // ctx.key and callId stay the same on every retry and resumed turn, so bookings records each call once.
-      const idempotencyKey = `${ctx.key}:${callId}`;
-      const confirmation = await ctx.rpc(bookings, 'office', { idempotencyKey }).book(booking);
-      return { output: [{ type: 'text', text: confirmation }] };
-    },
-  });
-}
+const bookRoomTool = defineTool({
+  name: 'book_room',
+  description: 'Book a meeting room for a date and time.',
+  parameters: obj({ room: str(), date: str(), time: str() }),
+  replay: 'safe',
+  execute: async (booking, { callId }) => {
+    // restate.ctx.key and callId stay the same on every retry and resumed turn, so bookings records each call once.
+    const idempotencyKey = `${restate.ctx.key}:${callId}`;
+    const confirmation = await restate.ctx.rpc(bookings, 'office', { idempotencyKey }).book(booking);
+    return { output: [{ type: 'text', text: confirmation }] };
+  },
+});
+
+const agent = pi({ models, agent: { model }, tools: [bookRoomTool] });
 
 type HistoryRow = { role: 'user' | 'assistant' | 'tool call'; text: string };
 

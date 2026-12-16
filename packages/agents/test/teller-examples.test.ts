@@ -11,15 +11,10 @@ import { contentText, type Message } from '@earendil-works/pi-ai';
 import { createModels } from '@earendil-works/pi-ai/models';
 import { int, obj, str } from '@earendil-works/pi-schema';
 import { defineTool } from '@earendil-works/pi-durable';
-import { ask, messages, actorContext, SqlCheckpointSaver } from '@restatedev/agents/langgraph';
-import {
-  ask as ocAsk,
-  messages as ocMessages,
-  type OpenCodeMessage,
-  type OpenCodeOptions,
-} from '@restatedev/agents/opencode';
+import { langgraph, messages } from '@restatedev/agents/langgraph';
+import { opencode, type OpenCodeMessage } from '@restatedev/agents/opencode';
 import type { Plugin } from '@opencode/plugin';
-import { ask as piAsk, messages as piMessages } from '@restatedev/agents/pi';
+import { pi } from '@restatedev/agents/pi';
 import { Teller } from './fakes/langgraph.ts';
 import {
   MODEL as OC_MODEL,
@@ -38,25 +33,23 @@ const books = restate.actor({
 
 const ORDER = { id: 'order-7', message: 'Please move 4 from 1 to 3' };
 
-const piTransfer = (ctx: restate.ActorContext) =>
-  defineTool({
-    name: 'transfer',
-    description: 'Move an amount of money from one account to another.',
-    parameters: obj({ from: int(), to: int(), amount: int({ minimum: 1 }) }),
-    replay: 'safe',
-    execute: async (move, { callId }) => {
-      const idempotencyKey = `${ctx.key}:${callId}`;
-      const moved = await ctx.rpc(books, 'main', { idempotencyKey }).transfer(move);
-      return { output: [{ type: 'text', text: moved }] };
-    },
-  });
+const piTransfer = defineTool({
+  name: 'transfer',
+  description: 'Move an amount of money from one account to another.',
+  parameters: obj({ from: int(), to: int(), amount: int({ minimum: 1 }) }),
+  replay: 'safe',
+  execute: async (move, { callId }) => {
+    const idempotencyKey = `${restate.ctx.key}:${callId}`;
+    const moved = await restate.ctx.rpc(books, 'main', { idempotencyKey }).transfer(move);
+    return { output: [{ type: 'text', text: moved }] };
+  },
+});
 
 const langgraphTransfer = tool(
   async (move, config) => {
-    const ctx = actorContext(config);
     if (!config.toolCall?.id) throw new Error('a tool call without an id');
-    const idempotencyKey = `${ctx.key}:${config.toolCall.id}`;
-    return ctx.rpc(books, 'main', { idempotencyKey }).transfer(move);
+    const idempotencyKey = `${restate.ctx.key}:${config.toolCall.id}`;
+    return restate.ctx.rpc(books, 'main', { idempotencyKey }).transfer(move);
   },
   {
     name: 'transfer',
@@ -77,13 +70,13 @@ describe("pi's teller (packages/examples/docs/pi-teller.ts)", () => {
         return teller(context);
       }),
     );
-    const pi = (ctx: restate.ActorContext) => ({
+    const tellerAgent = pi({
       models,
       agent: { model: { provider: 'teller', modelId: 'teller' } },
-      tools: [piTransfer(ctx)],
+      tools: [piTransfer],
     });
     const chatWithId = (ctx: restate.ActorContext, { id, message }: { id: string; message: string }) =>
-      piAsk(ctx, pi(ctx), message, { requestId: id });
+      tellerAgent.ask(ctx, message, { requestId: id });
     const { actor, calls } = bankDyingIn(bank, []);
     const first = await actor.run('inv1', (ctx) => chatWithId(ctx, ORDER)).result;
     const second = await actor.run('inv2', (ctx) => chatWithId(ctx, ORDER)).result;
@@ -91,7 +84,7 @@ describe("pi's teller (packages/examples/docs/pi-teller.ts)", () => {
     expect(second).toBe(first);
     expect(asked).toEqual(['Please move 4 from 1 to 3', 'moved 4']);
     expect(calls).toHaveLength(1);
-    const stored = await actor.run('read', (ctx) => piMessages(ctx, pi(ctx))).result;
+    const stored = await actor.run('read', (ctx) => tellerAgent.messages(ctx)).result;
     expect(stored.filter((m) => m.role === 'user' || m.role === 'assistant').length).toBeGreaterThanOrEqual(2);
   });
 });
@@ -111,20 +104,21 @@ class QuietTeller extends CountingTeller {
   }
 }
 
-const appOf = (model: Teller) => {
+const agentOf = (model: Teller) => {
   const tools = [langgraphTransfer];
   const bound = model.bindTools(tools);
-  return new StateGraph(MessagesAnnotation)
-    .addNode('model', async ({ messages: thread }) => ({ messages: [await bound.invoke(thread)] }))
-    .addNode('tools', new ToolNode(tools))
-    .addEdge('__start__', 'model')
-    .addConditionalEdges('model', toolsCondition)
-    .addEdge('tools', 'model')
-    .compile({ checkpointer: new SqlCheckpointSaver() });
+  return langgraph(
+    new StateGraph(MessagesAnnotation)
+      .addNode('model', async ({ messages: thread }) => ({ messages: [await bound.invoke(thread)] }))
+      .addNode('tools', new ToolNode(tools))
+      .addEdge('__start__', 'model')
+      .addConditionalEdges('model', toolsCondition)
+      .addEdge('tools', 'model'),
+  );
 };
 
 const history = async (ctx: restate.ViewContext) =>
-  (await messages(ctx.db)).flatMap((m) => {
+  (await messages(ctx)).flatMap((m) => {
     if (HumanMessage.isInstance(m)) return [{ role: 'user', text: m.text }];
     if (!AIMessage.isInstance(m)) return [];
     const rows = (m.tool_calls ?? []).map((call) => ({ role: 'tool call', text: call.name }));
@@ -137,9 +131,9 @@ describe("LangGraph's teller (packages/examples/docs/langgraph-teller.ts)", () =
 
   it('chatWithId, asked twice under one id by two invocations: one answer, one model turn, one transfer', async () => {
     const model = new CountingTeller({});
-    const app = appOf(model);
+    const agent = agentOf(model);
     const chatWithId = (ctx: restate.ActorContext, { id, message }: { id: string; message: string }) =>
-      ask(ctx, app, message, { requestId: id });
+      agent.ask(ctx, message, { requestId: id });
     const { actor, calls } = bankDyingIn(bank, []);
     const first = await actor.run('inv1', (ctx) => chatWithId(ctx, ORDER)).result;
     const second = await actor.run('inv2', (ctx) => chatWithId(ctx, ORDER)).result;
@@ -156,10 +150,10 @@ describe("LangGraph's teller (packages/examples/docs/langgraph-teller.ts)", () =
   });
 
   it('history: a row per tool call where the model said nothing, no empty rows, and no tool results', async () => {
-    const app = appOf(new QuietTeller({}));
+    const agent = agentOf(new QuietTeller({}));
     const { actor } = bankDyingIn(bank, []);
-    await actor.run('inv1', (ctx) => ask(ctx, app, 'Please move 5 from 1 to 2')).result;
-    const kept = await actor.read(async (ctx) => (await messages(ctx.db)).map((m) => [m.getType(), m.text]));
+    await actor.run('inv1', (ctx) => agent.ask(ctx, 'Please move 5 from 1 to 2')).result;
+    const kept = await actor.read(async (ctx) => (await agent.messages(ctx)).map((m) => [m.getType(), m.text]));
     expect(kept).toEqual([
       ['human', 'Please move 5 from 1 to 2'],
       ['ai', ''],
@@ -179,28 +173,26 @@ describe("LangGraph's teller (packages/examples/docs/langgraph-teller.ts)", () =
   });
 });
 
-function opencodeTransferPlugin(ctx: restate.ActorContext): Plugin.Plugin {
-  return {
-    id: 'teller.tools',
-    async setup(plugin) {
-      const reg = await plugin.tool.transform((editor) => {
-        for (const { id } of editor.list()) editor.remove(id);
-        editor.add({
-          name: 'transfer',
-          description: 'Move an amount of money from one account to another.',
-          input: z.object({ from: z.number(), to: z.number(), amount: z.number().min(1) }),
-          options: { codemode: false },
-          execute: async (move) => {
-            const idempotencyKey = `${ctx.invocation.id}:transfer:${move.from}:${move.to}:${move.amount}`;
-            const moved = await ctx.rpc(books, 'main', { idempotencyKey }).transfer(move);
-            return { content: moved };
-          },
-        });
+const opencodeTransferPlugin: Plugin.Plugin = {
+  id: 'teller.tools',
+  async setup(plugin) {
+    const reg = await plugin.tool.transform((editor) => {
+      for (const { id } of editor.list()) editor.remove(id);
+      editor.add({
+        name: 'transfer',
+        description: 'Move an amount of money from one account to another.',
+        input: z.object({ from: z.number(), to: z.number(), amount: z.number().min(1) }),
+        options: { codemode: false },
+        execute: async (move) => {
+          const idempotencyKey = `${restate.ctx.invocation.id}:transfer:${move.from}:${move.to}:${move.amount}`;
+          const moved = await restate.ctx.rpc(books, 'main', { idempotencyKey }).transfer(move);
+          return { content: moved };
+        },
       });
-      return () => reg.dispose();
-    },
-  };
-}
+    });
+    return () => reg.dispose();
+  },
+};
 
 function opencodeHistoryRows(all: OpenCodeMessage[]) {
   return all.flatMap((m) => {
@@ -215,13 +207,13 @@ function opencodeHistoryRows(all: OpenCodeMessage[]) {
 
 describe("OpenCode's teller (packages/examples/docs/opencode-teller.ts)", () => {
   const bank = restate.actor({ name: 'opencode_teller', handlers: {} });
-  const options: OpenCodeOptions = {
+  const agent = opencode({
     config: { default_agent: 'build' },
     model: OC_MODEL,
     agent: 'build',
     fetch: scriptedFetch,
-    plugins: (ctx) => [scriptedPlugin, opencodeTransferPlugin(ctx)],
-  };
+    plugins: [scriptedPlugin, opencodeTransferPlugin],
+  });
 
   it('chatWithId, asked twice under one id by two invocations: one answer, one model turn, one transfer', async () => {
     ocScript.requests.length = 0;
@@ -229,14 +221,14 @@ describe("OpenCode's teller (packages/examples/docs/opencode-teller.ts)", () => 
     ocScript.lead = undefined;
     ocScript.reply = ocTeller;
     const { actor, calls } = bankDyingIn(bank, []);
-    const first = await actor.run('inv1', (ctx) => ocAsk(ctx, options, ORDER.message, { requestId: ORDER.id })).result;
+    const first = await actor.run('inv1', (ctx) => agent.ask(ctx, ORDER.message, { requestId: ORDER.id })).result;
     const requestsAfterFirst = ocScript.requests.length;
-    const second = await actor.run('inv2', (ctx) => ocAsk(ctx, options, ORDER.message, { requestId: ORDER.id })).result;
+    const second = await actor.run('inv2', (ctx) => agent.ask(ctx, ORDER.message, { requestId: ORDER.id })).result;
     expect(first).toBe('Done: moved 4');
     expect(second).toBe(first);
     expect(ocScript.requests.length).toBe(requestsAfterFirst);
     expect(calls).toHaveLength(1);
-    const stored = await actor.run('read', (ctx) => ocMessages(ctx, options)).result;
+    const stored = await actor.run('read', (ctx) => agent.messages(ctx)).result;
     expect(opencodeHistoryRows(stored)).toEqual([
       { role: 'user', text: 'Please move 4 from 1 to 3' },
       { role: 'assistant', text: 'On it.' },
@@ -322,29 +314,26 @@ function formatOpenCodeHistory(session: readonly OpenCodeMessage[]): HistoryRow[
   return rows;
 }
 
-function piBookRoomTool(ctx: restate.ActorContext) {
-  return defineTool({
-    name: 'book_room',
-    description: 'Book a meeting room for a date and time.',
-    parameters: obj({ room: str(), date: str(), time: str() }),
-    replay: 'safe',
-    execute: async (booking, { callId }) => {
-      const idempotencyKey = `${ctx.key}:${callId}`;
-      const confirmation = await ctx.rpc(bookings, 'office', { idempotencyKey }).book(booking);
-      return { output: [{ type: 'text', text: confirmation }] };
-    },
-  });
-}
+const piBookRoomTool = defineTool({
+  name: 'book_room',
+  description: 'Book a meeting room for a date and time.',
+  parameters: obj({ room: str(), date: str(), time: str() }),
+  replay: 'safe',
+  execute: async (booking, { callId }) => {
+    const idempotencyKey = `${restate.ctx.key}:${callId}`;
+    const confirmation = await restate.ctx.rpc(bookings, 'office', { idempotencyKey }).book(booking);
+    return { output: [{ type: 'text', text: confirmation }] };
+  },
+});
 
 function langgraphBookRoomTool() {
   return tool(
     async (booking, config) => {
-      const ctx = actorContext(config);
       if (!config.toolCall?.id) {
         throw new Error('Tool call is missing an id.');
       }
-      const idempotencyKey = `${ctx.key}:${config.toolCall.id}`;
-      return ctx.rpc(bookings, 'office', { idempotencyKey }).book(booking);
+      const idempotencyKey = `${restate.ctx.key}:${config.toolCall.id}`;
+      return restate.ctx.rpc(bookings, 'office', { idempotencyKey }).book(booking);
     },
     {
       name: 'book_room',
@@ -354,28 +343,26 @@ function langgraphBookRoomTool() {
   );
 }
 
-function opencodeBookRoomPlugin(ctx: restate.ActorContext): Plugin.Plugin {
-  return {
-    id: 'assistant.tools',
-    async setup(plugin) {
-      const registration = await plugin.tool.transform((editor) => {
-        for (const { id } of editor.list()) editor.remove(id);
-        editor.add({
-          name: 'book_room',
-          description: 'Book a meeting room for a date and time.',
-          input: z.object({ room: z.string(), date: z.string(), time: z.string() }),
-          options: { codemode: false },
-          execute: async (booking) => {
-            const idempotencyKey = `${ctx.invocation.id}:book_room:${booking.room}:${booking.date}:${booking.time}`;
-            const confirmation = await ctx.rpc(bookings, 'office', { idempotencyKey }).book(booking);
-            return { content: confirmation };
-          },
-        });
+const opencodeBookRoomPlugin: Plugin.Plugin = {
+  id: 'assistant.tools',
+  async setup(plugin) {
+    const registration = await plugin.tool.transform((editor) => {
+      for (const { id } of editor.list()) editor.remove(id);
+      editor.add({
+        name: 'book_room',
+        description: 'Book a meeting room for a date and time.',
+        input: z.object({ room: z.string(), date: z.string(), time: z.string() }),
+        options: { codemode: false },
+        execute: async (booking) => {
+          const idempotencyKey = `${restate.ctx.invocation.id}:book_room:${booking.room}:${booking.date}:${booking.time}`;
+          const confirmation = await restate.ctx.rpc(bookings, 'office', { idempotencyKey }).book(booking);
+          return { content: confirmation };
+        },
       });
-      return () => registration.dispose();
-    },
-  };
-}
+    });
+    return () => registration.dispose();
+  },
+};
 
 class BookingModel extends Teller {
   override reply(thread: BaseMessage[]) {
@@ -404,10 +391,10 @@ describe('basic agent examples (packages/examples/basic/{pi,langgraph,opencode}.
         return callTools([['book_room', booking]]);
       }),
     );
-    const agentOptions = (ctx: restate.ActorContext) => ({
+    const agent = pi({
       models,
       agent: { model: { provider: 'assistant', modelId: 'assistant' } },
-      tools: [piBookRoomTool(ctx)],
+      tools: [piBookRoomTool],
     });
     const calls: Call[] = [];
     const actor = actorOf(
@@ -418,16 +405,14 @@ describe('basic agent examples (packages/examples/basic/{pi,langgraph,opencode}.
       },
       'alice',
     );
-    const answer = await actor.run('inv1', (ctx) => piAsk(ctx, agentOptions(ctx), 'Book room A on 2026-12-18 at 14:00'))
-      .result;
+    const answer = await actor.run('inv1', (ctx) => agent.ask(ctx, 'Book room A on 2026-12-18 at 14:00')).result;
     expect(answer).toBe(confirmation);
     expect(calls).toHaveLength(1);
     expect(calls[0]?.service).toBe('bookings');
     expect(calls[0]?.key).toBe('office');
     expect(calls[0]?.method).toBe('book');
     expect(calls[0]?.idempotencyKey).toMatch(/^alice:/);
-    const rows = await actor.run('read', async (ctx) => formatPiHistory(await piMessages(ctx, agentOptions(ctx))))
-      .result;
+    const rows = await actor.run('read', async (ctx) => formatPiHistory(await agent.messages(ctx))).result;
     expect(rows).toEqual([
       { role: 'user', text: 'Book room A on 2026-12-18 at 14:00' },
       { role: 'tool call', text: 'book_room' },
@@ -438,13 +423,14 @@ describe('basic agent examples (packages/examples/basic/{pi,langgraph,opencode}.
   it('LangGraph: book_room calls bookings with key and toolCall.id, and history reads in a view', async () => {
     const tools = [langgraphBookRoomTool()];
     const modelWithTools = new BookingModel({}).bindTools(tools);
-    const agent = new StateGraph(MessagesAnnotation)
-      .addNode('model', async (state) => ({ messages: [await modelWithTools.invoke(state.messages)] }))
-      .addNode('tools', new ToolNode(tools))
-      .addEdge('__start__', 'model')
-      .addConditionalEdges('model', toolsCondition)
-      .addEdge('tools', 'model')
-      .compile({ checkpointer: new SqlCheckpointSaver() });
+    const agent = langgraph(
+      new StateGraph(MessagesAnnotation)
+        .addNode('model', async (state) => ({ messages: [await modelWithTools.invoke(state.messages)] }))
+        .addNode('tools', new ToolNode(tools))
+        .addEdge('__start__', 'model')
+        .addConditionalEdges('model', toolsCondition)
+        .addEdge('tools', 'model'),
+    );
     const calls: Call[] = [];
     const actor = actorOf(
       assistant,
@@ -454,12 +440,12 @@ describe('basic agent examples (packages/examples/basic/{pi,langgraph,opencode}.
       },
       'alice',
     );
-    const answer = await actor.run('inv1', (ctx) => ask(ctx, agent, 'Book room A on 2026-12-18 at 14:00')).result;
+    const answer = await actor.run('inv1', (ctx) => agent.ask(ctx, 'Book room A on 2026-12-18 at 14:00')).result;
     expect(answer).toBe(confirmation);
     expect(calls).toEqual([
       { service: 'bookings', method: 'book', key: 'office', parameter: booking, idempotencyKey: 'alice:call_book_1' },
     ]);
-    const rows = await actor.read(async (ctx) => formatLangGraphHistory(await messages(ctx.db)));
+    const rows = await actor.read(async (ctx) => formatLangGraphHistory(await agent.messages(ctx)));
     expect(rows).toEqual([
       { role: 'user', text: 'Book room A on 2026-12-18 at 14:00' },
       { role: 'tool call', text: 'book_room' },
@@ -476,13 +462,13 @@ describe('basic agent examples (packages/examples/basic/{pi,langgraph,opencode}.
       if (last.role === 'tool') return { text: confirmation };
       return { call: { id: 'call_oc_1', name: 'book_room', input: booking } };
     };
-    const agentOptions: OpenCodeOptions = {
+    const agent = opencode({
       config: { default_agent: 'build' },
       model: OC_MODEL,
       agent: 'build',
       fetch: scriptedFetch,
-      plugins: (ctx) => [scriptedPlugin, opencodeBookRoomPlugin(ctx)],
-    };
+      plugins: [scriptedPlugin, opencodeBookRoomPlugin],
+    });
     const calls: Call[] = [];
     const actor = actorOf(
       assistant,
@@ -492,8 +478,7 @@ describe('basic agent examples (packages/examples/basic/{pi,langgraph,opencode}.
       },
       'alice',
     );
-    const answer = await actor.run('inv1', (ctx) => ocAsk(ctx, agentOptions, 'Book room A on 2026-12-18 at 14:00'))
-      .result;
+    const answer = await actor.run('inv1', (ctx) => agent.ask(ctx, 'Book room A on 2026-12-18 at 14:00')).result;
     expect(answer).toBe(confirmation);
     expect(ocScript.requests[0]?.tools).toContain('book_room');
     expect(ocScript.requests[0]?.tools).not.toContain('bash');
@@ -507,7 +492,7 @@ describe('basic agent examples (packages/examples/basic/{pi,langgraph,opencode}.
         idempotencyKey: 'inv1:book_room:Room A:2026-12-18:14:00',
       },
     ]);
-    const stored = await actor.run('read', (ctx) => ocMessages(ctx, agentOptions)).result;
+    const stored = await actor.run('read', (ctx) => agent.messages(ctx)).result;
     expect(formatOpenCodeHistory(stored)).toEqual([
       { role: 'user', text: 'Book room A on 2026-12-18 at 14:00' },
       { role: 'tool call', text: 'book_room' },

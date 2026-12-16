@@ -5,7 +5,7 @@ import { APICallError } from '@ai-sdk/provider';
 import type { Plugin } from '@opencode/plugin';
 import * as restate from '@restatedev/actors';
 import { goAway } from '@restatedev/actors/internal';
-import { ask, messages, type OpenCodeOptions } from '@restatedev/agents/opencode';
+import { opencode } from '@restatedev/agents/opencode';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { CONTINUE, MODEL, script, scriptedFetch, scriptedPlugin, textOf } from '../../agents/test/fakes/opencode.ts';
@@ -13,12 +13,13 @@ import { attach, type Event, events, held, outcomes, resolveAwakeable, send, ser
 
 const FAILS = 'the scripted model rejects this request (400 Bad Request)';
 const bySku = z.object({ sku: z.string() });
-const baseOptions: OpenCodeOptions = {
+const spanAgent = opencode({
   config: { default_agent: 'build' },
   model: MODEL,
   agent: 'build',
   fetch: scriptedFetch,
-};
+  plugins: (ctx) => [scriptedPlugin, toolsOf(ctx)],
+});
 
 const spanStock = restate.actor({
   name: 'OpenCodeSpanStock',
@@ -106,9 +107,9 @@ const openCodeSpans = restate.actor({
         if ((mode === 'broken' || mode === 'wait') && toolResults === 0) return toolCall(mode);
         return { text: `answered after ${toolResults} tool results` };
       };
-      return ask(ctx, { ...baseOptions, plugins: [scriptedPlugin, toolsOf(ctx)] }, message);
+      return spanAgent.ask(ctx, message);
     },
-    history: async (ctx: restate.ActorContext) => (await messages(ctx, baseOptions)).map((m) => m.type),
+    history: async (ctx: restate.ActorContext) => (await spanAgent.messages(ctx)).map((m) => m.type),
   },
 });
 

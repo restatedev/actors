@@ -65,48 +65,47 @@ assumes of Restate, the frameworks and you is specified in
 
 Example: [`basic/pi.ts`](../examples/basic/pi.ts).
 
-`@restatedev/agents/pi` exports five things: `SqlDatabase`, `openStorage`, `ask`, `messages`, and `spans` (plus the `PiOptions` and `AskOptions` types).
+`@restatedev/agents/pi` exports two functions: `pi` and `messages` (plus the `PiOptions`, `PiAgent`, `PiSession`, and `AskOptions` types). Tools defined at module scope read the active invocation's context directly through `restate.ctx`.
 
 ```ts
-const agentOptions = (ctx: restate.ActorContext) => ({ models, agent: { model }, tools: [bookRoomTool(ctx)] });
+const agent = pi({ models, agent: { model }, tools: [bookRoomTool] });
 
 handlers: {
-  chat: (ctx, message: string) => ask(ctx, agentOptions(ctx), message),
-  history: (ctx) => messages(ctx, agentOptions(ctx)),
+  chat: (ctx, message: string) => agent.ask(ctx, message),
+  history: (ctx) => agent.messages(ctx),
 },
 ```
 
-- `new SqlDatabase(ctx.db)`: pi-durable's `SqliteDatabase` facade over `ctx.db`; each pi transaction is one database transaction and `close()` is a no-op.
-- `openStorage(ctx.db, prefix?)`: opens pi-durable's `SqliteStorage` over `SqlDatabase` under its own table prefix (`restate_pi_` by default).
-- `ask(ctx, options, message, { requestId? }?)`: runs one retry-safe turn on pi's root conversation, keeping each model request alive in `ctx.working`, installing `options.tools` as the extension `tools`, passing `restartLimit: Infinity` and `afterFailedRun: 'continue'` unless `options.settings` sets them, and observing spans with `spans(ctx, ctx.invocation.cancelSignal)`. `requestId` defaults to `ctx.invocation.id`. On a cancellation `ask` calls `Conversation.abort()` so pi stores its abort and the turn ends cancelled; at an attempt's end it closes the Harness without aborting the conversation so the next attempt resumes it. A turn pi ends unanswered rejects with a `TerminalError` naming pi's reason only (`unanswered: <reason>`).
-- `messages(ctx, options)`: reads the root conversation's messages (`[]` before its first turn) through a read-only Harness (`readOnly: true`) and closes it. Read in a handler, not a view: pi's `SqliteStorage.open` runs its migrations transaction on open, which a view's read-only database refuses.
-- `spans(ctx, signal?)`: a `TelemetryContext` adapter that observes pi's model requests (`model` with the provider and model id) and tool calls (`tool` with the tool name) as `ctx.span`s, ending failed steps with the error or `aborted` on cancellation.
-
-For pi's own Harness beyond one turn (such as `root.configure`), open `Harness.open(await openStorage(ctx.db), ...)` directly ([pi](../../docs/integrations/pi.md#the-agent-of-a-conversation)).
+- `pi(options)`: configures a pi-durable agent once at module scope, returning `{ ask, open, messages }`. `options` accepts pi's `Harness.open` options (excluding `registry` and `readOnly`), plus `tools` (static or `(ctx) => [...]`, installed as the extension `tools`), `extensions` (static or `(ctx) => [...]`), `agent`, and `prefix` (`'restate_pi_'` by default). Defaults `restartLimit: Infinity` and `afterFailedRun: 'continue'` unless `options.settings` overrides them, keeps each model request alive in `ctx.working`, guards tools against cancellation, and records `model <provider>/<model>` and `tool <name>` spans (composing with any caller-supplied `telemetry`).
+- `agent.ask(ctx, message, { requestId? }?)`: runs one retry-safe turn on pi's root conversation (`message` is any pi `UserInput`, `requestId` defaults to `ctx.invocation.id`). On a cancellation `ask` calls `Conversation.abort()` so pi stores its abort and the turn ends cancelled; at an attempt's end it closes the Harness without aborting the conversation so the next attempt resumes it. A turn pi ends unanswered rejects with a `TerminalError` naming pi's reason only (`unanswered: <reason>`).
+- `await using session = await agent.open(ctx)`: opens a scoped, Restate-wired `PiSession` (`harness`, `context`, `root()`, `ask()`, `messages()`, `close()`) with keep-alive, spans, tool guards, and cancellation/attempt-end cleanup active — for multi-turn handlers or direct `Harness`/`Conversation` operations like `root.configure()`, `root.compact()`, `root.reset()`, or `root.fork()`.
+- `agent.messages(ctx)` / `messages(ctx, { prefix? }?)`: reads the root conversation's messages (`[]` before its first turn, without writing on an empty key) through a read-only Harness (`readOnly: true`) and closes it. Read in a handler, not a view: once pi's tables exist, `SqliteStorage.open` runs its migrations transaction on open, which a view's read-only database refuses.
 
 ## LangGraph
 
 Example: [`basic/langgraph.ts`](../examples/basic/langgraph.ts).
 
-`@restatedev/agents/langgraph` exports five things: `SqlCheckpointSaver`, `ask`, `messages`, `runConfig`, and `actorContext` (plus the `AskOptions` type).
+`@restatedev/agents/langgraph` exports three values: `langgraph`, `messages`, and `SqlCheckpointSaver` (plus `LangGraphOptions`, `LangGraphAgent`, `LangGraphSession`, `AskOptions`, `OpenOptions`, `CompiledGraphLike`, and `CompilableGraph` types). Tools and nodes defined at module scope read the active invocation's context directly through `restate.ctx`.
 
 ```ts
-const app = graph.compile({ checkpointer: new SqlCheckpointSaver() });
+const agent = langgraph(graph);
 
-handlers: { chat: (ctx, message: string) => ask(ctx, app, message) },
-views:    { history: (ctx) => messages(ctx.db) },
+handlers: { chat: (ctx, message: string) => agent.ask(ctx, message) },
+views:    { history: (ctx) => agent.messages(ctx) },
 ```
 
-- `new SqlCheckpointSaver(db?, serde?)`: LangGraph checkpointer backed by the run's `ctx.db` (tables `langgraph_checkpoints` and `langgraph_writes`), ported from `@langchain/langgraph-checkpoint-sqlite`. Pass no database when compiling a graph once at module scope — `ask` and `runConfig` supply the invocation's database through LangGraph's run config. Pass an explicit `ctx.db` for calls that carry no run (`messages` or `deleteThread(threadId)`). Tables are created on first write in a handler; a view creates nothing and reads an unwritten thread as empty. Every checkpoint is kept; call `new SqlCheckpointSaver(ctx.db).deleteThread(threadId)` to drop a thread.
-- `ask(ctx, app, message, { requestId?, thread? }?)`: runs one retry-safe turn with `runConfig(ctx, { thread })`, keeping each model request alive in `ctx.working`. `requestId` defaults to `ctx.invocation.id` and `thread` to `'main'`. On a retry, `ask` finds its message by id, resumes a cut-off last message (`invoke(null, …)`), or returns the stored answer without running. A new message goes in after an error answer to each tool call a cut-off turn left open. LangGraph's `GraphRecursionError`, `InvalidUpdateError`, `EmptyInputError`, LangChain's `ContextOverflowError`, and any model request refusal carrying an HTTP 4xx status other than 408, 409, 425 and 429 (on itself or along its `cause` chain) are rethrown as a `TerminalError` naming the error or status only.
-- `messages(ctx.db, thread?)`: reads the thread's latest checkpoint directly from the database in a handler or a view, returning its messages (`[]` for a thread never written) without writing or compiling a graph.
-- `runConfig(ctx, { thread?, signal? }?)`: returns the run config for a compiled graph: `thread_id`, the invocation's `ActorContext` (under a private symbol key in `configurable`, never copied into checkpoints or metadata), `durability: 'sync'`, `signal` (default `ctx.invocation.cancelSignal`), and a callback handler that keeps each model request alive in `ctx.working` and records model requests (`model` with the provider and model name), tool calls (`tool <name>`), and nodes (`node <name>`) as `ctx.span`s.
-- `actorContext(config)`: returns the current invocation's `ActorContext` from the run config handed to a tool or node (throwing an `Error` if the run was not started with `ask` or `runConfig`).
+- `langgraph(graphOrApp, { thread?, serde? }?)`: configures a LangGraph agent once at module scope, returning `{ app, ask, open, messages, deleteThread }`. If `graphOrApp` is an uncompiled graph (e.g. a `StateGraph`), `langgraph` compiles it with `new SqlCheckpointSaver(undefined, serde)`; if it is already compiled (e.g. `createReactAgent({ llm, tools, checkpointer: new SqlCheckpointSaver() })`), it wraps it directly.
+- `agent.ask(ctx, message, { requestId?, thread?, config? }?)`: runs one retry-safe turn, keeping each model request alive in `ctx.working` and recording node, model, and tool spans. `requestId` defaults to `ctx.invocation.id` and `thread` to `options.thread ?? 'main'`. On a retry, `ask` finds its message by id, resumes a cut-off last message (`invoke(null, …)`), or returns the stored answer without running. A new message goes in after an error answer to each tool call a cut-off turn left open. LangGraph's `GraphRecursionError`, `InvalidUpdateError`, `EmptyInputError`, LangChain's `ContextOverflowError`, and any model request refusal carrying an HTTP 4xx status other than 408, 409, 425 and 429 (on itself or along its `cause` chain) are rethrown as a `TerminalError` naming the error or status only.
+- `await using session = agent.open(ctx, { thread?, signal?, config? }?)`: opens a scoped, Restate-wired `LangGraphSession` (`app`, `config`, `ask`, `invoke`, `getState`, `close`) with `durability: 'sync'`, `ctx` attached under a private symbol key (never persisted in checkpoints or metadata), `signal` (default `ctx.invocation.cancelSignal`), and step spans that close cleanly when the block exits.
+- `agent.messages(ctx, thread?)` / `messages(ctxOrDb, thread?)`: reads the thread's latest checkpoint directly from the database in a handler or a view, returning its messages (`[]` for a thread never written) without writing or compiling a graph.
+- `agent.deleteThread(ctx, thread?)`: drops all stored checkpoints and pending writes for a thread.
+- `new SqlCheckpointSaver(db?, serde?)`: LangGraph checkpointer backed by `ctx.db` (tables `langgraph_checkpoints` and `langgraph_writes`), exported for prebuilt constructors like `createReactAgent` or direct checkpointer calls.
 
-For your own `invoke` or `stream`, pass `runConfig(ctx)`:
+For your own `invoke` or `stream`, open a scoped session:
 
 ```ts
-await app.invoke(input, runConfig(ctx));
+await using session = agent.open(ctx);
+await session.invoke(input);
 ```
 
 A tool that awaits a plain `ctx.rpc` outside `ctx.working` lets the invocation suspend on the call; wrap slow work of a tool's own in `ctx.working`.
@@ -115,27 +114,29 @@ A tool that awaits a plain `ctx.rpc` outside `ctx.working` lets the invocation s
 
 Example: [`basic/opencode.ts`](../examples/basic/opencode.ts). Guide: [`docs/integrations/opencode.md`](../../docs/integrations/opencode.md).
 
-`@restatedev/agents/opencode` exports two functions (`ask`, `messages`) and three types (`OpenCodeOptions`, `AskOptions`, `OpenCodeMessage`).
+`@restatedev/agents/opencode` exports two functions (`opencode`, `messages`) and five types (`OpenCodeOptions`, `OpenCodeAgent`, `OpenCodeSession`, `AskOptions`, `OpenCodeMessage`).
 
 ```ts
-const agentOptions: OpenCodeOptions = {
+const agent = opencode({
   config: {
     default_agent: 'build',
     provider: { openai: { options: { apiKey: '{env:OPENAI_API_KEY}' } } },
   },
   model: { providerID: 'openai', id: 'gpt-6-sol' },
   agent: 'build',
-  plugins: (ctx) => [bookRoomPlugin(ctx)],
-};
+  plugins: [bookRoomPlugin],
+});
 
 handlers: {
-  chat: (ctx, message: string) => ask(ctx, agentOptions, message),
-  history: (ctx) => messages(ctx, agentOptions),
+  chat: (ctx, message: string) => agent.ask(ctx, message),
+  history: (ctx) => agent.messages(ctx),
 },
 ```
 
-- `ask(ctx, options, message, { requestId? }?)`: runs one retry-safe OpenCode turn, keeping each model step and tool run alive in `ctx.working`, booting a fresh embedded OpenCode host over the key's `opencode` database (`ses_main`), sweeping interrupted turns with `SessionRestart` (`maxAttempts: Infinity`), recording model steps and tool calls as `ctx.span`s, and tearing down the host before returning. `requestId` defaults to `ctx.invocation.id` (stored as `msg_${requestId}`). On a cancellation `ask` interrupts the session (or, when the attempt starts cancelled, marks any claimed turn interrupted and releases its claim without asking the model); at an attempt's end it closes the host without interrupting so the next attempt resumes the turn. Failed turns reject with `TerminalError("unanswered: <outcome>")`, with provider details on the step's span.
-- `messages(ctx, options)`: returns the session's stored `OpenCodeMessage[]` (`SessionMessage.Info[]`) in ascending order (`[]` before the first turn), without running `SessionRestart.sweep()`. Runs in a handler (not a view) because booting OpenCode runs its SQLite migrations.
+- `opencode(options?)`: configures an OpenCode agent once at module scope, returning `{ ask, open, messages }`.
+- `agent.ask(ctx, message, { requestId? }?)`: runs one retry-safe OpenCode turn, keeping each model step and tool run alive in `ctx.working`, booting an embedded OpenCode host over the key's `opencode` database (`ses_main`), sweeping interrupted turns with `SessionRestart` (`maxAttempts: Infinity`), recording model steps and tool calls as `ctx.span`s, and tearing down the host before returning. `requestId` defaults to `ctx.invocation.id` (stored as `msg_${requestId}`). On a cancellation `ask` interrupts the session (or, when the attempt starts cancelled, marks any claimed turn interrupted and releases its claim without asking the model); at an attempt's end it closes the host without interrupting so the next attempt resumes the turn. Failed turns reject with `TerminalError("unanswered: <outcome>")`, with provider details on the step's span.
+- `await using session = await agent.open(ctx)`: boots a scoped, Restate-wired `OpenCodeSession` (`session`, `ask`, `messages`, `close`) — for multi-turn handlers that share one booted host or direct access to OpenCode's `Session.Interface`.
+- `agent.messages(ctx)` / `messages(ctx, options?)`: returns the session's stored `OpenCodeMessage[]` (`SessionMessage.Info[]`) in ascending order (`[]` before the first turn, without booting or writing on an empty key), without running `SessionRestart.sweep()`. Runs in a handler (not a view) because once tables exist, booting OpenCode runs its SQLite migrations.
 - Discovery of host config, instructions, skills and auth files is unconditionally off, and OpenCode's environment prompt block is omitted ([what OpenCode is shown of the machine](../../docs/integrations/opencode.md#what-opencode-is-shown-of-the-machine)).
 - After a crash, OpenCode marks a cut-off tool call interrupted and makes one model request after the resume; whether the model calls the tool again (under a new call id) or answers without knowing the tool's result is the model's choice. Key tool calls by `ctx.invocation.id`, tool name, and explicit effect fields ([tools](../../docs/integrations/opencode.md#tools)).
 
