@@ -27,26 +27,25 @@ This repository has two libraries:
 
 ## An actor
 
-Define an actor with `restate.actor` and serve it with `restate.serve`. The smallest actor is a name and a handler
-([`01_actor.ts`](packages/template/src/01_actor.ts), the tutorial's first lesson):
+Define an actor with `restate.actor` and serve it with `restate.serve`. The smallest actor is a name and a handler:
 
 ```ts
 import * as restate from '@restatedev/actors';
 
-const wallet = restate.actor({
-  name: 'wallet',
+const greeter = restate.actor({
+  name: 'greeter',
   handlers: {
-    // `ctx.key` is the key the request was sent to: the wallet's owner.
-    hello: async (ctx) => `Hello, ${ctx.key}!`,
+    greet: async (ctx) => `Hello, ${ctx.key}!`,
   },
 });
 
-await restate.serve(wallet);
+await restate.serve(greeter);
 ```
 
 `restate.serve` listens on port 9080 (or `PORT`) and serves actors beside regular Restate services, virtual objects, and
-workflows. You call the actor through Restate, by key: `curl localhost:8080/wallet/alice/hello` answers
-`"Hello, alice!"`, and `wallet/bob` is another instance of the same actor.
+workflows. You call the actor through Restate, by key: `curl localhost:8080/greeter/alice/greet` answers
+`"Hello, alice!"`. `ctx.key` is the key the request was sent to, and `greeter/bob` is another instance of the same
+actor.
 
 Every key also has a database, `ctx.db`. An actor that uses it lists the statements that create its tables in `schema`.
 This one keeps notes per user ([`basic/notes.ts`](packages/examples/basic/notes.ts)):
@@ -61,7 +60,6 @@ const notes = restate.actor({
     },
   },
   views: {
-    /** A view only reads, so it can run while `add` is writing. */
     list: async (ctx) => {
       const rows = await ctx.db.query<{ text: string }>('SELECT text FROM notes ORDER BY rowid');
       return rows.map(({ text }) => text);
