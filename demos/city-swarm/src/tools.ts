@@ -1,0 +1,143 @@
+/**
+ * The agents' tools. Each works in the sandbox of the agent that calls it (`sandboxFor(run, ctx.key)`), and each
+ * call to the board is keyed by `${ctx.key}:${callId}`: the same in every attempt that runs or resumes the call.
+ */
+import { cpSync, mkdirSync } from 'node:fs';
+import { defineTool } from '@earendil-works/pi-durable';
+import { arr, bool, obj, oneOf, opt, str } from '@earendil-works/pi-schema';
+import * as restate from '@restatedev/actors';
+import { board } from './board.ts';
+import { sandboxFor, site, volume } from './sandbox.ts';
+
+const text = (t: string) => ({ output: [{ type: 'text' as const, text: t }] });
+
+/** A run's id is the first part of every agent key: `<run>:<agent>`. */
+export const runOf = (key: string) => key.slice(0, key.indexOf(':'));
+
+const short = (key: string) => key.slice(key.indexOf(':') + 1);
+
+function here() {
+  const ctx = restate.ctx;
+  const run = runOf(ctx.key);
+  return {
+    ctx,
+    run,
+    get box() {
+      return sandboxFor(run, ctx.key);
+    },
+  };
+}
+
+export const writeFile = defineTool({
+  name: 'write_file',
+  description: 'Write a file in your sandbox, creating its folders.',
+  parameters: obj({ path: str(), content: str() }),
+  replay: 'safe',
+  execute: async ({ path, content }) => {
+    const { ctx, box } = here();
+    await ctx.working(() => box.write(path, content));
+    return text(`wrote ${path} (${content.split('\n').length} lines)`);
+  },
+});
+
+export const readFile = defineTool({
+  name: 'read_file',
+  description: 'Read a file in your sandbox.',
+  parameters: obj({ path: str() }),
+  replay: 'safe',
+  execute: async ({ path }) => {
+    const { ctx, box } = here();
+    return text(await ctx.working(() => box.read(path)));
+  },
+});
+
+export const runCommand = defineTool({
+  name: 'run',
+  description:
+    'Run a shell command in your sandbox, such as the tests: `node --test test/mill.test.js`. Answers the exit code ' +
+    'and the output.',
+  parameters: obj({ command: str() }),
+  replay: 'safe',
+  execute: async ({ command }, { callId }, context) => {
+    const { ctx, run, box } = here();
+    // Work of the tool's own, kept alive in ctx.working and stopped with the turn.
+    const { code, output } = await ctx.working(() => box.exec(command, context.abortSignal));
+    ctx.send(board, run, { idempotencyKey: `${ctx.key}:${callId}` }).note({
+      text: `${code === 0 ? '🧪' : '❌'} ${short(ctx.key)}: ${command.replace(/^BUILDING=\S+ /, '')} → exit ${code}`,
+    });
+    return text(`exit ${code}\n${output}`);
+  },
+});
+
+export const submit = defineTool({
+  name: 'submit',
+  description:
+    'Finish your task: copy the files you made to the shared volume, where the other agents find them, and tell ' +
+    'the board the task is done.',
+  parameters: obj({ task: str(), files: arr(str()), summary: str() }),
+  replay: 'safe',
+  execute: async ({ task, files, summary }, { callId }) => {
+    const { ctx, run, box } = here();
+    await ctx.working(() => box.push(files));
+    const options = { idempotencyKey: `${ctx.key}:${callId}` };
+    const answer = await ctx.rpc(board, run, options).complete({ id: task, agent: ctx.key, summary });
+    return text(`${task}: ${answer}`);
+  },
+});
+
+export const verdict = defineTool({
+  name: 'verdict',
+  description:
+    'Finish your review: approve the building, or ask its coder for changes, with notes that say what to change.',
+  parameters: obj({ task: str(), approve: bool(), notes: str() }),
+  replay: 'safe',
+  execute: async ({ task, approve, notes }, { callId }) => {
+    const { ctx, run } = here();
+    const options = { idempotencyKey: `${ctx.key}:${callId}` };
+    return text(await ctx.rpc(board, run, options).review({ id: task, agent: ctx.key, approve, notes }));
+  },
+});
+
+export const postTasks = defineTool({
+  name: 'post_tasks',
+  description:
+    'Post your plan to the board as tasks, and finish your planning task. Each task names its role and the ids of ' +
+    'the tasks it depends on; `agent` sends it to the agent of an earlier task instead of a new one.',
+  parameters: obj({
+    task: str(),
+    tasks: arr(
+      obj({
+        id: str(),
+        role: oneOf(['coder', 'reviewer', 'integrator', 'person']),
+        title: str(),
+        deps: arr(str()),
+        agent: opt(str()),
+        brief: opt(str()),
+      }),
+    ),
+  }),
+  replay: 'safe',
+  execute: async ({ task, tasks }, { callId }) => {
+    const { ctx, run } = here();
+    const options = { idempotencyKey: `${ctx.key}:${callId}` };
+    return text(await ctx.rpc(board, run, options).plan({ id: task, agent: ctx.key, tasks }));
+  },
+});
+
+export const deploy = defineTool({
+  name: 'deploy',
+  description: 'Publish the game in the shared volume, and finish the deploy task. Answers where it is live.',
+  parameters: obj({ task: str() }),
+  replay: 'safe',
+  execute: async ({ task }, { callId }) => {
+    const { ctx, run } = here();
+    await ctx.working(async () => {
+      mkdirSync(site(run), { recursive: true });
+      cpSync(volume(run), site(run), { recursive: true });
+    });
+    const url = `http://localhost:${process.env.DASHBOARD_PORT ?? 3000}/site/${run}/`;
+    const options = { idempotencyKey: `${ctx.key}:${callId}` };
+    await ctx.rpc(board, run, options).complete({ id: task, agent: ctx.key, summary: `live at ${url}` });
+    return text(`live at ${url}`);
+  },
+});

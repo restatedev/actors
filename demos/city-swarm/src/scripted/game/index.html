@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Swarm City</title>
+    <style>
+      body {
+        margin: 0;
+        height: 100vh;
+        display: flex;
+        flex-direction: column;
+        background: #14171d;
+        color: #e8eaf0;
+        font:
+          13px/1.3 ui-sans-serif,
+          system-ui,
+          sans-serif;
+        overflow: hidden;
+      }
+      #hud {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px 12px;
+        padding: 8px 10px;
+        min-height: 20px;
+        font-variant-numeric: tabular-nums;
+      }
+      #hud span {
+        white-space: nowrap;
+        color: #aab0c0;
+      }
+      #hud b {
+        color: #fff;
+        font-weight: 600;
+      }
+      canvas {
+        display: block;
+        flex: 1;
+        min-height: 0;
+        width: 100%;
+        object-fit: contain;
+      }
+      #bar {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 5px;
+        padding: 8px 10px;
+      }
+      .b {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        padding: 3px 8px 3px 6px;
+        border-radius: 6px;
+        background: #232733;
+        font-size: 12px;
+      }
+      .b.new {
+        animation: arrive 2.4s ease-out;
+      }
+      .b.locked {
+        opacity: 0.25;
+      }
+      @keyframes arrive {
+        0% {
+          background: #3ccf8e;
+          color: #06281a;
+          transform: scale(1.25);
+        }
+        100% {
+          background: #232733;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div id="hud"></div>
+    <canvas id="map"></canvas>
+    <div id="bar"></div>
+    <script type="module">
+      import { newCity, place, tick, findSpot, TERRAIN, RESOURCES } from './engine.js';
+
+      const ICON = {
+        wood: '🪵',
+        stone: '🪨',
+        wheat: '🌾',
+        ore: '⛏️',
+        water: '💧',
+        people: '👥',
+        flour: '🌀',
+        planks: '🪚',
+        blocks: '🧱',
+        iron: '🔩',
+        bread: '🥖',
+        furniture: '🪑',
+        tools: '🛠️',
+        beer: '🍺',
+        gold: '🪙',
+        prestige: '⭐',
+      };
+      const T = 34;
+      const city = newCity();
+      const canvas = document.getElementById('map');
+      // Drawn at the screen's pixel ratio, so the map stays sharp on a high-density screen.
+      const dpr = Math.max(1, Math.round(devicePixelRatio || 1));
+      canvas.width = city.w * T * dpr;
+      canvas.height = city.h * T * dpr;
+      const g = canvas.getContext('2d');
+      g.scale(dpr, dpr);
+      const known = new Map();
+
+      async function refresh() {
+        try {
+          const manifest = await (await fetch(`manifest.json?t=${Date.now()}`)).json();
+          for (const id of manifest.buildings) {
+            if (known.has(id)) continue;
+            const { default: b } = await import(`./buildings/${id}.js?v=${manifest.version ?? 0}`);
+            known.set(id, { b, arrived: Date.now() });
+          }
+          const all = manifest.all ?? [...known.keys()];
+          document.getElementById('bar').innerHTML = all
+            .map((id) => {
+              const k = known.get(id);
+              if (!k) return `<span class="b locked">◻︎ ${id}</span>`;
+              return `<span class="b ${Date.now() - k.arrived < 2400 ? 'new' : ''}">${k.b.icon} ${k.b.name}</span>`;
+            })
+            .join('');
+        } catch {}
+      }
+
+      // The city plays itself: it builds what it can afford, newest kinds of building first.
+      function build() {
+        const kinds = [...known.values()].map((k) => k.b);
+        const count = (id) => city.placed.filter((p) => p.id === id).length;
+        kinds.sort((a, b) => count(a.id) - count(b.id));
+        for (const b of kinds) {
+          if (count(b.id) >= (b.id === 'house' ? 5 : 3)) continue;
+          if (place(city, b)) return;
+        }
+      }
+
+      function draw(now) {
+        for (let y = 0; y < city.h; y++)
+          for (let x = 0; x < city.w; x++) {
+            const t = city.terrain[y][x];
+            g.fillStyle = TERRAIN[t];
+            g.fillRect(x * T, y * T, T, T);
+            if (t === 'forest') {
+              g.fillStyle = '#1f4420';
+              g.beginPath();
+              g.arc(x * T + T * 0.35, y * T + T * 0.45, T * 0.22, 0, 7);
+              g.arc(x * T + T * 0.68, y * T + T * 0.62, T * 0.18, 0, 7);
+              g.fill();
+            }
+            if (t === 'rock') {
+              g.fillStyle = '#5f5c55';
+              g.fillRect(x * T + T * 0.2, y * T + T * 0.5, T * 0.35, T * 0.25);
+            }
+            if (t === 'water') {
+              g.strokeStyle = '#5b8fcc';
+              g.beginPath();
+              const o = Math.sin(now / 600 + x + y) * 3;
+              g.moveTo(x * T + 6, y * T + T / 2 + o);
+              g.lineTo(x * T + T - 6, y * T + T / 2 + o);
+              g.stroke();
+            }
+          }
+        g.strokeStyle = 'rgba(0,0,0,0.08)';
+        for (let x = 0; x <= city.w; x++) g.strokeRect(x * T, 0, 0, city.h * T);
+        for (let y = 0; y <= city.h; y++) g.strokeRect(0, y * T, city.w * T, 0);
+        for (const p of city.placed) {
+          const age = Math.min(1, (city.ticks - p.at) / 3 + 0.35);
+          const s = T * 0.86 * age;
+          const cx = p.x * T + T / 2;
+          const cy = p.y * T + T / 2;
+          g.fillStyle = 'rgba(0,0,0,0.25)';
+          g.beginPath();
+          g.roundRect(cx - s / 2 + 2, cy - s / 2 + 3, s, s, 6);
+          g.fill();
+          g.fillStyle = p.b.color;
+          g.beginPath();
+          g.roundRect(cx - s / 2, cy - s / 2, s, s, 6);
+          g.fill();
+          g.font = `${Math.round(s * 0.62)}px serif`;
+          g.textAlign = 'center';
+          g.textBaseline = 'middle';
+          g.fillText(p.b.icon, cx, cy + 1);
+        }
+        requestAnimationFrame(draw);
+      }
+
+      function hud() {
+        document.getElementById('hud').innerHTML =
+          `<span>🏙️ <b>${city.placed.length}</b> buildings</span>` +
+          RESOURCES.filter((r) => city.stock[r] > 0)
+            .map((r) => `<span>${ICON[r]} <b>${Math.floor(city.stock[r])}</b></span>`)
+            .join('');
+      }
+
+      refresh();
+      setInterval(refresh, 1500);
+      setInterval(() => {
+        tick(city);
+        hud();
+      }, 450);
+      setInterval(build, 900);
+      requestAnimationFrame(draw);
+    </script>
+  </body>
+</html>

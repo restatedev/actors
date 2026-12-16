@@ -1,0 +1,563 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Swarm City · agents build a game</title>
+    <style>
+      :root {
+        --bg: #0c0e13;
+        --panel: #151821;
+        --line: #242836;
+        --text: #e8eaf0;
+        --dim: #8a90a2;
+        --faint: #4a5063;
+        --waiting: #262a36;
+        --running: #f5b142;
+        --done: #3ccf8e;
+        --failed: #ff5d6c;
+        --person: #b57bff;
+        --blue: #4c8dff;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font:
+          14px/1.4 ui-sans-serif,
+          system-ui,
+          -apple-system,
+          'Segoe UI',
+          sans-serif;
+      }
+      header {
+        display: flex;
+        align-items: center;
+        gap: 14px;
+        padding: 12px 22px;
+        border-bottom: 1px solid var(--line);
+      }
+      header h1 {
+        font-size: 18px;
+        margin: 0;
+        font-weight: 650;
+        letter-spacing: -0.01em;
+      }
+      header h1 span {
+        color: var(--dim);
+        font-weight: 400;
+      }
+      .spacer {
+        flex: 1;
+      }
+      .pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        padding: 5px 12px;
+        border-radius: 999px;
+        background: var(--panel);
+        border: 1px solid var(--line);
+        color: var(--dim);
+        font-size: 13px;
+      }
+      .pill b {
+        color: var(--text);
+        font-weight: 600;
+      }
+      .dot {
+        width: 9px;
+        height: 9px;
+        border-radius: 50%;
+        background: var(--done);
+        box-shadow: 0 0 0 3px #3ccf8e33;
+      }
+      .down .dot {
+        background: var(--failed);
+        box-shadow: 0 0 0 3px #ff5d6c33;
+        animation: pulse 0.8s infinite;
+      }
+      .down {
+        color: var(--failed);
+        border-color: #ff5d6c66;
+      }
+      button {
+        font: inherit;
+        font-weight: 600;
+        border: 0;
+        border-radius: 8px;
+        padding: 8px 14px;
+        cursor: pointer;
+        background: #2a2f3d;
+        color: var(--text);
+      }
+      button.primary {
+        background: var(--blue);
+        color: #fff;
+      }
+      button.ok {
+        background: var(--done);
+        color: #06281a;
+      }
+      button.no {
+        background: #3a2a30;
+        color: #ffb3bb;
+      }
+      button:disabled {
+        opacity: 0.4;
+        cursor: default;
+      }
+      a {
+        color: var(--dim);
+      }
+      main {
+        display: grid;
+        grid-template-columns: 1fr 560px;
+        gap: 18px;
+        padding: 18px 22px;
+      }
+      .panel {
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        padding: 14px;
+      }
+      h2 {
+        font-size: 11.5px;
+        text-transform: uppercase;
+        letter-spacing: 0.08em;
+        color: var(--dim);
+        margin: 0 0 10px;
+        font-weight: 600;
+        display: flex;
+        justify-content: space-between;
+      }
+      h2 span {
+        text-transform: none;
+        letter-spacing: 0;
+        font-weight: 400;
+      }
+      .goal {
+        color: var(--dim);
+        margin: -2px 0 14px;
+      }
+      .goal b {
+        color: var(--text);
+        font-weight: 600;
+      }
+      .columns {
+        display: grid;
+        grid-template-columns: repeat(6, minmax(0, 1fr));
+        gap: 10px;
+      }
+      .col h3 {
+        font-size: 11px;
+        color: var(--faint);
+        text-transform: uppercase;
+        letter-spacing: 0.08em;
+        margin: 0 0 8px;
+        font-weight: 600;
+      }
+      .card {
+        background: #10131a;
+        border: 1px solid var(--line);
+        border-radius: 9px;
+        padding: 8px 9px;
+        margin-bottom: 8px;
+        transition:
+          border-color 0.3s,
+          opacity 0.4s;
+      }
+      .card.unplanned {
+        opacity: 0.28;
+        border-style: dashed;
+      }
+      .card.busy {
+        border-color: #f5b14299;
+        box-shadow: 0 0 0 1px #f5b14233;
+      }
+      .card.ask {
+        border-color: #b57bffaa;
+        box-shadow: 0 0 0 1px #b57bff44;
+      }
+      .card .t {
+        font-weight: 600;
+        font-size: 13px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .card .chips {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px;
+        margin-top: 6px;
+      }
+      .chip {
+        font-size: 10.5px;
+        padding: 1px 7px;
+        border-radius: 999px;
+        background: var(--waiting);
+        color: var(--faint);
+        font-weight: 600;
+      }
+      .chip.running {
+        background: var(--running);
+        color: #2b1d00;
+        animation: pulse 1s infinite;
+      }
+      .chip.done {
+        background: #1d3b2e;
+        color: var(--done);
+      }
+      .chip.failed {
+        background: #3a1d22;
+        color: var(--failed);
+      }
+      .chip.person {
+        background: var(--person);
+        color: #fff;
+        animation: pulse 1.2s infinite;
+      }
+      .chip.fix {
+        background: #3a2a10;
+        color: var(--running);
+      }
+      .chip.fix.done {
+        background: #1d3b2e;
+        color: var(--done);
+      }
+      .chip.fix.running {
+        background: var(--running);
+        color: #2b1d00;
+      }
+      @keyframes pulse {
+        50% {
+          opacity: 0.55;
+        }
+      }
+      .legend {
+        display: flex;
+        gap: 14px;
+        margin-top: 8px;
+        color: var(--dim);
+        font-size: 12px;
+        flex-wrap: wrap;
+      }
+      .legend i {
+        display: inline-block;
+        width: 9px;
+        height: 9px;
+        border-radius: 50%;
+        margin-right: 6px;
+        vertical-align: -1px;
+      }
+      aside {
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+        min-width: 0;
+      }
+      iframe {
+        width: 100%;
+        height: 470px;
+        border: 0;
+        border-radius: 8px;
+        background: #14171d;
+        display: block;
+      }
+      .live {
+        margin-top: 8px;
+        font-weight: 600;
+        color: var(--done);
+        display: none;
+      }
+      .live a {
+        color: var(--done);
+      }
+      .stats {
+        display: grid;
+        grid-template-columns: repeat(4, 1fr);
+        gap: 8px;
+      }
+      .stats div {
+        background: #10131a;
+        border-radius: 8px;
+        padding: 7px 6px;
+        text-align: center;
+      }
+      .stats b {
+        display: block;
+        font-size: 19px;
+        font-variant-numeric: tabular-nums;
+      }
+      .stats span {
+        color: var(--dim);
+        font-size: 10.5px;
+        line-height: 1.2;
+        display: block;
+      }
+      .stats .zero b {
+        color: var(--done);
+      }
+      .ask-panel {
+        border-color: #b57bff88;
+        background: #1b1626;
+      }
+      .ask-panel .what {
+        color: var(--dim);
+        margin: 2px 0 10px;
+      }
+      .ask-panel .buttons {
+        display: flex;
+        gap: 8px;
+      }
+      section {
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+        min-width: 0;
+      }
+      .feed {
+        font-size: 12.5px;
+        height: 300px;
+        overflow: auto;
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
+      }
+      .feed div {
+        flex: none;
+        color: var(--dim);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .feed div:last-child {
+        color: var(--text);
+      }
+      .banner {
+        display: none;
+        padding: 11px 14px;
+        border-radius: 10px;
+        background: #2a1116;
+        border: 1px solid #ff5d6c88;
+        color: #ffb3bb;
+        font-weight: 600;
+      }
+      .frozen .banner {
+        display: block;
+      }
+      .frozen .columns {
+        opacity: 0.45;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>Swarm City <span>· a task board and its agents build a game</span></h1>
+      <span class="pill">run <b id="run"></b></span>
+      <span class="spacer"></span>
+      <span class="pill" id="worker"><span class="dot"></span><span id="worker-text">swarm process</span></span>
+      <a href="http://localhost:9070" target="_blank">Restate UI ↗</a>
+      <button id="new">New run</button>
+      <button class="primary" id="start">Build the game ▸</button>
+    </header>
+    <main id="main">
+      <section>
+        <div class="banner">
+          💀 The swarm's process is down. The board, every agent's conversation and every sandbox are kept; Restate
+          retries each agent when the process is back.
+        </div>
+        <div class="panel">
+          <h2>Task board <span id="progress"></span></h2>
+          <div class="goal">Goal: <b id="goal"></b></div>
+          <div class="columns" id="columns"></div>
+          <div class="legend">
+            <span><i style="background: var(--waiting)"></i>waiting on its dependencies</span>
+            <span><i style="background: var(--running)"></i>an agent is on it, in its sandbox</span>
+            <span><i style="background: var(--person)"></i>waiting for a person</span>
+            <span><i style="background: var(--done)"></i>done</span>
+          </div>
+        </div>
+        <div class="panel feed-panel">
+          <h2>What happened</h2>
+          <div class="feed" id="feed"></div>
+        </div>
+      </section>
+      <aside>
+        <div class="panel">
+          <h2>Swarm City <span>approved buildings, as the agents finish them</span></h2>
+          <iframe id="game" title="The game"></iframe>
+          <div class="live" id="live"></div>
+        </div>
+        <div class="panel ask-panel" id="ask" hidden>
+          <h2>Waiting for you</h2>
+          <div><b>Release Swarm City?</b></div>
+          <div class="what" id="ask-what"></div>
+          <div class="buttons">
+            <button class="ok" id="approve">Approve the release</button><button class="no" id="reject">Reject</button>
+          </div>
+        </div>
+        <div class="panel">
+          <div class="stats">
+            <div><b id="s-agents">0</b><span>agents working now</span></div>
+            <div><b id="s-sandboxes">0</b><span>sandboxes</span></div>
+            <div><b id="s-requests">0</b><span>model requests</span></div>
+            <div><b id="s-retries">0</b><span>attempts retried</span></div>
+            <div><b id="s-fixes">0</b><span>tasks added by agents</span></div>
+            <div><b id="s-repeated">0</b><span>requests sent again after a crash</span></div>
+            <div class="zero"><b id="s-completed">0</b><span>completed requests sent again</span></div>
+            <div class="zero"><b id="s-twice">0</b><span>tasks started twice</span></div>
+          </div>
+        </div>
+      </aside>
+    </main>
+    <script>
+      const $ = (id) => document.getElementById(id);
+      const esc = (s) =>
+        String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+      const fresh = () => `city-${Date.now().toString(36).slice(-5)}`;
+
+      const params = new URLSearchParams(location.search);
+      const run = params.get('run') ?? fresh();
+      if (!params.get('run')) history.replaceState(null, '', `?run=${run}`);
+      $('run').textContent = run;
+      $('game').src = `/game/${run}/`;
+
+      let setup;
+      const COLUMNS = [
+        { title: 'Start', ids: ['plan', 'engine'] },
+        { title: 'Tier 1', tier: 0 },
+        { title: 'Tier 2', tier: 1 },
+        { title: 'Tier 3', tier: 2 },
+        { title: 'Tier 4', tier: 3 },
+        { title: 'Ship', ids: ['integrate', 'approve', 'deploy'] },
+      ];
+      const TITLES = {
+        plan: '🧭 Plan',
+        engine: '⚙️ Engine',
+        integrate: '📦 Integrate',
+        approve: '🙋 Approve',
+        deploy: '🚀 Deploy',
+      };
+      const ROLE = {
+        plan: 'planner',
+        engine: 'coder',
+        integrate: 'integrator',
+        approve: 'person',
+        deploy: 'integrator',
+      };
+
+      function chip(label, status, extra = '') {
+        return `<span class="chip ${status ?? ''} ${extra}">${label}</span>`;
+      }
+
+      function renderBoard(tasks) {
+        const by = new Map(tasks.map((t) => [t.id, t]));
+        const fixes = (b) => tasks.filter((t) => t.id.startsWith(`fix:${b}#`));
+        const card = (cls, title, chips) =>
+          `<div class="card ${cls}"><div class="t">${title}</div><div class="chips">${chips}</div></div>`;
+        $('columns').innerHTML = COLUMNS.map((col) => {
+          let cards;
+          if (col.ids) {
+            cards = col.ids.map((id) => {
+              const t = by.get(id);
+              const cls = !t ? 'unplanned' : t.status === 'running' ? 'busy' : t.status === 'person' ? 'ask' : '';
+              return card(cls, TITLES[id], chip(t ? ROLE[id] : 'not planned', t?.status));
+            });
+          } else {
+            cards = setup.buildings
+              .filter((b) => b.tier === col.tier)
+              .map((b) => {
+                const build = by.get(`build:${b.id}`);
+                const review = by.get(`review:${b.id}`);
+                const fx = fixes(b.id);
+                const all = [build, review, ...fx].filter(Boolean);
+                const cls = !build ? 'unplanned' : all.some((t) => t.status === 'running') ? 'busy' : '';
+                // A review sent back waits for the fix: show that it failed, not that it has yet to start.
+                const sentBack = review?.status === 'waiting' && review.rounds > 0;
+                const chips =
+                  chip('build', build?.status) +
+                  chip(sentBack ? 'review ✗' : 'review', sentBack ? 'failed' : review?.status) +
+                  fx.map((f) => chip('fix', f.status, 'fix')).join('');
+                return card(cls, `${b.icon} ${esc(b.name)}`, chips);
+              });
+          }
+          return `<div class="col"><h3>${col.title}</h3>${cards.join('')}</div>`;
+        }).join('');
+      }
+
+      function render(s) {
+        $('main').classList.toggle('frozen', !s.up);
+        $('worker').classList.toggle('down', !s.up);
+        $('worker-text').textContent = s.up ? 'swarm process up' : 'swarm process down';
+        const c = s.counters;
+        $('s-sandboxes').textContent = c.sandboxes;
+        $('s-requests').textContent = c.requests;
+        $('s-retries').textContent = c.retries;
+        $('s-repeated').textContent = c.repeated;
+        $('s-completed').textContent = c.repeatedCompleted;
+        $('s-twice').textContent = c.startedTwice;
+        // Down: nothing answers the board's view, so keep what the page shows.
+        if (!s.up) return;
+
+        const tasks = s.board.tasks;
+        renderBoard(tasks);
+        const done = tasks.filter((t) => t.status === 'done').length;
+        $('progress').textContent = tasks.length ? `${done} of ${tasks.length} tasks done` : '';
+        $('s-agents').textContent = tasks.filter((t) => t.status === 'running').length;
+        $('s-fixes').textContent = tasks.filter((t) => t.id.startsWith('fix:')).length;
+        $('start').disabled = tasks.length > 0;
+
+        const approve = tasks.find((t) => t.id === 'approve');
+        $('ask').hidden = approve?.status !== 'person';
+        const integrated = tasks.find((t) => t.id === 'integrate');
+        $('ask-what').textContent = integrated?.result ? `The release check passed: ${integrated.result}` : '';
+
+        const deployed = tasks.find((t) => t.id === 'deploy' && t.status === 'done');
+        $('live').style.display = deployed ? 'block' : 'none';
+        if (deployed && !$('live').dataset.shown) {
+          $('live').dataset.shown = '1';
+          $('live').innerHTML = `🚀 Deployed: <a href="/site/${run}/" target="_blank">/site/${run}/</a>`;
+        }
+
+        const feed = $('feed');
+        const atBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 30;
+        feed.innerHTML = s.board.events.map((e) => `<div>${esc(e.text)}</div>`).join('');
+        if (atBottom) feed.scrollTop = feed.scrollHeight;
+      }
+
+      async function poll() {
+        try {
+          const res = await fetch(`/api/state?run=${encodeURIComponent(run)}`);
+          if (res.ok) render(await res.json());
+        } catch {}
+        setTimeout(poll, 400);
+      }
+
+      const decide = (approve) => async () => {
+        $('approve').disabled = $('reject').disabled = true;
+        await fetch('/api/decide', { method: 'POST', body: JSON.stringify({ run, id: 'approve', approve }) });
+        $('approve').disabled = $('reject').disabled = false;
+      };
+      $('approve').addEventListener('click', decide(true));
+      $('reject').addEventListener('click', decide(false));
+      $('start').addEventListener('click', async () => {
+        $('start').disabled = true;
+        await fetch('/api/start', { method: 'POST', body: JSON.stringify({ run }) });
+      });
+      $('new').addEventListener('click', () => (location.search = `?run=${fresh()}`));
+
+      (async () => {
+        setup = await (await fetch('/api/setup')).json();
+        $('goal').textContent = setup.goal;
+        renderBoard([]);
+        poll();
+      })();
+    </script>
+  </body>
+</html>

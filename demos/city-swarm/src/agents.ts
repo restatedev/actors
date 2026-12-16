@@ -1,0 +1,106 @@
+/**
+ * The agents: pi on four actors, one per role. The board starts an agent by sending a task to `run` at the agent's
+ * key (`<run>:build:mill`, say), so every agent is a key with its own conversation, in its own database, and its own
+ * sandbox. A task sent to a key that already ran one (the fix of a building, to the coder that built it) reaches an
+ * agent that remembers its earlier work.
+ */
+import * as restate from '@restatedev/actors';
+import { pi, type PiAgent } from '@restatedev/agents/pi';
+import type { ToolRegistration } from '@earendil-works/pi-durable';
+import { z } from 'zod';
+import { board, options, type TaskMessage } from './board.ts';
+import { sandboxFor } from './sandbox.ts';
+import { scriptedModels } from './scripted/model.ts';
+import { deploy, postTasks, readFile, runCommand, submit, verdict, writeFile } from './tools.ts';
+import { trace } from './trace.ts';
+
+/** The model the agents use: scripted unless REAL_MODEL is set (then pi-ai's provider reads OPENAI_API_KEY). */
+const MODEL = 'openai/gpt-6-sol';
+const models = process.env.REAL_MODEL ? {} : { models: scriptedModels() };
+
+const Task = z.object({
+  run: z.string(),
+  id: z.string(),
+  title: z.string(),
+  brief: z.string().nullish(),
+  round: z.number().default(0),
+});
+
+const brief = (role: string, task: TaskMessage) =>
+  [`Task: ${task.id}`, `Role: ${role}`, '', `${task.title}.`, ...(task.brief ? [task.brief] : [])].join('\n');
+
+function agentActor(role: 'planner' | 'coder' | 'reviewer' | 'integrator', agent: PiAgent) {
+  return restate.actor({
+    name: role,
+    options,
+    // The tasks whose start pulled the volume into the sandbox, by invocation id (pi keeps its own tables beside it).
+    schema: ['CREATE TABLE pulls (invocation TEXT PRIMARY KEY)'],
+    handlers: {
+      run: {
+        input: restate.serde.schema(Task),
+        handler: async (ctx, task) => {
+          trace('attempt', ctx.key, `${task.id}@${task.round}`, ctx.invocation.id, ctx.invocation.attempt);
+          // The agent's sandbox, with what the other agents have pushed to the volume so far: once per task. A retry
+          // keeps what the agent wrote before the crash, since pi does not run a completed tool call again, and a
+          // pull would put the volume's older copy of a file back over the agent's newer one.
+          const pulled = await ctx.db.get('SELECT 1 FROM pulls WHERE invocation = ?', [ctx.invocation.id]);
+          if (role !== 'planner' && pulled === undefined) {
+            await ctx.working(() => sandboxFor(task.run, ctx.key).pull());
+            await ctx.db.execute('INSERT INTO pulls (invocation) VALUES (?)', [ctx.invocation.id]);
+          }
+          const answer = await agent.ask(ctx, brief(role, { ...task, brief: task.brief ?? null }));
+          // A turn that ended without finishing its task: the board marks it failed rather than wait for it.
+          const keyed = { idempotencyKey: `${ctx.invocation.id}:settle` };
+          await ctx.rpc(board, task.run, keyed).settle({ id: task.id, agent: ctx.key, answer });
+          return answer;
+        },
+      },
+      // A handler, not a view: pi opens its storage with a migration, which a view's read-only database refuses.
+      history: (ctx) => agent.transcript(ctx),
+    },
+  });
+}
+
+const agent = (instructions: string, tools: ToolRegistration[]) => pi({ ...models, model: MODEL, instructions, tools });
+
+export const planner = agentActor(
+  'planner',
+  agent(
+    'You plan software for a swarm of agents. Break the goal into tasks with post_tasks: an engine, then each ' +
+      'building of the game as a coder task followed by a reviewer task. A building depends on the engine and on ' +
+      'the reviews of the buildings it takes resources from. After all reviews, an integrator integrates; then a ' +
+      'person approves the release; then the integrator deploys.',
+    [postTasks],
+  ),
+);
+
+export const coder = agentActor(
+  'coder',
+  agent(
+    'You write one part of a browser city-builder game, in your own sandbox, which holds the code the other agents ' +
+      'have finished. A building is a module in buildings/<id>.js that exports { id, name, icon, color, on, cost, ' +
+      'tick(stock) }, using take() and give() from engine.js. Write the module and a test in test/<id>.test.js, run ' +
+      'the test, and when it passes, submit your task with the files you wrote. When a reviewer sends notes, fix ' +
+      'the code, run the tests again, and submit the fix task.',
+    [writeFile, readFile, runCommand, submit],
+  ),
+);
+
+export const reviewer = agentActor(
+  'reviewer',
+  agent(
+    "You review one building of a city-builder game. Read its module, and run its test with the engine's building " +
+      'contract: BUILDING=<id> node --test test/conformance.test.js test/<id>.test.js. Then give your verdict: ' +
+      'approve it if both pass; otherwise ask for changes, with notes that quote the failure and say what to change.',
+    [readFile, runCommand, verdict],
+  ),
+);
+
+export const integrator = agentActor(
+  'integrator',
+  agent(
+    'You release a city-builder game. To integrate, run the release check (node sim.js 300) over all the buildings, ' +
+      'and submit manifest.json when it passes. To deploy, call deploy.',
+    [runCommand, submit, deploy],
+  ),
+);
