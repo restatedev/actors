@@ -986,4 +986,51 @@ describe('pi() ergonomics: restate.ctx, extensions, open(), messages(), and tele
     expect(seenInjected).toHaveLength(2);
     expect(seenInjected[1]).not.toBe(rootInner);
   });
+
+  it('accepts model as "provider/modelId", instructions shorthand, and defaults models to builtinModels()', async () => {
+    expect(() => pi({ model: 'missing-slash' as `${string}/${string}` })).toThrow(/Invalid model/);
+    expect(() => pi({ model: '/model' })).toThrow(/Invalid model/);
+    expect(() => pi({ model: 'provider/' })).toThrow(/Invalid model/);
+
+    const { models } = tellerModels();
+    const { actor } = bankDyingIn(bank, []);
+    const stringModelAgent = pi({
+      models,
+      model: 'teller/teller',
+      instructions: 'Answer briefly.',
+      tools: [transferTool()],
+    });
+    expect(await actor.run('inv-str', (ctx) => stringModelAgent.ask(ctx, 'Please move 5 from 1 to 2')).result).toBe(
+      'Done: moved 5',
+    );
+    const configured = await actor.run('inv-inspect', async (ctx) => {
+      await using session = await stringModelAgent.open(ctx);
+      const root = await session.root();
+      return root.agent(session.context);
+    }).result;
+    expect(configured.model).toEqual({ provider: 'teller', modelId: 'teller' });
+    expect(configured.instructions).toBe('Answer briefly.');
+
+    // Multi-slash model ids split on the first slash (e.g. OpenRouter ids).
+    const multiSlash = pi({ model: 'openrouter/anthropic/claude-sonnet-4-5' });
+    const multiConfigured = await actorOf(bank, async () => undefined).run('inv-multi', async (ctx) => {
+      await using session = await multiSlash.open(ctx);
+      const root = await session.root();
+      return root.agent(session.context);
+    }).result;
+    expect(multiConfigured.model).toEqual({ provider: 'openrouter', modelId: 'anthropic/claude-sonnet-4-5' });
+
+    // Omitting `models` defaults to pi-ai's built-in provider registry.
+    const defaultAgent = pi({ model: 'openai/gpt-6-sol' });
+    const defaultCheck = await actorOf(bank, async () => undefined).run('inv-default', async (ctx) => {
+      await using session = await defaultAgent.open(ctx);
+      const root = await session.root();
+      const agentState = await root.agent(session.context);
+      return {
+        model: agentState.model,
+        hasOpenAi: session.harness !== undefined,
+      };
+    }).result;
+    expect(defaultCheck).toEqual({ model: { provider: 'openai', modelId: 'gpt-6-sol' }, hasOpenAi: true });
+  });
 });

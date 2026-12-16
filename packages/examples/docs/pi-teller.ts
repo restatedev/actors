@@ -15,8 +15,6 @@
  */
 import * as restate from '@restatedev/actors';
 import { contentText } from '@earendil-works/pi-ai';
-import { createModels } from '@earendil-works/pi-ai/models';
-import { openaiProvider } from '@earendil-works/pi-ai/providers/openai';
 import { defineTool } from '@earendil-works/pi-durable';
 import { int, obj } from '@earendil-works/pi-schema';
 import { pi } from '@restatedev/agents/pi';
@@ -39,12 +37,8 @@ const transfer = defineTool({
 // #endregion
 
 // #region options
-const models = createModels();
-models.setProvider(openaiProvider());
-
 const agent = pi({
-  models,
-  agent: { model: { provider: 'openai', modelId: 'gpt-6-sol' } },
+  model: 'openai/gpt-6-sol',
   tools: [transfer],
 });
 // #endregion

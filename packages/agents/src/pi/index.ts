@@ -12,6 +12,7 @@ import {
   Harness,
   type HarnessOptions,
   type HarnessSettings,
+  type ModelRef,
   ROOT_CONVERSATION_ID,
   type ToolRegistration,
   type UserInput,
@@ -22,6 +23,49 @@ import { DEFAULT_PREFIX, hasStorageTables, openStorage } from './storage.ts';
 import { createTelemetry } from './telemetry.ts';
 
 const EMPTY_MODELS = createModels();
+
+let cachedDefaultModels: HarnessOptions['models'] | undefined;
+
+async function getDefaultModels(): Promise<HarnessOptions['models']> {
+  if (cachedDefaultModels !== undefined) return cachedDefaultModels;
+  const { builtinModels } = await import('@earendil-works/pi-ai/providers/all');
+  return (cachedDefaultModels ??= builtinModels());
+}
+
+/**
+ * Model identifier: `'provider/modelId'` (such as `'anthropic/claude-opus-4-7'` or `'openai/gpt-6-sol'`)
+ * or `{ provider, modelId }`.
+ */
+export type ModelSpec = `${string}/${string}` | ModelRef;
+
+/** Root conversation configuration, accepting `'provider/modelId'` strings as well as `ModelRef`. */
+export type PiAgentConfig = Omit<AgentChange, 'model'> & {
+  readonly model?: ModelSpec | null;
+};
+
+function parseModel(spec: ModelSpec): ModelRef {
+  if (typeof spec !== 'string') return spec;
+  const slash = spec.indexOf('/');
+  if (slash <= 0 || slash === spec.length - 1) {
+    throw new Error(`Invalid model "${spec}": expected "provider/modelId" (for example "openai/gpt-6-sol")`);
+  }
+  return { provider: spec.slice(0, slash), modelId: spec.slice(slash + 1) };
+}
+
+function resolveAgent(
+  model: ModelSpec | undefined,
+  instructions: string | undefined,
+  agent: PiAgentConfig | undefined,
+): AgentChange | undefined {
+  if (model === undefined && instructions === undefined && agent === undefined) return undefined;
+  const { model: agentModel, ...rest } = agent ?? {};
+  const rawModel = model ?? agentModel;
+  return {
+    ...rest,
+    ...(rawModel !== undefined ? { model: rawModel === null ? null : parseModel(rawModel) } : {}),
+    ...(instructions !== undefined ? { instructions } : {}),
+  };
+}
 
 function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T | undefined> {
   if (signal.aborted) return Promise.resolve(undefined);
@@ -89,8 +133,21 @@ function withDefaultSettings(settings: HarnessOptions['settings']): HarnessOptio
 
 export type PiOptions<Tool extends ToolRegistration = ToolRegistration> = Omit<
   HarnessOptions<Tool>,
-  'registry' | 'readOnly'
+  'models' | 'registry' | 'readOnly'
 > & {
+  /**
+   * Model registry. Default: pi-ai's built-in providers (`builtinModels()`), reading API keys from the process
+   * environment (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, …). Pass your own `Models` for custom
+   * providers or tests.
+   */
+  models?: HarnessOptions<Tool>['models'];
+  /**
+   * Model for new conversations, as `'provider/modelId'` (for example `'anthropic/claude-opus-4-7'` or
+   * `'openai/gpt-6-sol'`) or `{ provider, modelId }`. Shorthand for `agent.model`.
+   */
+  model?: ModelSpec;
+  /** System instructions for new conversations. Shorthand for `agent.instructions`. */
+  instructions?: string;
   /**
    * Tools installed in the Harness's registry as the extension `'tools'`.
    * Define tools statically at module scope using `restate.ctx`, or pass `(ctx) => [...]`.
@@ -101,8 +158,8 @@ export type PiOptions<Tool extends ToolRegistration = ToolRegistration> = Omit<
    * Define statically at module scope using `restate.ctx`, or pass `(ctx) => [...]`.
    */
   extensions?: readonly Extension<Tool>[] | ((ctx: restate.ActorContext) => readonly Extension<Tool>[]);
-  /** Agent used when creating the root conversation on a key's first turn. */
-  agent?: AgentChange;
+  /** Full pi-durable agent configuration used when creating the root conversation on a key's first turn. */
+  agent?: PiAgentConfig;
   /** SQLite table prefix in `ctx.db`. Default: `'restate_pi_'`. */
   prefix?: string;
 };
@@ -183,8 +240,9 @@ export async function messages(ctx: restate.ActorContext, options?: { prefix?: s
 }
 
 /** Configure a pi-durable agent once at module scope for use in Restate actor handlers. */
-export function pi<Tool extends ToolRegistration = ToolRegistration>(options: PiOptions<Tool>): PiAgent {
-  const { tools, extensions, agent, prefix = DEFAULT_PREFIX, ...harnessOptions } = options;
+export function pi<Tool extends ToolRegistration = ToolRegistration>(options: PiOptions<Tool> = {}): PiAgent {
+  const { models, model, instructions, tools, extensions, agent, prefix = DEFAULT_PREFIX, ...harnessOptions } = options;
+  const resolvedAgent = resolveAgent(model, instructions, agent);
 
   async function open(rawCtx: restate.ActorContext): Promise<PiSession> {
     const ctx = unwrapContext(rawCtx);
@@ -200,11 +258,13 @@ export function pi<Tool extends ToolRegistration = ToolRegistration>(options: Pi
     if (resolvedExtensions !== undefined) {
       for (const ext of resolvedExtensions) registry.install(guardExtension(ext, ctx, signal));
     }
+    const resolvedModels = models ?? (await getDefaultModels());
     const harness = await runWithContext(ctx, async () =>
       Harness.open(
         await openStorage(ctx.db, prefix),
         {
           ...harnessOptions,
+          models: resolvedModels,
           registry,
           settings: withDefaultSettings(harnessOptions.settings),
           telemetry: createTelemetry(ctx, signal, harnessOptions.telemetry),
@@ -246,7 +306,7 @@ export function pi<Tool extends ToolRegistration = ToolRegistration>(options: Pi
       signal.addEventListener('abort', onAbort, { once: true });
       try {
         if (signal.aborted) throw signal.reason;
-        const running = runWithContext(ctx, () => runTurn(harness, message, requestId, agent, context));
+        const running = runWithContext(ctx, () => runTurn(harness, message, requestId, resolvedAgent, context));
         running.catch(() => undefined);
         return await Promise.race([running, stopped.promise]);
       } finally {
@@ -257,7 +317,7 @@ export function pi<Tool extends ToolRegistration = ToolRegistration>(options: Pi
     return {
       harness,
       context,
-      root: () => harness.root(context, { agent }),
+      root: () => harness.root(context, { agent: resolvedAgent }),
       ask: askInSession,
       messages: async () => {
         const root = await harness.conversation(ROOT_CONVERSATION_ID, context);

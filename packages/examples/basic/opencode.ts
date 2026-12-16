@@ -19,12 +19,29 @@ import { opencode, type OpenCodeMessage } from '@restatedev/agents/opencode';
 import type { Plugin } from '@opencode/plugin';
 import { z } from 'zod';
 
-const assistant = restate.actor({
-  name: 'assistant',
+interface Booking {
+  room: string;
+  date: string;
+  time: string;
+}
+
+const bookings = restate.actor({
+  name: 'bookings',
+  schema: ['CREATE TABLE bookings (id TEXT PRIMARY KEY, room TEXT NOT NULL, date TEXT NOT NULL, time TEXT NOT NULL)'],
   handlers: {
-    chat: (ctx, message: string) => agent.ask(ctx, message),
-    // A handler, not a view: once OpenCode's tables exist, booting OpenCode runs migrations, which a view refuses.
-    history: async (ctx) => formatHistory(await agent.messages(ctx)),
+    book: async (ctx, booking: Booking) => {
+      // ctx.invocation.id stays the same across retries, so a duplicate attempt writes nothing new.
+      await ctx.db.execute('INSERT OR IGNORE INTO bookings (id, room, date, time) VALUES (?, ?, ?, ?)', [
+        ctx.invocation.id,
+        booking.room,
+        booking.date,
+        booking.time,
+      ]);
+      return `Booked ${booking.room} on ${booking.date} at ${booking.time}.`;
+    },
+  },
+  views: {
+    list: (ctx) => ctx.db.query('SELECT id, room, date, time FROM bookings ORDER BY rowid'),
   },
 });
 
@@ -87,29 +104,12 @@ function formatHistory(session: readonly OpenCodeMessage[]): HistoryRow[] {
   return rows;
 }
 
-interface Booking {
-  room: string;
-  date: string;
-  time: string;
-}
-
-const bookings = restate.actor({
-  name: 'bookings',
-  schema: ['CREATE TABLE bookings (id TEXT PRIMARY KEY, room TEXT NOT NULL, date TEXT NOT NULL, time TEXT NOT NULL)'],
+const assistant = restate.actor({
+  name: 'assistant',
   handlers: {
-    book: async (ctx, booking: Booking) => {
-      // ctx.invocation.id stays the same across retries, so a duplicate attempt writes nothing new.
-      await ctx.db.execute('INSERT OR IGNORE INTO bookings (id, room, date, time) VALUES (?, ?, ?, ?)', [
-        ctx.invocation.id,
-        booking.room,
-        booking.date,
-        booking.time,
-      ]);
-      return `Booked ${booking.room} on ${booking.date} at ${booking.time}.`;
-    },
-  },
-  views: {
-    list: (ctx) => ctx.db.query('SELECT id, room, date, time FROM bookings ORDER BY rowid'),
+    chat: (ctx, message: string) => agent.ask(ctx, message),
+    // A handler, not a view: once OpenCode's tables exist, booting OpenCode runs migrations, which a view refuses.
+    history: async (ctx) => formatHistory(await agent.messages(ctx)),
   },
 });
 

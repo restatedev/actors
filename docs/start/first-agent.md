@@ -13,13 +13,9 @@ Save this as `assistant.ts`:
 
 ```ts
 import * as restate from '@restatedev/actors';
-import { createModels } from '@earendil-works/pi-ai/models';
-import { openaiProvider } from '@earendil-works/pi-ai/providers/openai';
 import { pi } from '@restatedev/agents/pi';
 
-const models = createModels();
-models.setProvider(openaiProvider());
-const agent = pi({ models, agent: { model: { provider: 'openai', modelId: 'gpt-6-sol' } } });
+const agent = pi({ model: 'openai/gpt-6-sol' });
 
 const assistant = restate.actor({
   name: 'assistant',
@@ -34,7 +30,8 @@ await restate.serve(assistant);
 
 - `ask` runs one turn: it stores the message, runs pi until it answers, and returns the answer's text.
 - `messages` returns the conversation as pi stores it.
-- `agent` names the model a new conversation is created with. Use a model your API key can call.
+- `model` names the provider and model a new conversation is created with (`'provider/modelId'`). Use a model your API
+  key can call (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, …).
 
 ## Run it
 
