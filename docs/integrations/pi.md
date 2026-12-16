@@ -27,9 +27,9 @@ Run Restate from its actor image and register the service as shown in [your firs
 
 ## The model's key
 
-pi's model providers read their API key from the environment of the actor process, not from Restate: `openaiProvider()`
-reads `OPENAI_API_KEY`, and other `@earendil-works/pi-ai` providers read their own variables (`ANTHROPIC_API_KEY`,
-`GEMINI_API_KEY`, …). Set the variable when starting the service:
+pi's built-in model providers read their API key from the environment of the actor process, not from Restate: `'openai/…'`
+reads `OPENAI_API_KEY`, `'anthropic/…'` reads `ANTHROPIC_API_KEY`, `'google/…'` reads `GEMINI_API_KEY`, and so on. Set
+the variable when starting the service:
 
 ```sh
 OPENAI_API_KEY=… node docs/pi-teller.ts    # from packages/examples
@@ -41,19 +41,17 @@ the provider's error message is recorded on the model request span in Restate's 
 
 ## Configure an agent
 
-Configure `pi(...)` once at module scope with pi's `Harness.open` options (`models`, `settings`, `extensions`, …), the
-root conversation's `agent`, and your `tools`. Static tools read the current invocation's context directly through
-`restate.ctx` (or pass `tools: (ctx) => [...]` / `extensions: (ctx) => [...]` for dynamic tools):
+Configure `pi(...)` once at module scope with a `model` (`'provider/modelId'` or `{ provider, modelId }`), optional
+`instructions`, your `tools` or `extensions`, and any pi `Harness.open` options (`models`, `settings`, `agent`, …).
+When `models` is omitted, `pi()` uses pi-ai's built-in provider registry (`builtinModels()`). Static tools read the
+current invocation's context directly through `restate.ctx` (or pass `tools: (ctx) => [...]` / `extensions: (ctx) => [...]`
+for dynamic tools):
 
 <!-- from: packages/examples/docs/pi-teller.ts#options -->
 
 ```ts
-const models = createModels();
-models.setProvider(openaiProvider());
-
 const agent = pi({
-  models,
-  agent: { model: { provider: 'openai', modelId: 'gpt-6-sol' } },
+  model: 'openai/gpt-6-sol',
   tools: [transfer],
 });
 ```

@@ -7,8 +7,6 @@
  *   OPENAI_API_KEY=… node docs/tools-work.ts
  */
 import * as restate from '@restatedev/actors';
-import { createModels } from '@earendil-works/pi-ai/models';
-import { openaiProvider } from '@earendil-works/pi-ai/providers/openai';
 import { defineTool } from '@earendil-works/pi-durable';
 import { obj, str } from '@earendil-works/pi-schema';
 import { tool } from '@langchain/core/tools';
@@ -89,11 +87,8 @@ const openCodeReadPage: Plugin.Plugin = {
 };
 // #endregion
 
-const models = createModels();
-models.setProvider(openaiProvider());
 const piAgent = pi({
-  models,
-  agent: { model: { provider: 'openai', modelId: 'gpt-6-sol' } },
+  model: 'openai/gpt-6-sol',
   tools: [piReadPage],
 });
 

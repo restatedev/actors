@@ -10,13 +10,9 @@
  *   curl localhost:8080/assistant/alice/stop --json '"inv_…"'                     # that id: the turn ends cancelled
  */
 import * as restate from '@restatedev/actors';
-import { createModels } from '@earendil-works/pi-ai/models';
-import { openaiProvider } from '@earendil-works/pi-ai/providers/openai';
 import { pi } from '@restatedev/agents/pi';
 
-const models = createModels();
-models.setProvider(openaiProvider());
-const agent = pi({ models, agent: { model: { provider: 'openai', modelId: 'gpt-6-sol' } } });
+const agent = pi({ model: 'openai/gpt-6-sol' });
 
 // #region actor
 const assistant = restate.actor({

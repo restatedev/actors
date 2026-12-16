@@ -23,67 +23,6 @@ import { ToolNode, toolsCondition } from '@langchain/langgraph/prebuilt';
 import { ChatOpenAI } from '@langchain/openai';
 import { z } from 'zod';
 
-const assistant = restate.actor({
-  name: 'assistant',
-  handlers: {
-    chat: (ctx, message: string) => agent.ask(ctx, message),
-  },
-  views: {
-    history: async (ctx) => formatHistory(await agent.messages(ctx)),
-  },
-});
-
-const model = new ChatOpenAI({ model: 'gpt-6-sol', useResponsesApi: true });
-const tools = [bookRoomTool()];
-const modelWithTools = model.bindTools(tools);
-
-const agent = langgraph(
-  new StateGraph(MessagesAnnotation)
-    .addNode('model', async (state) => ({ messages: [await modelWithTools.invoke(state.messages)] }))
-    .addNode('tools', new ToolNode(tools))
-    .addEdge('__start__', 'model')
-    .addConditionalEdges('model', toolsCondition)
-    .addEdge('tools', 'model'),
-);
-
-function bookRoomTool() {
-  return tool(
-    async (booking, config) => {
-      if (!config.toolCall?.id) {
-        throw new Error('Tool call is missing an id.');
-      }
-      // restate.ctx.key and toolCall.id stay the same on every retry and resumed turn, so bookings records each call once.
-      const idempotencyKey = `${restate.ctx.key}:${config.toolCall.id}`;
-      return restate.ctx.rpc(bookings, 'office', { idempotencyKey }).book(booking);
-    },
-    {
-      name: 'book_room',
-      description: 'Book a meeting room for a date and time.',
-      schema: z.object({ room: z.string(), date: z.string(), time: z.string() }),
-    },
-  );
-}
-
-type HistoryRow = { role: 'user' | 'assistant' | 'tool call'; text: string };
-
-function formatHistory(thread: readonly BaseMessage[]): HistoryRow[] {
-  const rows: HistoryRow[] = [];
-  for (const message of thread) {
-    if (HumanMessage.isInstance(message)) {
-      rows.push({ role: 'user', text: message.text });
-      continue;
-    }
-    if (!AIMessage.isInstance(message)) continue;
-    if (message.text !== '') {
-      rows.push({ role: 'assistant', text: message.text });
-    }
-    for (const call of message.tool_calls ?? []) {
-      rows.push({ role: 'tool call', text: call.name });
-    }
-  }
-  return rows;
-}
-
 interface Booking {
   room: string;
   date: string;
@@ -107,6 +46,64 @@ const bookings = restate.actor({
   },
   views: {
     list: (ctx) => ctx.db.query('SELECT id, room, date, time FROM bookings ORDER BY rowid'),
+  },
+});
+
+const bookRoomTool = tool(
+  async (booking, config) => {
+    if (!config.toolCall?.id) {
+      throw new Error('Tool call is missing an id.');
+    }
+    // restate.ctx.key and toolCall.id stay the same on every retry and resumed turn, so bookings records each call once.
+    const idempotencyKey = `${restate.ctx.key}:${config.toolCall.id}`;
+    return restate.ctx.rpc(bookings, 'office', { idempotencyKey }).book(booking);
+  },
+  {
+    name: 'book_room',
+    description: 'Book a meeting room for a date and time.',
+    schema: z.object({ room: z.string(), date: z.string(), time: z.string() }),
+  },
+);
+
+const tools = [bookRoomTool];
+const modelWithTools = new ChatOpenAI({ model: 'gpt-6-sol', useResponsesApi: true }).bindTools(tools);
+
+const agent = langgraph(
+  new StateGraph(MessagesAnnotation)
+    .addNode('model', async (state) => ({ messages: [await modelWithTools.invoke(state.messages)] }))
+    .addNode('tools', new ToolNode(tools))
+    .addEdge('__start__', 'model')
+    .addConditionalEdges('model', toolsCondition)
+    .addEdge('tools', 'model'),
+);
+
+type HistoryRow = { role: 'user' | 'assistant' | 'tool call'; text: string };
+
+function formatHistory(thread: readonly BaseMessage[]): HistoryRow[] {
+  const rows: HistoryRow[] = [];
+  for (const message of thread) {
+    if (HumanMessage.isInstance(message)) {
+      rows.push({ role: 'user', text: message.text });
+      continue;
+    }
+    if (!AIMessage.isInstance(message)) continue;
+    if (message.text !== '') {
+      rows.push({ role: 'assistant', text: message.text });
+    }
+    for (const call of message.tool_calls ?? []) {
+      rows.push({ role: 'tool call', text: call.name });
+    }
+  }
+  return rows;
+}
+
+const assistant = restate.actor({
+  name: 'assistant',
+  handlers: {
+    chat: (ctx, message: string) => agent.ask(ctx, message),
+  },
+  views: {
+    history: async (ctx) => formatHistory(await agent.messages(ctx)),
   },
 });
 

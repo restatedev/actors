@@ -51,8 +51,6 @@
  */
 import * as restate from '@restatedev/actors';
 import { contentText } from '@earendil-works/pi-ai';
-import { createModels } from '@earendil-works/pi-ai/models';
-import { openaiProvider } from '@earendil-works/pi-ai/providers/openai';
 import { defineTool } from '@earendil-works/pi-durable';
 import { int, obj } from '@earendil-works/pi-schema';
 import { pi } from '@restatedev/agents/pi';
@@ -107,16 +105,10 @@ const deposit = defineTool({
   },
 });
 
-// The models pi may ask (OpenAI's, with OPENAI_API_KEY).
-const models = createModels();
-models.setProvider(openaiProvider());
-
+// Uses pi-ai's built-in provider registry (reads OPENAI_API_KEY, ANTHROPIC_API_KEY, ... from env).
 const agent = pi({
-  models,
-  agent: {
-    model: { provider: 'openai', modelId: 'gpt-6-sol' },
-    instructions: 'You look after a wallet. Answer briefly.',
-  },
+  model: 'openai/gpt-6-sol',
+  instructions: 'You look after a wallet. Answer briefly.',
   tools: [deposit],
 });
 

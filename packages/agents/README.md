@@ -65,10 +65,10 @@ assumes of Restate, the frameworks and you is specified in
 
 Example: [`basic/pi.ts`](../examples/basic/pi.ts).
 
-`@restatedev/agents/pi` exports two functions: `pi` and `messages` (plus the `PiOptions`, `PiAgent`, `PiSession`, and `AskOptions` types). Tools defined at module scope read the active invocation's context directly through `restate.ctx`.
+`@restatedev/agents/pi` exports two functions: `pi` and `messages` (plus the `PiOptions`, `PiAgent`, `PiSession`, `PiAgentConfig`, `ModelSpec`, and `AskOptions` types). Tools defined at module scope read the active invocation's context directly through `restate.ctx`.
 
 ```ts
-const agent = pi({ models, agent: { model }, tools: [bookRoomTool] });
+const agent = pi({ model: 'openai/gpt-6-sol', tools: [bookRoomTool] });
 
 handlers: {
   chat: (ctx, message: string) => agent.ask(ctx, message),
@@ -76,7 +76,7 @@ handlers: {
 },
 ```
 
-- `pi(options)`: configures a pi-durable agent once at module scope, returning `{ ask, open, messages }`. `options` accepts pi's `Harness.open` options (excluding `registry` and `readOnly`), plus `tools` (static or `(ctx) => [...]`, installed as the extension `tools`), `extensions` (static or `(ctx) => [...]`), `agent`, and `prefix` (`'restate_pi_'` by default). Defaults `restartLimit: Infinity` and `afterFailedRun: 'continue'` unless `options.settings` overrides them, keeps each model request alive in `ctx.working`, guards tools against cancellation, and records `model <provider>/<model>` and `tool <name>` spans (composing with any caller-supplied `telemetry`).
+- `pi(options)`: configures a pi-durable agent once at module scope, returning `{ ask, open, messages }`. `options` accepts `model` (`'provider/modelId'` such as `'anthropic/claude-opus-4-7'` or `{ provider, modelId }`), `instructions`, `tools` (static or `(ctx) => [...]`, installed as the extension `tools`), `extensions` (static or `(ctx) => [...]`), `agent` (full pi-durable `AgentChange`), `prefix` (`'restate_pi_'` by default), and pi's `Harness.open` options (excluding `registry` and `readOnly`). `models` is optional and defaults to pi-ai's built-in provider registry (`builtinModels()`). Defaults `restartLimit: Infinity` and `afterFailedRun: 'continue'` unless `options.settings` overrides them, keeps each model request alive in `ctx.working`, guards tools against cancellation, and records `model <provider>/<model>` and `tool <name>` spans (composing with any caller-supplied `telemetry`).
 - `agent.ask(ctx, message, { requestId? }?)`: runs one retry-safe turn on pi's root conversation (`message` is any pi `UserInput`, `requestId` defaults to `ctx.invocation.id`). On a cancellation `ask` calls `Conversation.abort()` so pi stores its abort and the turn ends cancelled; at an attempt's end it closes the Harness without aborting the conversation so the next attempt resumes it. A turn pi ends unanswered rejects with a `TerminalError` naming pi's reason only (`unanswered: <reason>`).
 - `await using session = await agent.open(ctx)`: opens a scoped, Restate-wired `PiSession` (`harness`, `context`, `root()`, `ask()`, `messages()`, `close()`) with keep-alive, spans, tool guards, and cancellation/attempt-end cleanup active — for multi-turn handlers or direct `Harness`/`Conversation` operations like `root.configure()`, `root.compact()`, `root.reset()`, or `root.fork()`.
 - `agent.messages(ctx)` / `messages(ctx, { prefix? }?)`: reads the root conversation's messages (`[]` before its first turn, without writing on an empty key) through a read-only Harness (`readOnly: true`) and closes it. Read in a handler, not a view: once pi's tables exist, `SqliteStorage.open` runs its migrations transaction on open, which a view's read-only database refuses.
