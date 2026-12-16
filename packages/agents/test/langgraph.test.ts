@@ -1,3 +1,4 @@
+import { CallbackManager } from '@langchain/core/callbacks/manager';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { ContextOverflowError } from '@langchain/core/errors';
 import { AIMessage, type BaseMessage, HumanMessage, ToolMessage } from '@langchain/core/messages';
@@ -1153,5 +1154,68 @@ describe('spans', () => {
     const { spanCount: _a, ...restWith } = withSpans;
     const { spanCount: _b, ...restWithout } = withoutSpans;
     expect(restWith).toEqual(restWithout);
+  });
+
+  it('accepts ambient restate.ctx in ask() and open() without recursing', async () => {
+    const agent = graphAgent(new CountingTeller({}));
+    const { actor, calls } = bankDyingIn(bank, []);
+    const spans: Span[] = [];
+    const reply = await actor.run('inv-ambient', () => agent.ask(restate.ctx, 'Please move 5 from 1 to 2'), { spans })
+      .result;
+    expect(reply).toBe('Done: moved 5');
+    expect(calls).toHaveLength(1);
+    expect(spans).toEqual([
+      { name: 'node model' },
+      { name: 'model teller/teller' },
+      { name: 'node tools' },
+      { name: 'tool transfer' },
+      { name: 'node model' },
+      { name: 'model teller/teller' },
+    ]);
+  });
+
+  it('preserves CallbackManager in config.callbacks alongside Restate spans without duplicating SpanHandler', async () => {
+    const agent = graphAgent(new CountingTeller({}));
+    const { actor } = bankDyingIn(bank, []);
+    const spans: Span[] = [];
+    const seenModels: string[] = [];
+    const extraSeen: string[] = [];
+
+    const manager = CallbackManager.fromHandlers({
+      handleChatModelStart: (_llm, _msgs, _runId, _p, _e, _t, meta) => {
+        seenModels.push(typeof meta?.ls_model_name === 'string' ? meta.ls_model_name : 'unknown');
+      },
+    });
+
+    const answer = await actor.run(
+      'inv-cm',
+      async (ctx) => {
+        await using session = agent.open(ctx, { config: { callbacks: manager } });
+        return await session.ask('Please move 5 from 1 to 2', {
+          config: {
+            callbacks: [
+              {
+                handleToolStart: (_tool, _input, _runId, _p, _t, _m, runName) => {
+                  extraSeen.push(runName ?? 'unknown');
+                },
+              },
+            ],
+          },
+        });
+      },
+      { spans },
+    ).result;
+
+    expect(answer).toBe('Done: moved 5');
+    expect(seenModels).toEqual(['teller', 'teller']);
+    expect(extraSeen).toEqual(['transfer']);
+    expect(spans).toEqual([
+      { name: 'node model' },
+      { name: 'model teller/teller' },
+      { name: 'node tools' },
+      { name: 'tool transfer' },
+      { name: 'node model' },
+      { name: 'model teller/teller' },
+    ]);
   });
 });

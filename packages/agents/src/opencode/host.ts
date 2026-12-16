@@ -14,7 +14,6 @@ import { ServerFetch } from '@opencode/server/fetch';
 import { createEmbeddedRoutes } from '@opencode/server/routes';
 import { ServerWorkerd } from '@opencode/server/workerd';
 import type * as restate from '@restatedev/actors';
-import { runWithContext } from '@restatedev/actors/internal';
 import { Cause, Context, Effect, Exit, Layer, Logger, References, Scope } from 'effect';
 import type { SqlClient } from 'effect/sql';
 import { sqlClientLayer, unwrapTerminal } from './sql.ts';
@@ -76,8 +75,6 @@ export interface BootOptions {
   config?: Record<string, unknown>;
   plugins?: Plugin.Plugin[];
   fetch?: typeof globalThis.fetch;
-  /** When set, binds `restate.ctx` around every registered tool execution. */
-  ctx?: restate.ActorContext;
   /** When set, wraps every registered tool so an already-aborted turn neither starts a tool nor feeds its rejection back to the model. */
   signal?: AbortSignal;
 }
@@ -95,7 +92,7 @@ export interface BootedHost {
  * Registered last so every plugin tool respects the stop signal: never start `execute` once stopped (no post-cancel
  * `ctx.rpc`), and if `execute` settles after stop wait for OpenCode's cancel so it interrupts instead of asking the model.
  */
-function toolGuardPlugin(signal: AbortSignal, ctx?: restate.ActorContext): EffectPlugin.Plugin {
+function toolGuardPlugin(signal: AbortSignal): EffectPlugin.Plugin {
   return EffectPlugin.define({
     id: 'restate.tool-guard',
     effect: (plugin) =>
@@ -108,11 +105,7 @@ function toolGuardPlugin(signal: AbortSignal, ctx?: restate.ActorContext): Effec
               tool.execute = (input, callCtx) => {
                 const waitStop = callCtx.cancel ? callCtx.cancel.pipe(Effect.andThen(Effect.interrupt)) : Effect.never;
                 if (signal.aborted) return waitStop;
-                const invoked =
-                  ctx === undefined
-                    ? original(input, callCtx)
-                    : Effect.suspend(() => runWithContext(ctx, () => original(input, callCtx)));
-                return invoked.pipe(
+                return original(input, callCtx).pipe(
                   Effect.catchCause((cause) =>
                     !Cause.hasInterruptsOnly(cause) && signal.aborted ? waitStop : Effect.failCause(cause),
                   ),
@@ -151,7 +144,7 @@ export function abortableFetch(baseFetch: typeof globalThis.fetch, stop: AbortSi
 /** Boot OpenCode's workerd profile on `db` through `createEmbeddedRoutes` + `ServerFetch.build`. */
 export async function bootOpenCode(
   db: restate.Database,
-  { config = {}, plugins = [], fetch, ctx, signal }: BootOptions = {},
+  { config = {}, plugins = [], fetch, signal }: BootOptions = {},
 ): Promise<BootedHost> {
   const alarm = { setAlarm: async () => {}, deleteAlarm: async () => {} };
   const profile = { storage: alarm as never, models: { fetch: false } };
@@ -196,7 +189,7 @@ export async function bootOpenCode(
     );
     const sdkPlugins = Context.get(services, SdkPlugins.Service);
     for (const plugin of plugins) await runEffect(sdkPlugins.register(fromPromise(plugin)));
-    if (signal !== undefined) await runEffect(sdkPlugins.register(toolGuardPlugin(signal, ctx)));
+    if (signal !== undefined) await runEffect(sdkPlugins.register(toolGuardPlugin(signal)));
     const restart = Context.get(services, SessionRestart.Service);
     if (store === undefined) throw new Error('OpenCode SessionStore service was not constructed');
     return {

@@ -845,4 +845,12 @@ describe('cancellation', () => {
     expect(reasked).toBe('Reply: Second again');
     expect(script.requests.length - beforeReask).toBe(1);
   }, 30_000);
+
+  it('accepts ambient restate.ctx in ask() without recursing', async () => {
+    const { actor, calls } = bankDyingIn(bank, []);
+    const agent = agentOf();
+    const reply = await actor.run('inv-ambient', () => agent.ask(restate.ctx, 'Please move 5 from 1 to 2')).result;
+    expect(reply).toBe('Done: moved 5');
+    expect(calls).toHaveLength(1);
+  }, 30_000);
 });

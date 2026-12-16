@@ -12,7 +12,7 @@ export type { AttemptHost } from './host.ts';
 export { Stop } from './stop.ts';
 export { Vm } from './vm.ts';
 export { served } from './serve.ts';
-export { configOf, contextOf, HEAD_KEY, invoke, runWithContext, withAttempt } from './actor.ts';
+export { configOf, contextOf, HEAD_KEY, invoke, runWithContext, unwrapContext, withAttempt } from './actor.ts';
 // The explicit recovery protocol: its content type, the discovery manifest
 // this package serves, and the end of the attempts a process serves when it
 // goes away (endpoint.ts).

@@ -122,7 +122,8 @@ describe('LangGraph fixes (AG-1, M-AG1, M-AG2, M-AG3, L-AG1)', () => {
       async (ctx) => {
         const signal = ctx.invocation.cancelSignal;
         await using session = langgraph(noopApp).open(ctx, { signal });
-        const cb = session.config.callbacks[0] as unknown as {
+        const callbacks = session.config.callbacks;
+        const cb = (Array.isArray(callbacks) ? callbacks[0] : callbacks.handlers[0]) as unknown as {
           handleLLMStart: (...a: unknown[]) => void;
           close: () => void;
         };

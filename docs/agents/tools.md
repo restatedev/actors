@@ -326,8 +326,10 @@ Cancellation aborts the signal that the framework passes to the tool. You do not
 | LangGraph | `signal` of the second argument (`config.signal`) | The turn ends at once; the tool runs on in the process.                                       |
 | OpenCode  | `signal` of the second argument (`{ signal }`)    | After OpenCode's ~5 s grace window, the turn ends cancelled; the tool runs on in the process. |
 
-A tool call scheduled after cancellation does not start: pi and OpenCode check the abort signal before each tool, and in
-LangGraph `ctx.rpc` rejects immediately with `CancelledError` before issuing the call once cancelled.
+A tool call scheduled after cancellation does not start: pi and OpenCode check the abort signal before each tool. In
+LangGraph, when no wait was pending at cancellation, the first `ctx.rpc` rejects with `CancelledError` before issuing,
+while a second `ctx.rpc` after catching it still issues ([limits](limits.md#langgraph)); check `config.signal?.aborted`
+before making a call that must not run after cancellation.
 
 ## A tool that throws
 

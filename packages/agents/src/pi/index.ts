@@ -17,7 +17,7 @@ import {
   type UserInput,
 } from '@earendil-works/pi-durable';
 import * as restate from '@restatedev/actors';
-import { runWithContext } from '@restatedev/actors/internal';
+import { runWithContext, unwrapContext } from '@restatedev/actors/internal';
 import { DEFAULT_PREFIX, hasStorageTables, openStorage } from './storage.ts';
 import { createTelemetry } from './telemetry.ts';
 
@@ -186,7 +186,8 @@ export async function messages(ctx: restate.ActorContext, options?: { prefix?: s
 export function pi<Tool extends ToolRegistration = ToolRegistration>(options: PiOptions<Tool>): PiAgent {
   const { tools, extensions, agent, prefix = DEFAULT_PREFIX, ...harnessOptions } = options;
 
-  async function open(ctx: restate.ActorContext): Promise<PiSession> {
+  async function open(rawCtx: restate.ActorContext): Promise<PiSession> {
+    const ctx = unwrapContext(rawCtx);
     const signal = ctx.invocation.cancelSignal;
     if (signal.aborted && !(signal.reason instanceof restate.CancelledError)) throw signal.reason;
     const context = BACKGROUND_CONTEXT;

@@ -2,7 +2,7 @@
 // contexts, transactions with sends, and the types users write against.
 import assert from 'node:assert/strict';
 import * as restate from '@restatedev/actors';
-import { contextOf, invoke } from '@restatedev/actors/internal';
+import { contextOf, invoke, runWithContext, unwrapContext } from '@restatedev/actors/internal';
 import { expectTypeOf, test } from 'vitest';
 import { fakeHost, type Made, memoryDatabase, sqlAttempt } from './support.ts';
 
@@ -504,6 +504,36 @@ test('restate.ctx resolves to the active handler context across awaits and concu
 
   await assert.rejects(
     invoke(ambient, 'whoView', fakeHost({ map: new Map(), service: 'ambient', key: 'alice' })),
+    /not a view/,
+  );
+});
+
+test('runWithContext and unwrapContext handle ambient restate.ctx without recursion', async () => {
+  assert.throws(() => runWithContext(restate.ctx, () => restate.ctx.key), /only available inside an actor handler/);
+  assert.throws(() => unwrapContext(restate.ctx), /only available inside an actor handler/);
+
+  const nested = restate.actor({
+    name: 'nested',
+    handlers: {
+      check: async (ctx) => {
+        const unwrapped = unwrapContext(restate.ctx);
+        const inside = await runWithContext(restate.ctx, async () => {
+          await Promise.resolve();
+          return `${restate.ctx.key}:${restate.ctx.invocation.id}`;
+        });
+        return { same: unwrapped === ctx, inside };
+      },
+    },
+    views: {
+      checkView: async () => runWithContext(restate.ctx, () => restate.ctx.key),
+    },
+  });
+
+  const result = await invoke(nested, 'check', fakeHost({ map: new Map(), service: 'nested', key: 'k1', id: 'inv-1' }));
+  assert.deepEqual(result, { same: true, inside: 'k1:inv-1' });
+
+  await assert.rejects(
+    invoke(nested, 'checkView', fakeHost({ map: new Map(), service: 'nested', key: 'k1' })),
     /not a view/,
   );
 });

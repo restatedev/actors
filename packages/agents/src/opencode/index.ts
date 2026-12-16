@@ -4,7 +4,7 @@ import { SessionEvent } from '@opencode/core/session/event';
 import type { SessionMessage } from '@opencode/core/session/message';
 import type { Plugin } from '@opencode/plugin';
 import * as restate from '@restatedev/actors';
-import { database, runWithContext } from '@restatedev/actors/internal';
+import { database, runWithContext, unwrapContext } from '@restatedev/actors/internal';
 import { Effect, Option, Queue, Stream } from 'effect';
 import { type BootedHost, bootOpenCode } from './host.ts';
 import { SpanTracker } from './spans.ts';
@@ -209,7 +209,8 @@ export async function messages(
 
 /** Configure an OpenCode agent once at module scope for use in Restate actor handlers. */
 export function opencode(options: OpenCodeOptions = {}): OpenCodeAgent {
-  async function open(ctx: restate.ActorContext): Promise<OpenCodeSession> {
+  async function open(rawCtx: restate.ActorContext): Promise<OpenCodeSession> {
+    const ctx = unwrapContext(rawCtx);
     const signal = ctx.invocation.cancelSignal;
     if (signal.aborted && !(signal.reason instanceof restate.CancelledError)) throw signal.reason;
     const ocDb = database(ctx.db, DATABASE_NAME);
@@ -225,7 +226,6 @@ export function opencode(options: OpenCodeOptions = {}): OpenCodeAgent {
         config: options.config,
         plugins: [...plugins, spans.plugin()],
         fetch: options.fetch,
-        ctx,
         signal,
       }),
     );

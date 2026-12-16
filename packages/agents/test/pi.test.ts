@@ -12,6 +12,7 @@ import { int, obj } from '@earendil-works/pi-schema';
 import * as restate from '@restatedev/actors';
 import { describe, expect, it, vi } from 'vitest';
 import { messages, pi, type PiOptions } from '@restatedev/agents/pi';
+import { createTelemetry } from '../src/pi/telemetry.ts';
 import { bankDyingIn, actorOf, type Span, until } from './attempt.ts';
 import { callTools, fakeProvider, say, teller, textOf, unavailable } from './fakes/pi.ts';
 
@@ -884,5 +885,105 @@ describe('pi() ergonomics: restate.ctx, extensions, open(), messages(), and tele
     ]);
     expect(customSpans).toContain('pi.ai.request');
     expect(customSpans).toContain('pi.durable.phase');
+  });
+
+  it('accepts ambient restate.ctx in ask() without recursing', async () => {
+    const { models } = tellerModels();
+    const { actor, calls } = bankDyingIn(bank, []);
+    const agent = agentOf(models);
+    const reply = await actor.run('inv-ambient', () => agent.ask(restate.ctx, 'Please move 5 from 1 to 2')).result;
+    expect(reply).toBe('Done: moved 5');
+    expect(calls).toHaveLength(1);
+  });
+
+  it('preserves caller telemetry metrics, propagation (inject/extract), and unwrapped span links', async () => {
+    const actor = actorOf(bank, async () => undefined);
+    const restateSpans: Span[] = [];
+    const seenInjected: unknown[] = [];
+    const seenLinks: unknown[] = [];
+    let workingCalls = 0;
+
+    type Inner = NonNullable<HarnessOptions['telemetry']>;
+    const metrics: NonNullable<Inner['metrics']> = {
+      counter: () => ({ add() {} }),
+      upDownCounter: () => ({ add() {} }),
+      histogram: () => ({ record() {} }),
+    };
+    const makeInner = (tag: string): Inner => {
+      const inner: Inner = {
+        metrics,
+        propagation: {
+          inject: (context) => {
+            seenInjected.push(context);
+            return { traceparent: tag };
+          },
+          extract: (carrier) => makeInner(`extracted:${carrier?.traceparent ?? ''}`),
+        },
+        startSpan: (options, callback) => {
+          if (options.links) seenLinks.push(...options.links.map((l) => l.context));
+          const span: Parameters<typeof callback>[0] = {
+            metrics,
+            propagation: inner.propagation,
+            startSpan: (opts, cb) => inner.startSpan(opts, cb),
+            addLink: (link) => {
+              seenLinks.push(link.context);
+            },
+            addEvent() {},
+            setAttributes() {},
+            setStatus() {},
+          };
+          return Promise.resolve(callback(span));
+        },
+      };
+      return inner;
+    };
+
+    const rootInner = makeInner('root');
+    await actor.run(
+      'inv-telemetry',
+      async (ctx) => {
+        const trackedCtx: restate.ActorContext = {
+          ...ctx,
+          working: (fn) => {
+            workingCalls++;
+            return ctx.working(fn);
+          },
+        };
+        const wrapped = createTelemetry(trackedCtx, ctx.invocation.cancelSignal, rootInner);
+        expect(wrapped.metrics).toBe(metrics);
+        expect(wrapped.propagation).toBeDefined();
+
+        // inject unwraps the wrapped context before calling inner.propagation.inject
+        const carrier = wrapped.propagation!.inject(wrapped);
+        expect(carrier).toEqual({ traceparent: 'root' });
+        expect(seenInjected).toEqual([rootInner]);
+
+        // extract re-wraps the extracted context so model spans still keep-alive and record Restate spans
+        const extracted = wrapped.propagation!.extract(carrier);
+        expect(extracted.metrics).toBe(metrics);
+        await extracted.startSpan(
+          {
+            name: 'pi.ai.request',
+            attributes: { provider: 'teller', model: 'teller' },
+            links: [{ context: wrapped }],
+          },
+          async (span) => {
+            span.addLink({ context: extracted });
+            // inject on a wrapped span unwraps to the inner span
+            const spanCarrier = span.propagation!.inject(span);
+            expect(spanCarrier).toEqual({ traceparent: 'extracted:root' });
+          },
+        );
+      },
+      { spans: restateSpans },
+    ).result;
+
+    expect(workingCalls).toBe(1);
+    expect(restateSpans).toEqual([{ name: 'model teller/teller' }]);
+    // Links passed to inner received unwrapped contexts, not our wrapper objects
+    expect(seenLinks[0]).toBe(rootInner);
+    expect(seenLinks).toHaveLength(2);
+    expect(seenInjected).toHaveLength(2);
+    expect(seenInjected[1]).not.toBe(rootInner);
   });
 });

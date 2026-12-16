@@ -1,11 +1,12 @@
-import { BaseCallbackHandler } from '@langchain/core/callbacks/base';
+import { BaseCallbackHandler, type CallbackHandlerMethods } from '@langchain/core/callbacks/base';
+import { type CallbackManager, ensureHandler } from '@langchain/core/callbacks/manager';
 import { ContextOverflowError } from '@langchain/core/errors';
 import { type AIMessage, type BaseMessage, HumanMessage, ToolMessage } from '@langchain/core/messages';
 import type { RunnableConfig } from '@langchain/core/runnables';
 import { EmptyInputError, GraphRecursionError, InvalidUpdateError, type StateSnapshot } from '@langchain/langgraph';
 import type { SerializerProtocol } from '@langchain/langgraph-checkpoint';
 import * as restate from '@restatedev/actors';
-import { runWithContext } from '@restatedev/actors/internal';
+import { runWithContext, unwrapContext } from '@restatedev/actors/internal';
 import { CONTEXT, SqlCheckpointSaver } from './checkpointer.ts';
 
 export { SqlCheckpointSaver };
@@ -66,7 +67,7 @@ export interface LangGraphSession<App extends CompiledGraphLike = CompiledGraphL
   /** The compiled LangGraph app. */
   readonly app: App;
   /** Restate-wired LangGraph run config (`thread_id`, `ctx`, `durability: 'sync'`, `signal`, and step spans). */
-  readonly config: RunnableConfig & { durability: 'sync'; callbacks: BaseCallbackHandler[] };
+  readonly config: RunnableConfig & { durability: 'sync'; callbacks: NonNullable<RunnableConfig['callbacks']> };
   /** Run one retry-safe turn on this session and return the text of the run's last message. */
   ask(
     message: string,
@@ -289,20 +290,48 @@ function lastMessageText(msgs: BaseMessage[]): string {
   return reply.text;
 }
 
+type CallbackItem = BaseCallbackHandler | CallbackHandlerMethods;
+
+function mergeCallbacks(
+  handler: BaseCallbackHandler,
+  ...sources: (RunnableConfig['callbacks'] | undefined)[]
+): NonNullable<RunnableConfig['callbacks']> {
+  let manager: CallbackManager | undefined;
+  const list: CallbackItem[] = [handler];
+  const push = (item: CallbackItem) => {
+    if (!list.includes(item)) list.push(item);
+  };
+  for (const src of sources) {
+    if (src === undefined) continue;
+    if (Array.isArray(src)) {
+      for (const item of src) push(item);
+    } else if (typeof src.copy === 'function') {
+      if (manager === undefined) {
+        manager = src;
+      } else {
+        for (const item of src.handlers) push(item);
+      }
+    }
+  }
+  if (manager === undefined) return list;
+  const extra = list.map(ensureHandler).filter((h) => !manager.handlers.includes(h));
+  return manager.copy(extra, true);
+}
+
 function buildConfig(
   ctx: restate.ActorContext,
   handler: SpanHandler,
   thread: string,
   signal: AbortSignal,
   extra?: RunnableConfig & Record<string, unknown>,
-): RunnableConfig & { durability: 'sync'; callbacks: BaseCallbackHandler[] } {
-  const extraCallbacks = Array.isArray(extra?.callbacks) ? (extra.callbacks as BaseCallbackHandler[]) : [];
+  callbacks: NonNullable<RunnableConfig['callbacks']> = mergeCallbacks(handler, extra?.callbacks),
+): RunnableConfig & { durability: 'sync'; callbacks: NonNullable<RunnableConfig['callbacks']> } {
   return {
     ...extra,
     configurable: { ...extra?.configurable, thread_id: thread, [CONTEXT]: ctx },
     durability: 'sync',
     signal,
-    callbacks: [handler, ...extraCallbacks],
+    callbacks,
   };
 }
 
@@ -326,7 +355,8 @@ export function langgraph<App extends CompiledGraphLike = CompiledGraphLike>(
     ? graphOrApp.compile({ checkpointer: new SqlCheckpointSaver(undefined, options?.serde) })
     : graphOrApp;
 
-  function open(ctx: restate.ActorContext, openOptions?: OpenOptions): LangGraphSession<App> {
+  function open(rawCtx: restate.ActorContext, openOptions?: OpenOptions): LangGraphSession<App> {
+    const ctx = unwrapContext(rawCtx);
     const thread = openOptions?.thread ?? defaultThread;
     const signal = openOptions?.signal ?? ctx.invocation.cancelSignal;
     const handler = new SpanHandler(ctx, signal);
@@ -335,15 +365,18 @@ export function langgraph<App extends CompiledGraphLike = CompiledGraphLike>(
     const mergeExtra = (extra?: RunnableConfig & Record<string, unknown>) =>
       extra === undefined
         ? baseConfig
-        : buildConfig(ctx, handler, thread, signal, {
-            ...openOptions?.config,
-            ...extra,
-            configurable: { ...openOptions?.config?.configurable, ...extra.configurable },
-            callbacks: [
-              ...(Array.isArray(openOptions?.config?.callbacks) ? openOptions.config.callbacks : []),
-              ...(Array.isArray(extra.callbacks) ? extra.callbacks : []),
-            ],
-          });
+        : buildConfig(
+            ctx,
+            handler,
+            thread,
+            signal,
+            {
+              ...openOptions?.config,
+              ...extra,
+              configurable: { ...openOptions?.config?.configurable, ...extra.configurable },
+            },
+            mergeCallbacks(handler, openOptions?.config?.callbacks, extra.callbacks),
+          );
 
     const invoke = (async (
       input: Parameters<App['invoke']>[0],

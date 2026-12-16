@@ -453,8 +453,17 @@ export async function withAttempt<T>(
 
 const currentActorContext = new AsyncLocalStorage<ActorContext | 'view'>();
 
+/** Unwrap the ambient {@link ctx} getter to the current handler's concrete {@link ActorContext}. */
+export function unwrapContext(context: ActorContext): ActorContext {
+  return context === ctx ? activeActorContext() : context;
+}
+
 /** Run `fn` with `context` bound to {@link ctx}. Used by actor invocations, integrations, and tests. */
 export function runWithContext<T>(context: ActorContext | 'view', fn: () => T): T {
+  if (context === ctx) {
+    activeActorContext();
+    return fn();
+  }
   return currentActorContext.run(context, fn);
 }
 
