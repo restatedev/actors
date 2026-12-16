@@ -12,7 +12,8 @@ server to run: Restate routes by key and runs the actor when an invocation arriv
 - **A database per key.** `ctx.db` is the key's own SQLite-compatible database, stored in Restate with the actor's
   state.
 - **Retries without replay.** Restate runs each invocation in attempts on its explicit recovery protocol. After a crash
-  or error, the next attempt runs the handler again from its first line against what the database has committed.
+  or error, the next attempt runs the handler again from its first line against what the database has committed, so you
+  write handlers to be safe to run again.
 - **Stable ids and suspension.** `ctx.invocation.id` stays the same across attempts so a handler can record what it has
   already done; while waiting on another service, an invocation can suspend without holding a process.
 
@@ -21,7 +22,7 @@ This repository has two libraries:
 - **[`@restatedev/actors`](packages/actors/README.md):** the Restate TypeScript SDK plus `restate.actor`.
 - **[`@restatedev/agents`](packages/agents/README.md):** agent frameworks on an actor — [pi](docs/integrations/pi.md),
   [LangGraph](docs/integrations/langgraph.md), and [OpenCode](docs/integrations/opencode.md) — storing each conversation
-  in the key's database so every turn survives crashes and stops on cancellation.
+  in the key's database; each turn survives a crash and stops on cancellation.
 
 > [!NOTE]
 > **Developer preview.** Actors are new, and their API can still change from one release to the next. Try them,
@@ -64,8 +65,9 @@ await restate.serve(notes);
 
 ## When an attempt fails
 
-`add` above has one statement; a handler of several steps records a stable id with its writes and passes an idempotency
-key to each call so every retry produces the same result ([retries](docs/actors/retries.md)). Restate's UI at
+`add` above records no id, so a retry after its commit can store the note twice. A handler that must count once
+records a stable id with its writes and passes an idempotency key to each call, so every retry produces the same result
+([retries](docs/actors/retries.md)). Restate's UI at
 <http://localhost:9070> shows each invocation and its attempts, including the handler's spans (`ctx.span`), commits,
 calls, and sends.
 
@@ -167,7 +169,7 @@ const pi = (ctx: restate.ActorContext) => ({ models, agent: { model }, tools: [t
 chat: (ctx, message: string) => ask(ctx, pi(ctx), message),
 ```
 
-In Restate's UI, each model request and tool call of a turn is a span of its own, beside the framework's commits. Here a
+In Restate's UI, each model request and tool call of a turn is a span of its own, beside pi's commits. Here a
 turn with a scripted model makes a model request, runs a tool that calls another actor, makes a second request, runs two
 tools at once, and makes a last request:
 
@@ -178,7 +180,7 @@ Each framework is an optional peer dependency of `@restatedev/agents`
 
 | Integration   | Entry                          | State and configuration                                                                 | History (`messages`) | Guide and example                                                                                                 |
 | ------------- | ------------------------------ | --------------------------------------------------------------------------------------- | -------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| **pi**        | `@restatedev/agents/pi`        | `ctx.db`; pass `models`, `agent`, and `tools` per call                                  | in a handler         | [pi](docs/integrations/pi.md#install), [`basic/pi.ts`](packages/examples/basic/pi.ts)                             |
+| **pi**        | `@restatedev/agents/pi`        | `ctx.db`; pass `models`, `agent`, and `tools` to `ask` and `messages`                   | in a handler         | [pi](docs/integrations/pi.md#install), [`basic/pi.ts`](packages/examples/basic/pi.ts)                             |
 | **LangGraph** | `@restatedev/agents/langgraph` | `ctx.db` via `SqlCheckpointSaver`; tools read `ctx` with `actorContext(config)`         | in a view or handler | [LangGraph](docs/integrations/langgraph.md#install), [`basic/langgraph.ts`](packages/examples/basic/langgraph.ts) |
 | **OpenCode**  | `@restatedev/agents/opencode`  | `opencode` database beside `ctx.db`; tools registered as `plugins` in `OpenCodeOptions` | in a handler         | [OpenCode](docs/integrations/opencode.md#install), [`basic/opencode.ts`](packages/examples/basic/opencode.ts)     |
 
