@@ -10,7 +10,8 @@ import { fauxProvider } from '@earendil-works/pi-ai/providers/faux';
 import { createRegistry, defineExtension, defineTool, Harness } from '@earendil-works/pi-durable';
 import { obj } from '@earendil-works/pi-schema';
 import { serveIfMain } from '@restatedev/actors/test/faults';
-import { ask, messages, openStorage } from '@restatedev/agents/pi';
+import { actorContext, messages, pi } from '@restatedev/agents/pi';
+import { openStorage } from '../src/pi/storage.ts';
 import { callTools, say, textOf, unavailable } from './fakes/pi.ts';
 import {
   asked,
@@ -63,19 +64,14 @@ function slowModels(seconds: number, toolSeconds: number | undefined, naps = 1, 
 
 export const slowTool = napper('SlowTool');
 
-function napTool(
-  ctx: restate.ActorContext,
-  toolSeconds = 0,
-  workSeconds: number | undefined,
-  heeds: boolean,
-  how: Napping,
-) {
+function napTool(toolSeconds = 0, workSeconds: number | undefined, heeds: boolean, how: Napping) {
   return defineTool({
     name: 'nap',
     description: NAP,
     parameters: obj({}),
     replay: 'safe',
     execute: async (_args, { callId }, context) => {
+      const ctx = actorContext(context);
       if (workSeconds !== undefined) {
         const worked = await ctx.working(() => work(workSeconds, heeds ? context.abortSignal : undefined, ctx.key));
         return { output: [{ type: 'text', text: worked }] };
@@ -86,23 +82,6 @@ function napTool(
       return { output: [{ type: 'text', text: napped }] };
     },
   });
-}
-
-async function configureRoot(
-  ctx: restate.ActorContext,
-  models: Models,
-  agent: { model: { provider: string; modelId: string } },
-) {
-  const harness = await Harness.open(
-    await openStorage(ctx.db),
-    { models, registry: createRegistry() },
-    BACKGROUND_CONTEXT,
-  );
-  try {
-    await (await harness.root(BACKGROUND_CONTEXT)).configure(agent, BACKGROUND_CONTEXT);
-  } finally {
-    await harness.close(BACKGROUND_CONTEXT);
-  }
 }
 
 export async function answer(
@@ -141,19 +120,40 @@ export async function answer(
   } & Napping = {},
 ) {
   const models = slowModels(seconds, toolSeconds ?? workSeconds, naps, ctx.key, fails);
-  const tools = [napTool(ctx, toolSeconds, workSeconds, heeds, { suspends, aroundSeconds })];
+  const tools = [napTool(toolSeconds, workSeconds, heeds, { suspends, aroundSeconds })];
   const agent = { model: { provider: 'slow', modelId: model } };
   if (keepAlive) {
-    if (configures) await configureRoot(ctx, models, agent);
-    const options = { models, agent, tools };
-    const answered = await ask(ctx, options, message, { requestId });
+    const runner = pi({ models, agent, tools });
+    if (configures) {
+      await using session = await runner.open(ctx);
+      await (await session.root()).configure(agent, session.context);
+    }
+    const answered = await runner.ask(ctx, message, { requestId });
     if (holds) await holdAfterAsk(ctx);
     if (again === undefined) return answered;
-    return ask(ctx, options, again, { requestId: againId });
+    return runner.ask(ctx, again, { requestId: againId });
   }
-  // Without keep-alive: opened by hand without `ask`'s model keep-alive.
+  // Without keep-alive: opened by hand without `pi()`'s model keep-alive.
   const registry = createRegistry();
-  registry.install(defineExtension({ name: 'slow', tools }));
+  const rawTools = [
+    defineTool({
+      name: 'nap',
+      description: NAP,
+      parameters: obj({}),
+      replay: 'safe',
+      execute: async (_args, { callId }, context) => {
+        if (workSeconds !== undefined) {
+          const worked = await ctx.working(() => work(workSeconds, heeds ? context.abortSignal : undefined, ctx.key));
+          return { output: [{ type: 'text', text: worked }] };
+        }
+        const idempotencyKey = `${ctx.key}:${callId}`;
+        const call = () => ctx.rpc(slowTool, ctx.key, { idempotencyKey }).nap(toolSeconds ?? 0);
+        const napped = await napping(ctx, call, { suspends, aroundSeconds }, context.abortSignal);
+        return { output: [{ type: 'text', text: napped }] };
+      },
+    }),
+  ];
+  registry.install(defineExtension({ name: 'slow', tools: rawTools }));
   const harness = await Harness.open(
     await openStorage(ctx.db),
     { models, registry, settings: { restartLimit: Infinity } },
@@ -174,8 +174,6 @@ export async function answer(
   }
 }
 
-const emptyModels = createModels();
-
 export async function chat(ctx: restate.ActorContext, input: string | Turn) {
   const turn = turnOf(input);
   attempted(ctx.invocation.id, turn);
@@ -184,7 +182,7 @@ export async function chat(ctx: restate.ActorContext, input: string | Turn) {
 }
 
 export const history = async (ctx: restate.ActorContext) =>
-  (await messages(ctx, { models: emptyModels })).flatMap((m) =>
+  (await messages(ctx)).flatMap((m) =>
     m.role === 'user' || m.role === 'assistant' || m.role === 'toolResult'
       ? [{ role: m.role === 'toolResult' ? 'tool' : m.role, text: contentText(m.content, '') }]
       : [],

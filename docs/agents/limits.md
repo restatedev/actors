@@ -32,9 +32,9 @@ for the limits that have one.
 
 ## pi
 
-- **`messages` writes pi's tables on a new key and cannot run in a view** (T-6). `SqliteStorage.open` runs its
-  migrations transaction every time it opens, creating tables if they are missing, which a view's read-only database
-  refuses. Today: read history in a handler, or record what a view needs in your own table.
+- **`messages` cannot run in a view once pi's tables exist** (T-6). On an unwritten key `messages` returns `[]` without
+  writing, but once pi's tables exist `SqliteStorage.open` runs its migrations transaction when opening, which a view's
+  read-only database refuses. Today: read history in a handler, or record what a view needs in your own table.
 - **A run left by a killed invocation, or by a cancellation `ask` did not observe, finishes on the next message**
   (T-12, C-7, C-8). If an invocation is killed mid-turn in Restate and never retried, pi finishes that left run when
   the next message is submitted, re-running any `replay: 'safe'` tool call under the same call id in the new
@@ -66,8 +66,8 @@ for the limits that have one.
   `settings: { compaction: { backgroundTokens: 0 } }` to compact only inside the turn.
 - **A conversation keeps the agent configuration it was created with** (A-46). The `agent` option applies only when a
   key's first `ask` creates the conversation; deploying a new model or instructions does not update keys that have
-  already chatted. Today: open pi's Harness on `openStorage(ctx.db)` and call `configure` on the root conversation
-  ([pi](../integrations/pi.md#the-agent-of-a-conversation)).
+  already chatted. Today: open a session with `await using session = await agent.open(ctx)` and call `configure` on
+  `await session.root()` ([pi](../integrations/pi.md#the-agent-of-a-conversation)).
 
 ## LangGraph
 

@@ -15,7 +15,7 @@ import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from '@ear
 import { contentText } from '@earendil-works/pi-ai/utils/text';
 import { defineTool } from '@earendil-works/pi-durable';
 import { obj } from '@earendil-works/pi-schema';
-import { ask as piAsk } from '@restatedev/agents/pi';
+import { actorContext as piActorContext, pi } from '@restatedev/agents/pi';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { AIMessage, type BaseMessage } from '@langchain/core/messages';
 import type { ChatResult } from '@langchain/core/outputs';
@@ -94,7 +94,7 @@ function scripted() {
 
 /** pi with the tool `wait`, which awaits the call the test answers. */
 const piModels = scripted();
-const piOptions = (ctx: restate.ActorContext) => ({
+const piAgent = pi({
   models: piModels,
   agent: { model: { provider: 'logged', modelId: 'logged' } },
   tools: [
@@ -103,7 +103,8 @@ const piOptions = (ctx: restate.ActorContext) => ({
       description: 'Waits for an answer.',
       parameters: obj({}),
       replay: 'safe',
-      execute: async (_args, { callId }) => {
+      execute: async (_args, { callId }, context) => {
+        const ctx = piActorContext(context);
         const answer = await wait(ctx, `${ctx.key}:${callId}`);
         return { output: [{ type: 'text' as const, text: answer }] };
       },
@@ -208,7 +209,7 @@ const logged = restate.actor({
       return `attempt ${ctx.invocation.attempt}`;
     },
     /** A pi turn whose tool awaits the call the test answers: suspends, then answers. */
-    chat: async (ctx: restate.ActorContext, message: string) => piAsk(ctx, piOptions(ctx), message),
+    chat: async (ctx: restate.ActorContext, message: string) => piAgent.ask(ctx, message),
     /** A LangGraph turn whose tool awaits the call the test answers: suspends, then answers. */
     graph: async (ctx: restate.ActorContext, message: string) => langgraphAsk(ctx, langgraphApp, message),
   },

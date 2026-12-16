@@ -19,7 +19,7 @@ import {
   type OpenCodeOptions,
 } from '@restatedev/agents/opencode';
 import type { Plugin } from '@opencode/plugin';
-import { ask as piAsk, messages as piMessages } from '@restatedev/agents/pi';
+import { actorContext as piActorContext, pi } from '@restatedev/agents/pi';
 import { Teller } from './fakes/langgraph.ts';
 import {
   MODEL as OC_MODEL,
@@ -38,18 +38,18 @@ const books = restate.actor({
 
 const ORDER = { id: 'order-7', message: 'Please move 4 from 1 to 3' };
 
-const piTransfer = (ctx: restate.ActorContext) =>
-  defineTool({
-    name: 'transfer',
-    description: 'Move an amount of money from one account to another.',
-    parameters: obj({ from: int(), to: int(), amount: int({ minimum: 1 }) }),
-    replay: 'safe',
-    execute: async (move, { callId }) => {
-      const idempotencyKey = `${ctx.key}:${callId}`;
-      const moved = await ctx.rpc(books, 'main', { idempotencyKey }).transfer(move);
-      return { output: [{ type: 'text', text: moved }] };
-    },
-  });
+const piTransfer = defineTool({
+  name: 'transfer',
+  description: 'Move an amount of money from one account to another.',
+  parameters: obj({ from: int(), to: int(), amount: int({ minimum: 1 }) }),
+  replay: 'safe',
+  execute: async (move, { callId }, context) => {
+    const ctx = piActorContext(context);
+    const idempotencyKey = `${ctx.key}:${callId}`;
+    const moved = await ctx.rpc(books, 'main', { idempotencyKey }).transfer(move);
+    return { output: [{ type: 'text', text: moved }] };
+  },
+});
 
 const langgraphTransfer = tool(
   async (move, config) => {
@@ -77,13 +77,13 @@ describe("pi's teller (packages/examples/docs/pi-teller.ts)", () => {
         return teller(context);
       }),
     );
-    const pi = (ctx: restate.ActorContext) => ({
+    const tellerAgent = pi({
       models,
       agent: { model: { provider: 'teller', modelId: 'teller' } },
-      tools: [piTransfer(ctx)],
+      tools: [piTransfer],
     });
     const chatWithId = (ctx: restate.ActorContext, { id, message }: { id: string; message: string }) =>
-      piAsk(ctx, pi(ctx), message, { requestId: id });
+      tellerAgent.ask(ctx, message, { requestId: id });
     const { actor, calls } = bankDyingIn(bank, []);
     const first = await actor.run('inv1', (ctx) => chatWithId(ctx, ORDER)).result;
     const second = await actor.run('inv2', (ctx) => chatWithId(ctx, ORDER)).result;
@@ -91,7 +91,7 @@ describe("pi's teller (packages/examples/docs/pi-teller.ts)", () => {
     expect(second).toBe(first);
     expect(asked).toEqual(['Please move 4 from 1 to 3', 'moved 4']);
     expect(calls).toHaveLength(1);
-    const stored = await actor.run('read', (ctx) => piMessages(ctx, pi(ctx))).result;
+    const stored = await actor.run('read', (ctx) => tellerAgent.messages(ctx)).result;
     expect(stored.filter((m) => m.role === 'user' || m.role === 'assistant').length).toBeGreaterThanOrEqual(2);
   });
 });
@@ -322,19 +322,18 @@ function formatOpenCodeHistory(session: readonly OpenCodeMessage[]): HistoryRow[
   return rows;
 }
 
-function piBookRoomTool(ctx: restate.ActorContext) {
-  return defineTool({
-    name: 'book_room',
-    description: 'Book a meeting room for a date and time.',
-    parameters: obj({ room: str(), date: str(), time: str() }),
-    replay: 'safe',
-    execute: async (booking, { callId }) => {
-      const idempotencyKey = `${ctx.key}:${callId}`;
-      const confirmation = await ctx.rpc(bookings, 'office', { idempotencyKey }).book(booking);
-      return { output: [{ type: 'text', text: confirmation }] };
-    },
-  });
-}
+const piBookRoomTool = defineTool({
+  name: 'book_room',
+  description: 'Book a meeting room for a date and time.',
+  parameters: obj({ room: str(), date: str(), time: str() }),
+  replay: 'safe',
+  execute: async (booking, { callId }, context) => {
+    const ctx = piActorContext(context);
+    const idempotencyKey = `${ctx.key}:${callId}`;
+    const confirmation = await ctx.rpc(bookings, 'office', { idempotencyKey }).book(booking);
+    return { output: [{ type: 'text', text: confirmation }] };
+  },
+});
 
 function langgraphBookRoomTool() {
   return tool(
@@ -404,10 +403,10 @@ describe('basic agent examples (packages/examples/basic/{pi,langgraph,opencode}.
         return callTools([['book_room', booking]]);
       }),
     );
-    const agentOptions = (ctx: restate.ActorContext) => ({
+    const agent = pi({
       models,
       agent: { model: { provider: 'assistant', modelId: 'assistant' } },
-      tools: [piBookRoomTool(ctx)],
+      tools: [piBookRoomTool],
     });
     const calls: Call[] = [];
     const actor = actorOf(
@@ -418,16 +417,14 @@ describe('basic agent examples (packages/examples/basic/{pi,langgraph,opencode}.
       },
       'alice',
     );
-    const answer = await actor.run('inv1', (ctx) => piAsk(ctx, agentOptions(ctx), 'Book room A on 2026-12-18 at 14:00'))
-      .result;
+    const answer = await actor.run('inv1', (ctx) => agent.ask(ctx, 'Book room A on 2026-12-18 at 14:00')).result;
     expect(answer).toBe(confirmation);
     expect(calls).toHaveLength(1);
     expect(calls[0]?.service).toBe('bookings');
     expect(calls[0]?.key).toBe('office');
     expect(calls[0]?.method).toBe('book');
     expect(calls[0]?.idempotencyKey).toMatch(/^alice:/);
-    const rows = await actor.run('read', async (ctx) => formatPiHistory(await piMessages(ctx, agentOptions(ctx))))
-      .result;
+    const rows = await actor.run('read', async (ctx) => formatPiHistory(await agent.messages(ctx))).result;
     expect(rows).toEqual([
       { role: 'user', text: 'Book room A on 2026-12-18 at 14:00' },
       { role: 'tool call', text: 'book_room' },

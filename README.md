@@ -173,14 +173,14 @@ agent framework's loop runs directly inside a handler ([agents on actors](docs/a
 - **Cancellation and history.** Cancelling the invocation stops the in-flight model request or tool call; `messages`
   reads the stored conversation.
 
-In [`basic/pi.ts`](packages/examples/basic/pi.ts), pass pi's `models`, `agent`, and `tools` to `ask` from
-`@restatedev/agents/pi` to run a turn per invocation:
+In [`basic/pi.ts`](packages/examples/basic/pi.ts), configure an agent once with `pi(...)` from `@restatedev/agents/pi`
+and run a turn per invocation with `agent.ask`:
 
 ```ts
 const model = { provider: 'openai', modelId: 'gpt-6-sol' };
-const agentOptions = (ctx: restate.ActorContext) => ({ models, agent: { model }, tools: [bookRoomTool(ctx)] });
+const agent = pi({ models, agent: { model }, tools: [bookRoomTool] });
 
-chat: (ctx, message: string) => ask(ctx, agentOptions(ctx), message),
+chat: (ctx, message: string) => agent.ask(ctx, message),
 ```
 
 In Restate's UI, each model request and tool call of a turn is a span of its own, beside pi's commits. Here a
@@ -192,11 +192,11 @@ tools at once, and makes a last request:
 Each framework is an optional peer dependency of `@restatedev/agents`
 ([choose an integration](docs/integrations/overview.md)):
 
-| Integration   | Entry                          | State and configuration                                                                 | History (`messages`) | Guide and example                                                                                                 |
-| ------------- | ------------------------------ | --------------------------------------------------------------------------------------- | -------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| **pi**        | `@restatedev/agents/pi`        | `ctx.db`; pass `models`, `agent`, and `tools` to `ask` and `messages`                   | in a handler         | [pi](docs/integrations/pi.md#install), [`basic/pi.ts`](packages/examples/basic/pi.ts)                             |
-| **LangGraph** | `@restatedev/agents/langgraph` | `ctx.db` via `SqlCheckpointSaver`; tools read `ctx` with `actorContext(config)`         | in a view or handler | [LangGraph](docs/integrations/langgraph.md#install), [`basic/langgraph.ts`](packages/examples/basic/langgraph.ts) |
-| **OpenCode**  | `@restatedev/agents/opencode`  | `opencode` database beside `ctx.db`; tools registered as `plugins` in `OpenCodeOptions` | in a handler         | [OpenCode](docs/integrations/opencode.md#install), [`basic/opencode.ts`](packages/examples/basic/opencode.ts)     |
+| Integration   | Entry                          | State and configuration                                                                                     | History (`messages`) | Guide and example                                                                                                 |
+| ------------- | ------------------------------ | ----------------------------------------------------------------------------------------------------------- | -------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| **pi**        | `@restatedev/agents/pi`        | `ctx.db`; configure once with `pi({ models, agent, tools })`; tools read `ctx` with `actorContext(context)` | in a handler         | [pi](docs/integrations/pi.md#install), [`basic/pi.ts`](packages/examples/basic/pi.ts)                             |
+| **LangGraph** | `@restatedev/agents/langgraph` | `ctx.db` via `SqlCheckpointSaver`; tools read `ctx` with `actorContext(config)`                             | in a view or handler | [LangGraph](docs/integrations/langgraph.md#install), [`basic/langgraph.ts`](packages/examples/basic/langgraph.ts) |
+| **OpenCode**  | `@restatedev/agents/opencode`  | `opencode` database beside `ctx.db`; tools registered as `plugins` in `OpenCodeOptions`                     | in a handler         | [OpenCode](docs/integrations/opencode.md#install), [`basic/opencode.ts`](packages/examples/basic/opencode.ts)     |
 
 ## Documentation
 

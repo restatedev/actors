@@ -8,7 +8,9 @@ import * as restate from '@restatedev/actors';
 import { database } from '@restatedev/actors/internal';
 import { ask as langgraphAsk, runConfig, SqlCheckpointSaver } from '@restatedev/agents/langgraph';
 import { ask as opencodeAsk } from '@restatedev/agents/opencode';
-import { ask as piAsk, spans as piSpans, SqlDatabase } from '@restatedev/agents/pi';
+import { pi } from '@restatedev/agents/pi';
+import { SqlDatabase } from '../src/pi/storage.ts';
+import { createTelemetry } from '../src/pi/telemetry.ts';
 import { createModels } from '@earendil-works/pi-ai/models';
 import { defineTool } from '@earendil-works/pi-durable';
 import { obj } from '@earendil-works/pi-schema';
@@ -498,9 +500,10 @@ describe('pi fixes (AG-6, AG-7, M-AG4)', () => {
     // 1. Already-ended attempt throws without opening storage.
     const endedObj = actorOf(piObj, async () => undefined);
     const endedGate = Promise.withResolvers<void>();
+    const endedAgent = pi({ models, agent: { model: { provider: 'teller', modelId: 'teller' } } });
     const endedRun = endedObj.run('inv-ended', async (ctx) => {
       await endedGate.promise;
-      return piAsk(ctx, { models, agent: { model: { provider: 'teller', modelId: 'teller' } } }, 'hi');
+      return endedAgent.ask(ctx, 'hi');
     });
     endedRun.kill();
     endedGate.resolve();
@@ -520,9 +523,12 @@ describe('pi fixes (AG-6, AG-7, M-AG4)', () => {
       },
     });
     const obj2 = actorOf(piObj, async () => undefined);
-    const run2 = obj2.run('inv-stubborn', (ctx) =>
-      piAsk(ctx, { models, agent: { model: { provider: 'teller', modelId: 'teller' } }, tools: [stubborn] }, 'go'),
-    );
+    const stubbornAgent = pi({
+      models,
+      agent: { model: { provider: 'teller', modelId: 'teller' } },
+      tools: [stubborn],
+    });
+    const run2 = obj2.run('inv-stubborn', (ctx) => stubbornAgent.ask(ctx, 'go'));
     await started.promise;
     run2.cancel();
     // Attempt shuts down while stubborn tool is still stuck.
@@ -539,7 +545,7 @@ describe('pi fixes (AG-6, AG-7, M-AG4)', () => {
     await obj1.run(
       'inv1',
       async (ctx) => {
-        const tel = piSpans(ctx);
+        const tel = createTelemetry(ctx);
         await expect(
           tel.startSpan({ name: 'pi.ai.request', attributes: { provider: 'p', model: 'm' } }, async () => {
             throw new Error(longMsg);
@@ -557,7 +563,7 @@ describe('pi fixes (AG-6, AG-7, M-AG4)', () => {
       'inv2',
       async (ctx) => {
         const ac = new AbortController();
-        const tel = piSpans(ctx, ac.signal);
+        const tel = createTelemetry(ctx, ac.signal);
         await tel.startSpan({ name: 'pi.ai.request', attributes: { provider: 'p', model: 'm' } }, async () => {
           ac.abort(new restate.CancelledError());
           return 'ok';
@@ -575,7 +581,7 @@ describe('pi fixes (AG-6, AG-7, M-AG4)', () => {
     const run3 = obj3.run(
       'inv3',
       async (ctx) => {
-        const tel = piSpans(ctx);
+        const tel = createTelemetry(ctx);
         await tel.startSpan({ name: 'pi.ai.request', attributes: { provider: 'p', model: 'm' } }, async () => {
           inSpan.resolve();
           await finishSpan.promise;

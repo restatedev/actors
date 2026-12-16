@@ -3,7 +3,7 @@ import { registerStorageConformance } from '@earendil-works/pi-durable/testing';
 import { asDatabase, open } from '@restatedev/actors/internal';
 import { describe, expect, it } from 'vitest';
 import { memoryStore } from '@restatedev/actors/test/support';
-import { openStorage, SqlDatabase } from '@restatedev/agents/pi';
+import { openStorage, SqlDatabase } from '../../src/pi/storage.ts';
 
 let n = 0;
 

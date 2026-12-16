@@ -7,7 +7,7 @@ the key's database. A turn in each framework is one `ask` call in a handler, as 
 <!-- from: packages/examples/docs/pi-teller.ts#chat -->
 
 ```ts
-chat: (ctx, message: string) => ask(ctx, pi(ctx), message),
+chat: (ctx, message: string) => agent.ask(ctx, message),
 ```
 
 <!-- from: packages/examples/docs/langgraph-teller.ts#chat -->
@@ -29,7 +29,7 @@ flowchart TD
     H["your handler<br/>chat, history"]
     F["the integration<br/>ask, messages"]
     W["the framework<br/>pi-durable, LangGraph, OpenCode"]
-    P["the storage & context<br/>openStorage, SqlCheckpointSaver, actorContext, OpenCode SqlClient"]
+    P["the storage & context<br/>pi SqliteStorage, SqlCheckpointSaver, actorContext, OpenCode SqlClient"]
     S["@restatedev/actors<br/>ctx.db, ctx.invocation, ctx.working"]
     R["Restate<br/>one handler per key, retries, suspension, cancellation"]
     H --> F --> W --> P --> S --> R
@@ -37,7 +37,7 @@ flowchart TD
 
 - **Your handler:** a handler on a `restate.actor`. It decides what a turn is asked, which tools the agent has, what
   the caller receives, and who may call it.
-- **The integration:** `openStorage`, `ask`, `messages`, and `spans` from `@restatedev/agents/pi`;
+- **The integration:** `pi`, `actorContext`, and `messages` from `@restatedev/agents/pi`;
   `SqlCheckpointSaver`, `ask`, `messages`, `runConfig`, and `actorContext` from `@restatedev/agents/langgraph`; and
   `ask` and `messages` from `@restatedev/agents/opencode`. Each connects its framework to the key's database and
   provides retry-safe turns under a request id (default `ctx.invocation.id`), history reads, keep-alive, cancellation

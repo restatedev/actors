@@ -2585,6 +2585,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "restate-actors"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "futures",
+ "napi",
+ "napi-build",
+ "napi-derive",
+ "restate-sdk-shared-core",
+]
+
+[[package]]
 name = "restate-sdk-shared-core"
 version = "8.7.4"
 source = "git+https://github.com/restatedev/sdk-shared-core?rev=c033ab02160be40b4277adea6b9a2da9d991c1cd#c033ab02160be40b4277adea6b9a2da9d991c1cd"
@@ -2616,18 +2628,6 @@ dependencies = [
  "turso_core",
  "url",
  "zstd-safe",
-]
-
-[[package]]
-name = "restate-actors"
-version = "0.1.0"
-dependencies = [
- "bytes",
- "futures",
- "napi",
- "napi-build",
- "napi-derive",
- "restate-sdk-shared-core",
 ]
 
 [[package]]

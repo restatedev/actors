@@ -65,24 +65,22 @@ assumes of Restate, the frameworks and you is specified in
 
 Example: [`basic/pi.ts`](../examples/basic/pi.ts).
 
-`@restatedev/agents/pi` exports five things: `SqlDatabase`, `openStorage`, `ask`, `messages`, and `spans` (plus the `PiOptions` and `AskOptions` types).
+`@restatedev/agents/pi` exports three functions: `pi`, `actorContext`, and `messages` (plus the `PiOptions`, `PiAgent`, `PiSession`, and `AskOptions` types).
 
 ```ts
-const agentOptions = (ctx: restate.ActorContext) => ({ models, agent: { model }, tools: [bookRoomTool(ctx)] });
+const agent = pi({ models, agent: { model }, tools: [bookRoomTool] });
 
 handlers: {
-  chat: (ctx, message: string) => ask(ctx, agentOptions(ctx), message),
-  history: (ctx) => messages(ctx, agentOptions(ctx)),
+  chat: (ctx, message: string) => agent.ask(ctx, message),
+  history: (ctx) => agent.messages(ctx),
 },
 ```
 
-- `new SqlDatabase(ctx.db)`: pi-durable's `SqliteDatabase` facade over `ctx.db`; each pi transaction is one database transaction and `close()` is a no-op.
-- `openStorage(ctx.db, prefix?)`: opens pi-durable's `SqliteStorage` over `SqlDatabase` under its own table prefix (`restate_pi_` by default).
-- `ask(ctx, options, message, { requestId? }?)`: runs one retry-safe turn on pi's root conversation, keeping each model request alive in `ctx.working`, installing `options.tools` as the extension `tools`, passing `restartLimit: Infinity` and `afterFailedRun: 'continue'` unless `options.settings` sets them, and observing spans with `spans(ctx, ctx.invocation.cancelSignal)`. `requestId` defaults to `ctx.invocation.id`. On a cancellation `ask` calls `Conversation.abort()` so pi stores its abort and the turn ends cancelled; at an attempt's end it closes the Harness without aborting the conversation so the next attempt resumes it. A turn pi ends unanswered rejects with a `TerminalError` naming pi's reason only (`unanswered: <reason>`).
-- `messages(ctx, options)`: reads the root conversation's messages (`[]` before its first turn) through a read-only Harness (`readOnly: true`) and closes it. Read in a handler, not a view: pi's `SqliteStorage.open` runs its migrations transaction on open, which a view's read-only database refuses.
-- `spans(ctx, signal?)`: a `TelemetryContext` adapter that observes pi's model requests (`model` with the provider and model id) and tool calls (`tool` with the tool name) as `ctx.span`s, ending failed steps with the error or `aborted` on cancellation.
-
-For pi's own Harness beyond one turn (such as `root.configure`), open `Harness.open(await openStorage(ctx.db), ...)` directly ([pi](../../docs/integrations/pi.md#the-agent-of-a-conversation)).
+- `pi(options)`: configures a pi-durable agent once at module scope, returning `{ ask, open, messages }`. `options` accepts pi's `Harness.open` options (excluding `registry` and `readOnly`), plus `tools` (static or `(ctx) => [...]`, installed as the extension `tools`), `extensions` (static or `(ctx) => [...]`), `agent`, and `prefix` (`'restate_pi_'` by default). Defaults `restartLimit: Infinity` and `afterFailedRun: 'continue'` unless `options.settings` overrides them, keeps each model request alive in `ctx.working`, guards tools against cancellation, and records `model <provider>/<model>` and `tool <name>` spans (composing with any caller-supplied `telemetry`).
+- `agent.ask(ctx, message, { requestId? }?)`: runs one retry-safe turn on pi's root conversation (`message` is any pi `UserInput`, `requestId` defaults to `ctx.invocation.id`). On a cancellation `ask` calls `Conversation.abort()` so pi stores its abort and the turn ends cancelled; at an attempt's end it closes the Harness without aborting the conversation so the next attempt resumes it. A turn pi ends unanswered rejects with a `TerminalError` naming pi's reason only (`unanswered: <reason>`).
+- `await using session = await agent.open(ctx)`: opens a scoped, Restate-wired `PiSession` (`harness`, `context`, `root()`, `ask()`, `messages()`, `close()`) with keep-alive, spans, tool guards, and cancellation/attempt-end cleanup active — for multi-turn handlers or direct `Harness`/`Conversation` operations like `root.configure()`, `root.compact()`, `root.reset()`, or `root.fork()`.
+- `actorContext(context)`: reads the current invocation's `ActorContext` from pi's Chord `Context` inside static tools, hooks, or prompt sections (throwing if outside `pi()` or already stopped).
+- `agent.messages(ctx)` / `messages(ctx, { prefix? }?)`: reads the root conversation's messages (`[]` before its first turn, without writing on an empty key) through a read-only Harness (`readOnly: true`) and closes it. Read in a handler, not a view: once pi's tables exist, `SqliteStorage.open` runs its migrations transaction on open, which a view's read-only database refuses.
 
 ## LangGraph
 

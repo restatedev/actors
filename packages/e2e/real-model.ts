@@ -49,7 +49,7 @@ import { MessagesAnnotation, StateGraph } from '@langchain/langgraph';
 import { ToolNode, toolsCondition } from '@langchain/langgraph/prebuilt';
 import { ChatOpenAI } from '@langchain/openai';
 import { z } from 'zod';
-import { ask as piAsk, messages as piMessages } from '@restatedev/agents/pi';
+import { actorContext as piActorContext, pi } from '@restatedev/agents/pi';
 import {
   ask as langgraphAsk,
   messages as langgraphMessages,
@@ -135,7 +135,7 @@ piModels.setProvider(
       }
     : piOpenAI,
 );
-const piOptions = (ctx: restate.ActorContext) => ({
+const piAgent = pi({
   models: piModels,
   agent: { model: { provider: 'openai', modelId: 'gpt-6-sol' } },
   tools: [
@@ -144,7 +144,8 @@ const piOptions = (ctx: restate.ActorContext) => ({
       description: NAP,
       parameters: obj({}),
       replay: 'safe',
-      execute: async (_args, { callId }) => {
+      execute: async (_args, { callId }, context) => {
+        const ctx = piActorContext(context);
         const idempotencyKey = `${ctx.key}:${callId}`;
         const napped = await ctx.rpc(piNapper, ctx.key, { idempotencyKey }).nap(NAP_SECONDS);
         return { output: [{ type: 'text', text: napped }] };
@@ -155,9 +156,9 @@ const piOptions = (ctx: restate.ActorContext) => ({
 const realPi = restate.actor({
   name: 'RealPi',
   handlers: {
-    chat: (ctx, message: string) => piAsk(ctx, piOptions(ctx), message),
+    chat: (ctx, message: string) => piAgent.ask(ctx, message),
     history: async (ctx) =>
-      (await piMessages(ctx, piOptions(ctx))).map((m) => ({
+      (await piAgent.messages(ctx)).map((m) => ({
         role: m.role,
         text: 'content' in m ? contentText(m.content, '') : '',
       })),

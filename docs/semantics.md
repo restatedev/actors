@@ -694,27 +694,29 @@ make them one after the other. Source: `packages/agents/src/opencode/index.ts`
 
 **T-6.** `messages` returns the conversation's stored messages, and `[]` for
 a key never written. It submits, asks and resumes nothing. In pi,
-`messages(ctx, options)` opens a read-only Harness (`readOnly: true`) on
-`openStorage(ctx.db)`, reads the root conversation without creating it, and
-closes the Harness; opening pi's storage runs its migrations transaction every
-time, creating `restate_pi_*` tables on a key where they are missing. In
-LangGraph, `messages(db, thread?)` reads through `SqlCheckpointSaver` and writes
-nothing in either a handler or a view, returning `[]` when the tables do not
-exist yet. In OpenCode, `messages(ctx, options)` boots OpenCode on
-`database(ctx.db, 'opencode')` (running OpenCode's migrations without
-`SessionRestart.sweep()`) and returns `[]` when `ses_main` does not exist yet
-(T-44, A-53). Source: `packages/agents/src/pi/index.ts` `messages`;
-`packages/agents/src/pi/storage.ts` `openStorage`;
-`packages/agents/src/langgraph/index.ts` `messages`;
+`messages(ctx, { prefix? }?)` (and `agent.messages(ctx)`) checks whether pi's
+tables exist in `ctx.db` (returning `[]` without writing when they do not), then
+opens a read-only Harness (`readOnly: true`) on `openStorage(ctx.db, prefix)`,
+reads the root conversation without creating it, and closes the Harness; once
+tables exist, opening pi's storage runs its migrations transaction, which a
+view's read-only database refuses. In LangGraph, `messages(db, thread?)` reads
+through `SqlCheckpointSaver` and writes nothing in either a handler or a view,
+returning `[]` when the tables do not exist yet. In OpenCode, `messages(ctx,
+options)` boots OpenCode on `database(ctx.db, 'opencode')` (running OpenCode's
+migrations without `SessionRestart.sweep()`) and returns `[]` when `ses_main`
+does not exist yet (T-44, A-53). Source: `packages/agents/src/pi/index.ts`
+`messages`; `packages/agents/src/pi/storage.ts` `hasStorageTables`,
+`openStorage`; `packages/agents/src/langgraph/index.ts` `messages`;
 `packages/agents/src/langgraph/checkpointer.ts` `SqlCheckpointSaver`;
 `packages/agents/src/opencode/index.ts` `messages`. Read:
 `@earendil-works/pi-durable@1.8.0` `dist/storage/sqlite/storage.js`
 `applySqliteMigrationsForSchema`; `@earendil-works/chord@1.8.0`
 `dist/sqlite/migrations.js` `applySqliteMigrations`.
 
-**T-7.** pi's and OpenCode's `ask` and `messages` take a handler's context only; LangGraph's
+**T-7.** pi's (`agent.ask`, `agent.open`, `agent.messages`, `messages`) and
+OpenCode's `ask` and `messages` take a handler's context only; LangGraph's
 `ask` takes a handler's context only, while `messages` takes a handler's or a
-view's database (`ctx.db`). Source: `packages/agents/src/pi/index.ts` `ask`,
+view's database (`ctx.db`). Source: `packages/agents/src/pi/index.ts` `pi`,
 `messages`; `packages/agents/src/langgraph/index.ts` `ask`, `messages`;
 `packages/agents/src/opencode/index.ts` `ask`, `messages`.
 
@@ -725,14 +727,14 @@ Source: `packages/actors/src/actor.ts` `handlerOf`.
 
 **T-9.** Each integration owns these names in the key's databases. pi: the
 root conversation; message id pi's `requestId` = `askOptions.requestId`, by
-default `ctx.invocation.id`; stored in `ctx.db`, tables `restate_pi_*` (pi's),
-and the tools of `options.tools` in the extension `tools`. LangGraph: the
-thread `thread`, default `main`; message id `HumanMessage.id` =
-`options.requestId`, by default `ctx.invocation.id`; stored in `ctx.db`, tables
-`langgraph_checkpoints` and `langgraph_writes`. OpenCode: session `ses_main`;
-message id `msg_${requestId}`, by default `msg_${ctx.invocation.id}`; stored in
-the named database `database(ctx.db, 'opencode')`. Source:
-`packages/agents/src/pi/index.ts` `ask`;
+default `ctx.invocation.id`; stored in `ctx.db`, tables `restate_pi_*` (or
+`options.prefix`), and the tools of `options.tools` in the extension `tools`
+alongside any `options.extensions`. LangGraph: the thread `thread`, default
+`main`; message id `HumanMessage.id` = `options.requestId`, by default
+`ctx.invocation.id`; stored in `ctx.db`, tables `langgraph_checkpoints` and
+`langgraph_writes`. OpenCode: session `ses_main`; message id `msg_${requestId}`,
+by default `msg_${ctx.invocation.id}`; stored in the named database
+`database(ctx.db, 'opencode')`. Source: `packages/agents/src/pi/index.ts` `pi`;
 `packages/agents/src/pi/storage.ts` `openStorage`;
 `packages/agents/src/langgraph/checkpointer.ts` `CREATE_CHECKPOINTS`, `CREATE_WRITES`;
 `packages/agents/src/langgraph/index.ts` `ask`;
@@ -740,14 +742,16 @@ the named database `database(ctx.db, 'opencode')`. Source:
 
 ### pi
 
-**T-11.** `ask(ctx, options, message, askOptions)` uses
-`ctx.invocation.cancelSignal`, installs `options.tools` in a fresh
-registry as `tools`, opens pi's Harness on `openStorage(ctx.db)` with
+**T-11.** `pi(options)` configures an agent whose `ask(ctx, message, askOptions)`
+(and `open(ctx)` session) uses `ctx.invocation.cancelSignal`, attaches `ctx` to
+pi's Chord `Context` for `actorContext(context)`, installs `options.tools` (as
+extension `tools`) and `options.extensions` in a fresh registry with tool abort
+guards, opens pi's Harness on `openStorage(ctx.db, prefix)` with
 `restartLimit: Infinity` and `afterFailedRun: 'continue'` unless
-`options.settings` sets them and
-`telemetry: keepModelsAlive(ctx, open.telemetry ?? spans(ctx, signal))` (which
-runs each `pi.ai.request` and `pi.ai.poll` inside `ctx.working`), opens the
-root conversation with `options.agent`, submits `{ type: 'input', content:
+`options.settings` sets them and `telemetry: createTelemetry(ctx, signal,
+options.telemetry)` (which records spans and runs each `pi.ai.request` and
+`pi.ai.poll` inside `ctx.working`, composing with any caller telemetry), opens
+the root conversation with `options.agent`, submits `{ type: 'input', content:
 message, requestId }` (`askOptions.requestId`, by default `ctx.invocation.id`),
 waits for the submission, reads the answer entry, and closes the Harness. If it
 settles `done`, `ask` returns the text of the submission's answer entry.
@@ -756,9 +760,9 @@ Otherwise it rejects with a `TerminalError` whose message is `unanswered:
 and the invocation's failure get no provider text. The `agent` option takes
 effect only when this `ask` creates the root conversation, on a key's first
 turn: pi keeps a conversation's agent until `Conversation.configure` changes it
-(A-46). Source: `packages/agents/src/pi/index.ts` `ask`, `keepModelsAlive`,
-`withDefaultSettings`; `packages/agents/src/pi/storage.ts` `openStorage`,
-`SqlDatabase`.
+(A-46). Source: `packages/agents/src/pi/index.ts` `pi`, `actorContext`,
+`withDefaultSettings`; `packages/agents/src/pi/telemetry.ts` `createTelemetry`;
+`packages/agents/src/pi/storage.ts` `openStorage`, `SqlDatabase`.
 
 **T-12.** On a retry, the submit finds the earlier submission by its request id
 and writes nothing (A-15). A run that had ended is answered without a model
@@ -796,12 +800,11 @@ or the error is not retryable, the run ends unanswered and `ask` rejects with
 a `TerminalError`, which Restate does not retry (A-18). Source:
 `packages/agents/src/pi/index.ts` `ask`.
 
-**T-39.** Each model request and each tool call of a pi turn run with
-`spans(ctx, signal?)` as `HarnessOptions.telemetry` (the default inside
-`keepModelsAlive` in `ask`) is a
-span of the invocation (`ctx.span`), shown in Restate's UI; `spans` itself
-observes only and keeps nothing alive (in `ask`, `keepModelsAlive` wraps it so
-each model request runs in `ctx.working`). A model request (`pi.ai.request`
+**T-39.** Each model request and each tool call of a pi turn run through `pi()`
+is observed by `createTelemetry(ctx, signal, options.telemetry)` as a span of
+the invocation (`ctx.span`), shown in Restate's UI, while keeping each model
+request alive in `ctx.working` and composing with any caller-supplied
+`options.telemetry`. A model request (`pi.ai.request`
 or `pi.ai.poll`) is `model <provider>/<model id>`; a tool call
 (`pi.durable.phase` for `pi.tool` with `kind: 'run'`) is `tool <name>`. A
 failed model request ends its span with the provider's error (capped by pi-ai);

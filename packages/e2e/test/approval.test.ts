@@ -12,7 +12,7 @@ import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from '@ear
 import { contentText } from '@earendil-works/pi-ai/utils/text';
 import { defineTool, type ToolRegistration } from '@earendil-works/pi-durable';
 import { int, obj } from '@earendil-works/pi-schema';
-import { ask } from '@restatedev/agents/pi';
+import { actorContext, pi } from '@restatedev/agents/pi';
 import { approvals, requestApproval } from '../../examples/docs/tools-approval.ts';
 import { attach, call, outcomes, query, send, serve, skip, until } from './restate.ts';
 
@@ -53,29 +53,29 @@ const approvalsRun = restate.workflow({
 });
 
 /** The example's tool, but awaiting `approvalsRun`'s `run` under the same key. */
-const requestByRun = (ctx: restate.ActorContext) =>
-  defineTool({
-    name: 'request_approval',
-    description: 'Ask a supervisor to approve a transfer.',
-    parameters: obj({ from: int(), to: int(), amount: int({ minimum: 1 }) }),
-    replay: 'safe',
-    execute: async (request, { callId }) => {
-      const key = `${ctx.key}:${callId}`;
-      const decision = await ctx.rpc(approvalsRun, key, { idempotencyKey: key }).run(request);
-      return { output: [{ type: 'text', text: decision }] };
-    },
-  });
+const requestByRun = defineTool({
+  name: 'request_approval',
+  description: 'Ask a supervisor to approve a transfer.',
+  parameters: obj({ from: int(), to: int(), amount: int({ minimum: 1 }) }),
+  replay: 'safe',
+  execute: async (request, { callId }, context) => {
+    const ctx = actorContext(context);
+    const key = `${ctx.key}:${callId}`;
+    const decision = await ctx.rpc(approvalsRun, key, { idempotencyKey: key }).run(request);
+    return { output: [{ type: 'text', text: decision }] };
+  },
+});
 
 let turnKey = '';
-const agentOf = (name: string, tool: (ctx: restate.ActorContext) => ToolRegistration) => {
+const agentOf = (name: string, tool: ToolRegistration) => {
   const models = scripted(() => turnKey);
-  const agent = { model: { provider: 'scripted', modelId: 'approver' } };
+  const runner = pi({ models, agent: { model: { provider: 'scripted', modelId: 'approver' } }, tools: [tool] });
   return restate.actor({
     name,
     handlers: {
       chat: async (ctx: restate.ActorContext, message: string) => {
         turnKey = ctx.key;
-        return ask(ctx, { models, agent, tools: [tool(ctx)] }, message);
+        return runner.ask(ctx, message);
       },
     },
   });

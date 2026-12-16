@@ -104,15 +104,15 @@ writeFileSync(
 run('npm', ['install', '--no-audit', '--no-fund', '--loglevel=error'], { cwd: app });
 
 // A database opens through the addon, and the pi integration loads in an
-// actor, from the package's JavaScript: `ask`, `messages`, `openStorage`
-// and `spans` with a tool, as docs/integrations/pi.md configures it.
+// actor, from the package's JavaScript: `pi`, `actorContext`, and `messages`
+// with a tool, as docs/integrations/pi.md configures it.
 writeFileSync(
   join(app, 'agent.ts'),
   `import * as restate from '@restatedev/actors';
 import { createModels } from '@earendil-works/pi-ai/models';
 import { defineTool } from '@earendil-works/pi-durable';
 import { int, obj } from '@earendil-works/pi-schema';
-import { ask, messages, openStorage, spans, SqlDatabase } from '@restatedev/agents/pi';
+import { actorContext, messages, pi } from '@restatedev/agents/pi';
 import { open } from '@restatedev/actors/internal';
 
 const values = new Map<string, Uint8Array>();
@@ -127,38 +127,46 @@ await db.execute('INSERT INTO t VALUES (42)');
 console.log(\`the addon runs SQL: \${JSON.stringify(await db.values('SELECT n FROM t'))}\`);
 await db.save();
 
-// A tool that reaches its invocation's ctx.
-const double = (ctx: restate.ActorContext) =>
-  defineTool({
-    name: 'double',
-    description: 'Doubles a number.',
-    parameters: obj({ n: int() }),
-    replay: 'safe',
-    execute: async ({ n }, { callId }) => ({ output: [{ type: 'text', text: \`\${2 * n} (\${ctx.key}:\${callId})\` }] }),
-  });
-const pi = (ctx: restate.ActorContext) => ({
+// A static tool that reaches its invocation's ctx via actorContext(context).
+const double = defineTool({
+  name: 'double',
+  description: 'Doubles a number.',
+  parameters: obj({ n: int() }),
+  replay: 'safe',
+  execute: async ({ n }, { callId }, context) => {
+    const ctx = actorContext(context);
+    return { output: [{ type: 'text', text: \`\${2 * n} (\${ctx.key}:\${callId})\` }] };
+  },
+});
+const runner = pi({
   models: createModels(),
   agent: { model: { provider: 'openai', modelId: 'gpt-6-sol' } },
-  tools: [double(ctx)],
+  tools: [double],
 });
 
-// pi's storage in the key's database, and a turn and the history through ask/messages.
+// Turns, history, and direct session access through pi().
 export const agent = restate.actor({
   name: 'agent',
   handlers: {
-    storage: async (ctx, message: string) => \`\${typeof (await openStorage(ctx.db))}: \${message}\`,
-    chat: (ctx, message: string) => ask(ctx, pi(ctx), message),
-    history: async (ctx) => (await messages(ctx, pi(ctx))).map((m) => m.role),
+    chat: (ctx, message: string) => runner.ask(ctx, message),
+    history: async (ctx) => (await runner.messages(ctx)).map((m) => m.role),
+    rawHistory: async (ctx) => (await messages(ctx)).map((m) => m.role),
+    inspect: async (ctx) => {
+      await using session = await runner.open(ctx);
+      return (await session.messages()).length;
+    },
   },
 });
-const loaded = [ask, messages, openStorage, spans, SqlDatabase].every((f) => typeof f === 'function');
+const loaded = [pi, actorContext, messages].every((f) => typeof f === 'function');
 console.log(loaded && Object.keys(agent).length > 0 ? '@restatedev/agents/pi runs' : 'no pi integration');
 
-// Types, not run: the storage takes an actor's database, and \`tools\` gives pi tools.
+// Types, not run: a view's context cannot be passed to \`ask\` or \`messages\`, and \`tools\` requires pi tools.
 // @ts-expect-error
-export const wrong = () => openStorage(42);
+export const noAsk = (ctx: restate.ViewContext) => runner.ask(ctx, 'hi');
 // @ts-expect-error
-export const notTools = (ctx: restate.ActorContext) => ask(ctx, { models: createModels(), tools: [42] }, 'hi');
+export const noMessages = (ctx: restate.ViewContext) => messages(ctx);
+// @ts-expect-error
+export const notTools = () => pi({ models: createModels(), tools: [42] });
 `,
 );
 run(process.execPath, ['agent.ts'], { cwd: app });

@@ -16,7 +16,6 @@ import { describe, expect, it } from 'vitest';
 import { answer as pi, slow } from './slow.ts';
 import { answer as langgraph, slowLangGraph } from './slow-langgraph.ts';
 import { answer as opencode, slowOpenCode } from './slow-opencode.ts';
-import { createModels } from '@earendil-works/pi-ai/models';
 import { messages } from '@restatedev/agents/pi';
 import { asked } from './fakes/slow.ts';
 import { textOf } from './fakes/pi.ts';
@@ -121,9 +120,7 @@ describe('pi, after a cancellation during a model request', () => {
     first.cancel();
     await expect(first.result).rejects.toBeInstanceOf(restate.CancelledError);
     const read = await o.run('read', async (ctx) =>
-      (await messages(ctx, { models: createModels() })).flatMap((m) =>
-        m.role === 'system' ? [] : [`${m.role}: ${textOf(m.content)}`],
-      ),
+      (await messages(ctx)).flatMap((m) => (m.role === 'system' ? [] : [`${m.role}: ${textOf(m.content)}`])),
     ).result;
     expect(read).toEqual(['user: First']);
   }, 20_000);

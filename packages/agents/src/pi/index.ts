@@ -1,25 +1,27 @@
-import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context';
+import { BACKGROUND_CONTEXT, type Context, createContextKey, withContextValue } from '@earendil-works/chord/context';
 import type { Message } from '@earendil-works/pi-ai';
-// pi-ai's subpath: its root index loads every provider.
+// pi-ai's subpaths: its root index loads every provider.
+import { createModels } from '@earendil-works/pi-ai/models';
 import { contentText } from '@earendil-works/pi-ai/utils/text';
 import {
   type AgentChange,
+  type Conversation,
   createRegistry,
   defineExtension,
+  type Extension,
   Harness,
   type HarnessOptions,
   type HarnessSettings,
   ROOT_CONVERSATION_ID,
   type ToolRegistration,
+  type UserInput,
 } from '@earendil-works/pi-durable';
 import * as restate from '@restatedev/actors';
-import { openStorage } from './storage.ts';
+import { DEFAULT_PREFIX, hasStorageTables, openStorage } from './storage.ts';
+import { createTelemetry } from './telemetry.ts';
 
-export { openStorage, SqlDatabase } from './storage.ts';
-
-const ABORTED = 'aborted';
-const DETAIL_LIMIT = 1000;
-const isModelSpan = (name: string) => name === 'pi.ai.request' || name === 'pi.ai.poll';
+const ACTOR_CONTEXT = createContextKey<restate.ActorContext>('@restatedev/agents/pi/context');
+const EMPTY_MODELS = createModels();
 
 function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T | undefined> {
   if (signal.aborted) return Promise.resolve(undefined);
@@ -29,117 +31,6 @@ function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T |
   return Promise.race([promise.catch(() => undefined), aborted.promise]).finally(() =>
     signal.removeEventListener('abort', onAbort),
   );
-}
-
-type TelemetryContext = NonNullable<HarnessOptions['telemetry']>;
-type TelemetrySpan = Parameters<Parameters<TelemetryContext['startSpan']>[1]>[0];
-
-export type PiOptions<Tool extends ToolRegistration = ToolRegistration> = Omit<
-  HarnessOptions<Tool>,
-  'registry' | 'readOnly'
-> & {
-  /** Tools installed in the Harness's registry as the extension `'tools'`. */
-  tools?: readonly Tool[];
-  /** Agent used when creating the root conversation on a key's first turn. */
-  agent?: AgentChange;
-  /** Chord context of pi's calls. Default: `BACKGROUND_CONTEXT`. */
-  context?: Context;
-};
-
-export interface AskOptions {
-  /** Submission request id. Default: `ctx.invocation.id`. */
-  requestId?: string;
-}
-
-/** Telemetry adapter that observes pi's model requests and tool calls as Restate spans. */
-export function spans(ctx: restate.ActorContext, signal: AbortSignal = ctx.invocation.cancelSignal): TelemetryContext {
-  const open = (name: string) => {
-    const done = Promise.withResolvers<void>();
-    ctx.span(name, () => done.promise).catch(() => undefined);
-    return done;
-  };
-  const noop: TelemetrySpan = {
-    startSpan: (options, callback) => telemetry.startSpan(options, callback),
-    addLink() {},
-    addEvent() {},
-    setAttributes() {},
-    setStatus() {},
-  };
-  const telemetry: TelemetryContext = {
-    async startSpan(options, callback) {
-      const attrs = options.attributes;
-      const isModel = isModelSpan(options.name);
-      const isTool = options.name === 'pi.durable.phase' && attrs?.['task.name'] === 'pi.tool' && attrs?.kind === 'run';
-      if (!isModel && !isTool) return callback(noop);
-
-      let done = isModel ? open(`model ${String(attrs?.provider)}/${String(attrs?.model)}`) : undefined;
-      let failure: string | undefined;
-      try {
-        return await callback({
-          ...noop,
-          setAttributes(next) {
-            if (isTool && done === undefined && typeof next['tool.name'] === 'string') {
-              done = open(`tool ${next['tool.name']}`);
-            }
-            if (next.stop === ABORTED || next.outcome === ABORTED) failure = ABORTED;
-          },
-          setStatus(status) {
-            if (status.status === 'error') failure = status.error?.message || status.error?.name || 'error';
-          },
-        });
-      } catch (error) {
-        if (failure === undefined) {
-          failure = error instanceof Error ? error.message || error.name : String(error);
-        }
-        throw error;
-      } finally {
-        const cancelled = signal.aborted && signal.reason instanceof restate.CancelledError;
-        if (cancelled) {
-          done?.reject(new Error(ABORTED));
-        } else if (!ctx.invocation.abortSignal.aborted) {
-          if (failure === undefined) {
-            done?.resolve();
-          } else {
-            const bounded = failure.length > DETAIL_LIMIT ? `${failure.slice(0, DETAIL_LIMIT)}…` : failure;
-            done?.reject(new Error(bounded));
-          }
-        }
-      }
-    },
-  };
-  return telemetry;
-}
-
-/** Wrap `inner` so every pi model request (`pi.ai.request` / `pi.ai.poll`) runs inside `ctx.working`. */
-function keepModelsAlive(ctx: restate.ActorContext, inner: TelemetryContext): TelemetryContext {
-  const wrap = (span: TelemetrySpan): TelemetrySpan => ({
-    ...span,
-    startSpan: (options, callback) => run(span, options, callback),
-  });
-  const run = <T>(
-    target: { startSpan: TelemetryContext['startSpan'] },
-    options: Parameters<TelemetryContext['startSpan']>[0],
-    callback: Parameters<TelemetryContext['startSpan']>[1],
-  ): Promise<T> => {
-    const start = () => target.startSpan(options, (span) => callback(wrap(span)));
-    return (isModelSpan(options.name) ? ctx.working(start) : start()) as Promise<T>;
-  };
-  return { ...inner, startSpan: (options, callback) => run(inner, options, callback) };
-}
-
-const defaultSettings = (given: HarnessSettings | undefined): HarnessSettings => ({
-  ...given,
-  restartLimit: given?.restartLimit ?? Infinity,
-  afterFailedRun: given?.afterFailedRun ?? 'continue',
-});
-
-/**
- * `ask`'s default settings, each unless the caller sets it: `restartLimit: Infinity` (every attempt end looks like a
- * restart to pi) and `afterFailedRun: 'continue'` (if a run left by an earlier invocation fails, pi starts the next
- * run with the queued message instead of keeping it queued while `ask` holds the key).
- */
-function withDefaultSettings(settings: HarnessOptions['settings']): HarnessOptions['settings'] {
-  return typeof settings === 'function' ? () => defaultSettings(settings()) : defaultSettings(settings);
 }
 
 function waitAbort(signal: AbortSignal | undefined): Promise<void> {
@@ -169,9 +60,98 @@ function guardTools<Tool extends ToolRegistration>(tools: readonly Tool[], signa
   }));
 }
 
-async function turn(
+function guardExtension<Tool extends ToolRegistration>(
+  extension: Extension<Tool>,
+  signal: AbortSignal,
+): Extension<Tool> {
+  return extension.tools === undefined ? extension : { ...extension, tools: guardTools(extension.tools, signal) };
+}
+
+const defaultSettings = (given: HarnessSettings | undefined): HarnessSettings => ({
+  ...given,
+  restartLimit: given?.restartLimit ?? Infinity,
+  afterFailedRun: given?.afterFailedRun ?? 'continue',
+});
+
+/**
+ * Default settings unless the caller sets them: `restartLimit: Infinity` (every attempt end looks like a restart to
+ * pi) and `afterFailedRun: 'continue'` (if a run left by an earlier invocation fails, pi starts the next run with the
+ * queued message instead of keeping it queued while the handler holds the key).
+ */
+function withDefaultSettings(settings: HarnessOptions['settings']): HarnessOptions['settings'] {
+  return typeof settings === 'function' ? () => defaultSettings(settings()) : defaultSettings(settings);
+}
+
+/**
+ * Read the current invocation's `ActorContext` from a pi tool's, hook's, or prompt section's Chord `Context`.
+ * Throws if called outside a `pi()` harness or if the invocation has already been stopped.
+ */
+export function actorContext(context: Context): restate.ActorContext {
+  const ctx = context.value(ACTOR_CONTEXT);
+  if (ctx === undefined) {
+    throw new Error('actorContext: no actor context in pi context; run through pi()');
+  }
+  if (ctx.invocation.cancelSignal.aborted) {
+    throw ctx.invocation.cancelSignal.reason ?? new Error('Aborted');
+  }
+  return ctx;
+}
+
+export type PiOptions<Tool extends ToolRegistration = ToolRegistration> = Omit<
+  HarnessOptions<Tool>,
+  'registry' | 'readOnly'
+> & {
+  /**
+   * Tools installed in the Harness's registry as the extension `'tools'`.
+   * Define tools statically at module scope and read `ctx` with {@link actorContext}, or pass `(ctx) => [...]`.
+   */
+  tools?: readonly Tool[] | ((ctx: restate.ActorContext) => readonly Tool[]);
+  /**
+   * pi-durable extensions installed in the Harness's registry (tools, prompt sections, hooks, wraps, custom tasks).
+   * Define statically at module scope or pass `(ctx) => [...]`.
+   */
+  extensions?: readonly Extension<Tool>[] | ((ctx: restate.ActorContext) => readonly Extension<Tool>[]);
+  /** Agent used when creating the root conversation on a key's first turn. */
+  agent?: AgentChange;
+  /** SQLite table prefix in `ctx.db`. Default: `'restate_pi_'`. */
+  prefix?: string;
+};
+
+export interface AskOptions {
+  /** Submission request id. Default: `ctx.invocation.id`. */
+  requestId?: string;
+}
+
+/** An open, Restate-wired pi-durable Harness for one actor handler invocation. */
+export interface PiSession extends AsyncDisposable {
+  /** The underlying pi-durable Harness, wired to `ctx.db`, `ctx.working`, `ctx.span`, and `ctx`. */
+  readonly harness: Harness;
+  /** Chord Context carrying this invocation's `ActorContext` for direct pi-durable calls. */
+  readonly context: Context;
+  /** Return the root conversation, creating it with `options.agent` when absent. */
+  root(): Promise<Conversation>;
+  /** Run one retry-safe turn on the root conversation and return the answer's text. */
+  ask(message: UserInput, options?: AskOptions): Promise<string>;
+  /** Read the root conversation's messages (`[]` before its first turn). */
+  messages(): Promise<readonly Message[]>;
+  /** Close the Harness cleanly, aborting the root conversation on cancellation and leaving it resumable on attempt end. */
+  close(): Promise<void>;
+  [Symbol.asyncDispose](): Promise<void>;
+}
+
+/** A pi-durable agent configured once at module scope and used inside actor handlers. */
+export interface PiAgent {
+  /** Run one retry-safe turn on pi's root conversation and return the answer's text. */
+  ask(ctx: restate.ActorContext, message: UserInput, options?: AskOptions): Promise<string>;
+  /** Open a Restate-wired pi Harness on `ctx.db` (`await using session = await agent.open(ctx)`). */
+  open(ctx: restate.ActorContext): Promise<PiSession>;
+  /** Read the root conversation's messages (`[]` before its first turn) without resuming any work. */
+  messages(ctx: restate.ActorContext): Promise<readonly Message[]>;
+}
+
+async function runTurn(
   harness: Harness,
-  message: string,
+  message: UserInput,
   requestId: string,
   agent: AgentChange | undefined,
   context: Context,
@@ -195,82 +175,122 @@ async function turn(
   return contentText(reply.content, '');
 }
 
-/** Run one retry-safe turn on pi's root conversation and return the answer's text. */
-export async function ask<Tool extends ToolRegistration = ToolRegistration>(
-  ctx: restate.ActorContext,
-  options: PiOptions<Tool>,
-  message: string,
-  askOptions?: AskOptions,
-): Promise<string> {
-  const signal = ctx.invocation.cancelSignal;
-  const requestId = askOptions?.requestId ?? ctx.invocation.id;
-  const { tools, agent, context = BACKGROUND_CONTEXT, ...open } = options;
-  if (signal.aborted && !(signal.reason instanceof restate.CancelledError)) throw signal.reason;
-  const registry = createRegistry<Tool>();
-  if (tools !== undefined) registry.install(defineExtension({ name: 'tools', tools: guardTools(tools, signal) }));
+/** Read the root conversation's messages (`[]` before its first turn) without resuming any work. */
+export async function messages(ctx: restate.ActorContext, options?: { prefix?: string }): Promise<readonly Message[]> {
+  const prefix = options?.prefix ?? DEFAULT_PREFIX;
+  if (!(await hasStorageTables(ctx.db, prefix))) return [];
   const harness = await Harness.open(
-    await openStorage(ctx.db),
-    {
-      ...open,
-      registry,
-      settings: withDefaultSettings(open.settings),
-      telemetry: keepModelsAlive(ctx, open.telemetry ?? spans(ctx, signal)),
-    },
-    context,
+    await openStorage(ctx.db, prefix),
+    { models: EMPTY_MODELS, registry: createRegistry(), readOnly: true },
+    BACKGROUND_CONTEXT,
   );
-
-  const stopped = Promise.withResolvers<never>();
-  const onAbort = () => stopped.reject(signal.reason);
-  signal.addEventListener('abort', onAbort, { once: true });
   try {
-    if (signal.aborted) throw signal.reason;
-    const running = turn(harness, message, requestId, agent, context);
-    running.catch(() => undefined);
-    const answer = await Promise.race([running, stopped.promise]);
-    await harness.close(context);
-    return answer;
-  } catch (error) {
-    if (!signal.aborted) {
-      await harness.close(context).catch(() => undefined);
-      throw error;
-    }
-    if (signal.reason instanceof restate.CancelledError) {
-      // Cancellation: store pi's abort so no later invocation resumes the turn, raced against attempt end.
-      await raceWithAbort(
-        (async () => {
-          await harness
-            .conversation(ROOT_CONVERSATION_ID, context)
-            .then((root) => root?.abort(context))
-            .catch(() => undefined);
-          await harness.close(context).catch(() => undefined);
-        })(),
-        ctx.invocation.abortSignal,
-      );
-    } else {
-      // Attempt ended: store nothing, close without waiting, reject at once.
-      void harness.close(context).catch(() => undefined);
-    }
-    throw signal.reason;
+    const root = await harness.conversation(ROOT_CONVERSATION_ID, BACKGROUND_CONTEXT);
+    return root ? (await root.context(BACKGROUND_CONTEXT)).messages : [];
   } finally {
-    signal.removeEventListener('abort', onAbort);
+    await harness.close(BACKGROUND_CONTEXT).catch(() => undefined);
   }
 }
 
-/** Read the root conversation's messages (`[]` before its first turn) without resuming any work. */
-export async function messages<Tool extends ToolRegistration = ToolRegistration>(
-  ctx: restate.ActorContext,
-  options: PiOptions<Tool>,
-): Promise<readonly Message[]> {
-  const { tools: _tools, agent: _agent, context = BACKGROUND_CONTEXT, ...open } = options;
-  const harness = await Harness.open(
-    await openStorage(ctx.db),
-    { ...open, registry: createRegistry<Tool>(), readOnly: true },
-    context,
-  );
-  try {
-    const root = await harness.conversation(ROOT_CONVERSATION_ID, context);
-    return root ? (await root.context(context)).messages : [];
-  } finally {
-    await harness.close(context).catch(() => undefined);
+/** Configure a pi-durable agent once at module scope for use in Restate actor handlers. */
+export function pi<Tool extends ToolRegistration = ToolRegistration>(options: PiOptions<Tool>): PiAgent {
+  const { tools, extensions, agent, prefix = DEFAULT_PREFIX, ...harnessOptions } = options;
+
+  async function open(ctx: restate.ActorContext): Promise<PiSession> {
+    const signal = ctx.invocation.cancelSignal;
+    if (signal.aborted && !(signal.reason instanceof restate.CancelledError)) throw signal.reason;
+    const context = withContextValue(ACTOR_CONTEXT, ctx, BACKGROUND_CONTEXT);
+    const registry = createRegistry<Tool>();
+    const resolvedTools = typeof tools === 'function' ? tools(ctx) : tools;
+    if (resolvedTools !== undefined) {
+      registry.install(defineExtension({ name: 'tools', tools: guardTools(resolvedTools, signal) }));
+    }
+    const resolvedExtensions = typeof extensions === 'function' ? extensions(ctx) : extensions;
+    if (resolvedExtensions !== undefined) {
+      for (const ext of resolvedExtensions) registry.install(guardExtension(ext, signal));
+    }
+    const harness = await Harness.open(
+      await openStorage(ctx.db, prefix),
+      {
+        ...harnessOptions,
+        registry,
+        settings: withDefaultSettings(harnessOptions.settings),
+        telemetry: createTelemetry(ctx, signal, harnessOptions.telemetry),
+      },
+      context,
+    );
+
+    let closed = false;
+    const close = async (): Promise<void> => {
+      if (closed) return;
+      closed = true;
+      if (!signal.aborted) {
+        await harness.close(context);
+        return;
+      }
+      if (signal.reason instanceof restate.CancelledError) {
+        // Cancellation: store pi's abort so no later invocation resumes the turn, raced against attempt end.
+        await raceWithAbort(
+          (async () => {
+            await harness
+              .conversation(ROOT_CONVERSATION_ID, context)
+              .then((root) => root?.abort(context))
+              .catch(() => undefined);
+            await harness.close(context).catch(() => undefined);
+          })(),
+          ctx.invocation.abortSignal,
+        );
+      } else {
+        // Attempt ended: store nothing, close without waiting, return at once.
+        void harness.close(context).catch(() => undefined);
+      }
+    };
+
+    const askInSession = async (message: UserInput, askOptions?: AskOptions): Promise<string> => {
+      const requestId = askOptions?.requestId ?? ctx.invocation.id;
+      const stopped = Promise.withResolvers<never>();
+      const onAbort = () => stopped.reject(signal.reason);
+      signal.addEventListener('abort', onAbort, { once: true });
+      try {
+        if (signal.aborted) throw signal.reason;
+        const running = runTurn(harness, message, requestId, agent, context);
+        running.catch(() => undefined);
+        return await Promise.race([running, stopped.promise]);
+      } finally {
+        signal.removeEventListener('abort', onAbort);
+      }
+    };
+
+    return {
+      harness,
+      context,
+      root: () => harness.root(context, { agent }),
+      ask: askInSession,
+      messages: async () => {
+        const root = await harness.conversation(ROOT_CONVERSATION_ID, context);
+        return root ? (await root.context(context)).messages : [];
+      },
+      close,
+      [Symbol.asyncDispose]: close,
+    };
   }
+
+  return {
+    open,
+    async ask(ctx, message, askOptions) {
+      const signal = ctx.invocation.cancelSignal;
+      if (signal.aborted && !(signal.reason instanceof restate.CancelledError)) throw signal.reason;
+      if (signal.aborted && !(await hasStorageTables(ctx.db, prefix))) throw signal.reason;
+      const session = await open(ctx);
+      try {
+        const answer = await session.ask(message, askOptions);
+        await session.close();
+        return answer;
+      } catch (error) {
+        await session.close().catch(() => undefined);
+        throw error;
+      }
+    },
+    messages: (ctx) => messages(ctx, { prefix }),
+  };
 }

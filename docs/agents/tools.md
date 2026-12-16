@@ -60,26 +60,26 @@ export const books = restate.actor({
 });
 ```
 
-In pi, read `callId` from the second argument and set `replay: 'safe'` so a cut-off tool call runs again under the same
-id:
+In pi, read `callId` from the second argument, retrieve `ctx` with `actorContext(context)` from the third argument, and
+set `replay: 'safe'` so a cut-off tool call runs again under the same id:
 
 <!-- from: packages/examples/docs/pi-teller.ts#tool -->
 
 ```ts
-const transfer = (ctx: restate.ActorContext) =>
-  defineTool({
-    name: 'transfer',
-    description: 'Move an amount of money from one account to another.',
-    parameters: obj({ from: int(), to: int(), amount: int({ minimum: 1 }) }),
-    // A call a crash cut off runs again under the same call id.
-    replay: 'safe',
-    execute: async (move, { callId }) => {
-      // The actor's key and the call id: the same in every invocation that runs or resumes this call.
-      const idempotencyKey = `${ctx.key}:${callId}`;
-      const moved = await ctx.rpc(books, 'main', { idempotencyKey }).transfer(move);
-      return { output: [{ type: 'text', text: moved }] };
-    },
-  });
+const transfer = defineTool({
+  name: 'transfer',
+  description: 'Move an amount of money from one account to another.',
+  parameters: obj({ from: int(), to: int(), amount: int({ minimum: 1 }) }),
+  // A call a crash cut off runs again under the same call id.
+  replay: 'safe',
+  execute: async (move, { callId }, context) => {
+    const ctx = actorContext(context);
+    // The actor's key and the call id: the same in every invocation that runs or resumes this call.
+    const idempotencyKey = `${ctx.key}:${callId}`;
+    const moved = await ctx.rpc(books, 'main', { idempotencyKey }).transfer(move);
+    return { output: [{ type: 'text', text: moved }] };
+  },
+});
 ```
 
 In LangGraph, read `config.toolCall.id` and retrieve `ctx` with `actorContext(config)`; a retry re-runs the tool call
@@ -151,25 +151,24 @@ Because the model chooses the URL, these tools fetch only from the hosts listed 
 <!-- from: packages/examples/docs/tools-work.ts#pi -->
 
 ```ts
-const piReadPage = (ctx: restate.ActorContext) =>
-  defineTool({
-    name: 'read_page',
-    description: 'Read a web page.',
-    parameters: obj({ url: str() }),
-    replay: 'safe',
-    execute: async ({ url }, _api, context) => {
-      const target = URL.parse(url);
-      if (target?.protocol !== 'https:' || !HOSTS.has(target.hostname)) {
-        return { isError: true, output: [{ type: 'text', text: `Only https pages of ${[...HOSTS].join(', ')}.` }] };
-      }
-      // Keep the attempt alive while the tool does slow work of its own.
-      const text = await ctx.working(async () => {
-        const page = await fetch(target, { signal: context.abortSignal, redirect: 'error' });
-        return (await page.text()).slice(0, LIMIT);
-      });
-      return { output: [{ type: 'text', text }] };
-    },
-  });
+const piReadPage = defineTool({
+  name: 'read_page',
+  description: 'Read a web page.',
+  parameters: obj({ url: str() }),
+  replay: 'safe',
+  execute: async ({ url }, _api, context) => {
+    const target = URL.parse(url);
+    if (target?.protocol !== 'https:' || !HOSTS.has(target.hostname)) {
+      return { isError: true, output: [{ type: 'text', text: `Only https pages of ${[...HOSTS].join(', ')}.` }] };
+    }
+    // Keep the attempt alive while the tool does slow work of its own.
+    const text = await piActorContext(context).working(async () => {
+      const page = await fetch(target, { signal: context.abortSignal, redirect: 'error' });
+      return (await page.text()).slice(0, LIMIT);
+    });
+    return { output: [{ type: 'text', text }] };
+  },
+});
 ```
 
 <!-- from: packages/examples/docs/tools-work.ts#langgraph -->
@@ -272,19 +271,19 @@ Await `decision` outside `ctx.working` so the turn suspends without holding a pr
 <!-- from: packages/examples/docs/tools-approval.ts#tool -->
 
 ```ts
-export const requestApproval = (ctx: restate.ActorContext) =>
-  defineTool({
-    name: 'request_approval',
-    description: 'Ask a supervisor to approve a transfer. Returns "approved" or "rejected: <why>".',
-    parameters: obj({ from: int(), to: int(), amount: int({ minimum: 1 }) }),
-    replay: 'safe',
-    execute: async (request, { callId }) => {
-      // One approval per tool call: the same key in every invocation that runs or resumes this call.
-      const key = `${ctx.key}:${callId}`;
-      const decision = await ctx.rpc(approvals, key, { idempotencyKey: key }).decision(request);
-      return { output: [{ type: 'text', text: decision }] };
-    },
-  });
+export const requestApproval = defineTool({
+  name: 'request_approval',
+  description: 'Ask a supervisor to approve a transfer. Returns "approved" or "rejected: <why>".',
+  parameters: obj({ from: int(), to: int(), amount: int({ minimum: 1 }) }),
+  replay: 'safe',
+  execute: async (request, { callId }, context) => {
+    const ctx = actorContext(context);
+    // One approval per tool call: the same key in every invocation that runs or resumes this call.
+    const key = `${ctx.key}:${callId}`;
+    const decision = await ctx.rpc(approvals, key, { idempotencyKey: key }).decision(request);
+    return { output: [{ type: 'text', text: decision }] };
+  },
+});
 ```
 
 Each pending approval appears in Restate's invocations list as an open invocation of `approvals/<key>/decision`, and the
@@ -349,13 +348,13 @@ LangGraph `actorContext(config)` throws once `config.signal` has aborted.
 In all three frameworks, each tool call opens a `tool <name>` span with the tool's own calls and commits beside it. For
 how each framework handles a tool call cut off by a crash, see [turns](turns.md#where-the-frameworks-differ).
 
-|                    | pi                                                         | LangGraph                                               | OpenCode                                                                                       |
-| ------------------ | ---------------------------------------------------------- | ------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| Kept alive         | each model request; put slow tool work in `ctx.working`    | each model request; put slow tool work in `ctx.working` | each model step and each tool run                                                              |
-| Suspension         | plain `ctx.rpc` outside `ctx.working` suspends             | plain `ctx.rpc` outside `ctx.working` suspends          | tool runs stay alive; no suspension during tool runs                                           |
-| The call id        | `callId` of the second argument                            | `toolCall.id` of the second argument                    | new id if the model retries on resume; key by invocation, tool name and explicit effect fields |
-| The tool's `ctx`   | built per invocation and passed in `options.tools`         | `actorContext(config)` from the second argument         | `plugins: (ctx) => [...]`                                                                      |
-| A tool that throws | an error result the model sees, a `TerminalError` included | `ToolNode`'s error message the model sees               | an error result the model sees                                                                 |
+|                    | pi                                                                           | LangGraph                                               | OpenCode                                                                                       |
+| ------------------ | ---------------------------------------------------------------------------- | ------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| Kept alive         | each model request; put slow tool work in `ctx.working`                      | each model request; put slow tool work in `ctx.working` | each model step and each tool run                                                              |
+| Suspension         | plain `ctx.rpc` outside `ctx.working` suspends                               | plain `ctx.rpc` outside `ctx.working` suspends          | tool runs stay alive; no suspension during tool runs                                           |
+| The call id        | `callId` of the second argument                                              | `toolCall.id` of the second argument                    | new id if the model retries on resume; key by invocation, tool name and explicit effect fields |
+| The tool's `ctx`   | `actorContext(context)` from the third argument (or `tools: (ctx) => [...]`) | `actorContext(config)` from the second argument         | `plugins: (ctx) => [...]`                                                                      |
+| A tool that throws | an error result the model sees, a `TerminalError` included                   | `ToolNode`'s error message the model sees               | an error result the model sees                                                                 |
 
 ## Exactly
 

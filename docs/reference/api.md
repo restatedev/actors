@@ -76,14 +76,14 @@ with its callee's outcome. Send options do not take `cancelSignal`.
 
 ### `@restatedev/agents/pi`
 
-| Export            | Signature                                                                                            | Purpose                                                               |
-| ----------------- | ---------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
-| `ask`             | `(ctx, options: PiOptions, message: string, askOptions?: { requestId?: string }) => Promise<string>` | Run or resume a durable pi turn, keeping model requests alive.        |
-| `messages`        | `(ctx, options: PiOptions) => Promise<readonly Message[]>`                                           | Read native pi root messages (exclusive handler only).                |
-| `openStorage`     | `(db: Database, prefix = 'restate_pi_') => Promise<SqliteStorage>`                                   | Open pi's SQLite storage directly (e.g., to call `root.configure`).   |
-| `SqlDatabase`     | `class SqlDatabase implements SqliteDatabase`                                                        | Adapter bridging `restate.Database` to pi-durable's `SqliteDatabase`. |
-| `spans`           | `(ctx: ActorContext, signal?: AbortSignal) => TelemetryContext`                                      | Telemetry bridge emitting `model <p>/<m>` and `tool <name>` spans.    |
-| `PiOptions<Tool>` | `Omit<HarnessOptions<Tool>, 'registry' \| 'readOnly'> & { tools?, agent?, context? }`                | Configuration object for `ask` and `messages`.                        |
+| Export            | Signature                                                                                         | Purpose                                                                                            |
+| ----------------- | ------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `pi`              | `(options: PiOptions<Tool>) => PiAgent`                                                           | Configure a pi-durable agent once at module scope (`ask`, `open`, `messages`).                     |
+| `actorContext`    | `(context: Context) => ActorContext`                                                              | Read `ctx` inside static pi tools, hooks, or prompt sections; throws if stopped or outside `pi()`. |
+| `messages`        | `(ctx: ActorContext, options?: { prefix?: string }) => Promise<readonly Message[]>`               | Read native pi root messages without an agent config (exclusive handler only).                     |
+| `PiOptions<Tool>` | `Omit<HarnessOptions<Tool>, 'registry' \| 'readOnly'> & { tools?, extensions?, agent?, prefix? }` | Configuration object for `pi()`.                                                                   |
+| `PiAgent`         | `{ ask(ctx, input, opts?), open(ctx), messages(ctx) }`                                            | Configured pi-durable agent handle returned by `pi()`.                                             |
+| `PiSession`       | `AsyncDisposable & { harness, context, root(), ask(input, opts?), messages(), close() }`          | Scoped Restate-wired pi Harness (`await using session = await agent.open(ctx)`).                   |
 
 ### `@restatedev/agents/langgraph`
 

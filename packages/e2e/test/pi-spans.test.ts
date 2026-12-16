@@ -12,7 +12,7 @@ import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from '@ear
 import { contentText } from '@earendil-works/pi-ai/utils/text';
 import { defineTool } from '@earendil-works/pi-durable';
 import { obj, str } from '@earendil-works/pi-schema';
-import { ask } from '@restatedev/agents/pi';
+import { actorContext, pi } from '@restatedev/agents/pi';
 import { attach, type Event, events, held, outcomes, resolveAwakeable, send, serve, skip, until } from './restate.ts';
 
 /** What a failing model request fails with: an error pi does not retry. */
@@ -51,7 +51,7 @@ const spanStock = restate.actor({
 });
 
 const models = scripted();
-const piOptions = (ctx: restate.ActorContext) => ({
+const spanAgent = pi({
   models,
   agent: { model: { provider: 'scripted', modelId: 'spans' } },
   tools: [
@@ -60,7 +60,8 @@ const piOptions = (ctx: restate.ActorContext) => ({
       description: 'Looks up the stock of a product.',
       parameters: obj({ sku: str() }),
       replay: 'safe',
-      execute: async ({ sku }, { callId }) => {
+      execute: async ({ sku }, { callId }, context) => {
+        const ctx = actorContext(context);
         await sleep(300);
         return text(await ctx.rpc(spanStock, 'main', { idempotencyKey: `${ctx.key}:${callId}` }).count(sku));
       },
@@ -70,7 +71,8 @@ const piOptions = (ctx: restate.ActorContext) => ({
       description: 'Notes a product.',
       parameters: obj({ sku: str() }),
       replay: 'safe',
-      execute: async ({ sku }) => {
+      execute: async ({ sku }, _api, context) => {
+        const ctx = actorContext(context);
         await sleep(300);
         await ctx.db.execute('INSERT INTO notes (sku) VALUES (?)', [sku]);
         return text(`noted ${sku}`);
@@ -89,8 +91,9 @@ const piOptions = (ctx: restate.ActorContext) => ({
       description: 'Waits for an answer.',
       parameters: obj({ sku: str() }),
       replay: 'safe',
-      execute: async (_args, { callId }) =>
-        text(
+      execute: async (_args, { callId }, context) => {
+        const ctx = actorContext(context);
+        return text(
           await ctx.rpc<string>({
             service: 'SpanHeld',
             key: ctx.key,
@@ -98,7 +101,8 @@ const piOptions = (ctx: restate.ActorContext) => ({
             input: null,
             idempotencyKey: `${ctx.key}:${callId}`,
           }),
-        ),
+        );
+      },
     }),
   ],
 });
@@ -107,7 +111,7 @@ const spans = restate.actor({
   name: 'Spans',
   schema: ['CREATE TABLE notes (sku TEXT NOT NULL)'],
   handlers: {
-    chat: async (ctx: restate.ActorContext, message: string) => ask(ctx, piOptions(ctx), message),
+    chat: async (ctx: restate.ActorContext, message: string) => spanAgent.ask(ctx, message),
   },
 });
 

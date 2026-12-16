@@ -15,7 +15,7 @@ import { tool } from '@langchain/core/tools';
 import { createReactAgent } from '@langchain/langgraph/prebuilt';
 import { ChatOpenAI } from '@langchain/openai';
 import { z } from 'zod';
-import { ask as piAsk } from '@restatedev/agents/pi';
+import { actorContext as piActorContext, pi } from '@restatedev/agents/pi';
 import { ask as langGraphAsk, actorContext, SqlCheckpointSaver } from '@restatedev/agents/langgraph';
 import { ask as openCodeAsk, type OpenCodeOptions } from '@restatedev/agents/opencode';
 import type { Plugin } from '@opencode/plugin';
@@ -25,25 +25,24 @@ const LIMIT = 10_000;
 const HOSTS = new Set(['docs.restate.dev', 'en.wikipedia.org']);
 
 // #region pi
-const piReadPage = (ctx: restate.ActorContext) =>
-  defineTool({
-    name: 'read_page',
-    description: 'Read a web page.',
-    parameters: obj({ url: str() }),
-    replay: 'safe',
-    execute: async ({ url }, _api, context) => {
-      const target = URL.parse(url);
-      if (target?.protocol !== 'https:' || !HOSTS.has(target.hostname)) {
-        return { isError: true, output: [{ type: 'text', text: `Only https pages of ${[...HOSTS].join(', ')}.` }] };
-      }
-      // Keep the attempt alive while the tool does slow work of its own.
-      const text = await ctx.working(async () => {
-        const page = await fetch(target, { signal: context.abortSignal, redirect: 'error' });
-        return (await page.text()).slice(0, LIMIT);
-      });
-      return { output: [{ type: 'text', text }] };
-    },
-  });
+const piReadPage = defineTool({
+  name: 'read_page',
+  description: 'Read a web page.',
+  parameters: obj({ url: str() }),
+  replay: 'safe',
+  execute: async ({ url }, _api, context) => {
+    const target = URL.parse(url);
+    if (target?.protocol !== 'https:' || !HOSTS.has(target.hostname)) {
+      return { isError: true, output: [{ type: 'text', text: `Only https pages of ${[...HOSTS].join(', ')}.` }] };
+    }
+    // Keep the attempt alive while the tool does slow work of its own.
+    const text = await piActorContext(context).working(async () => {
+      const page = await fetch(target, { signal: context.abortSignal, redirect: 'error' });
+      return (await page.text()).slice(0, LIMIT);
+    });
+    return { output: [{ type: 'text', text }] };
+  },
+});
 // #endregion
 
 // #region langgraph
@@ -92,10 +91,10 @@ const openCodeReadPage: Plugin.Plugin = {
 
 const models = createModels();
 models.setProvider(openaiProvider());
-const piOptions = (ctx: restate.ActorContext) => ({
+const piAgent = pi({
   models,
   agent: { model: { provider: 'openai', modelId: 'gpt-6-sol' } },
-  tools: [piReadPage(ctx)],
+  tools: [piReadPage],
 });
 
 const llm = new ChatOpenAI({ model: 'gpt-6-sol', useResponsesApi: true });
@@ -103,7 +102,7 @@ const langGraphApp = createReactAgent({ llm, tools: [langGraphReadPage], checkpo
 
 const piReader = restate.actor({
   name: 'pi_reader',
-  handlers: { chat: (ctx, message: string) => piAsk(ctx, piOptions(ctx), message) },
+  handlers: { chat: (ctx, message: string) => piAgent.ask(ctx, message) },
 });
 const langGraphReader = restate.actor({
   name: 'langgraph_reader',
