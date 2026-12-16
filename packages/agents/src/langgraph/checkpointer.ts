@@ -23,17 +23,6 @@ export const CONTEXT = Symbol.for('@restatedev/agents/langgraph/context');
 const ctxOf = (config?: { configurable?: object }) =>
   config?.configurable ? (config.configurable as { [CONTEXT]?: ActorContext })[CONTEXT] : undefined;
 
-/**
- * Read the current invocation's `ActorContext` from a tool's or node's run config. A tool or node that starts once
- * its run was stopped gets none: it throws the stop's reason, so nothing acts after a cancellation.
- */
-export function actorContext(config?: { configurable?: object; signal?: AbortSignal }): ActorContext {
-  const ctx = ctxOf(config);
-  if (!ctx) throw new Error('actorContext: no actor context in config; run through langgraph()');
-  if (config?.signal?.aborted) throw config.signal.reason ?? new Error('Aborted');
-  return ctx;
-}
-
 const HAS_TABLES = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'langgraph_checkpoints'";
 
 const CREATE_CHECKPOINTS = `CREATE TABLE IF NOT EXISTS langgraph_checkpoints (

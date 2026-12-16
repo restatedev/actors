@@ -9,7 +9,7 @@ import { ToolNode, toolsCondition } from '@langchain/langgraph/prebuilt';
 import * as restate from '@restatedev/actors';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { actorContext, langgraph, messages, SqlCheckpointSaver } from '@restatedev/agents/langgraph';
+import { langgraph, messages, SqlCheckpointSaver } from '@restatedev/agents/langgraph';
 import { bankDyingIn, actorOf, type Span, until } from './attempt.ts';
 import { Teller } from './fakes/langgraph.ts';
 
@@ -21,8 +21,9 @@ const books = restate.actor({
 
 const transfer = tool(
   async (move, config) => {
-    const ctx = actorContext(config);
-    return ctx.rpc(books, 'main', { idempotencyKey: `${ctx.key}:${config.toolCall!.id}` }).transfer(move);
+    return restate.ctx
+      .rpc(books, 'main', { idempotencyKey: `${restate.ctx.key}:${config.toolCall!.id}` })
+      .transfer(move);
   },
   {
     name: 'transfer',
@@ -97,13 +98,12 @@ describe('compiled-once graph: concurrency, context isolation and metadata', () 
 
     const gatedTransfer = tool(
       async (move, config) => {
-        const ctx = actorContext(config);
-        const key = `${ctx.key}:${config.toolCall!.id}`;
-        seenKeys.set(ctx.key, key);
-        if (ctx.key === 'alice') aliceInTool.resolve();
+        const key = `${restate.ctx.key}:${config.toolCall!.id}`;
+        seenKeys.set(restate.ctx.key, key);
+        if (restate.ctx.key === 'alice') aliceInTool.resolve();
         else bobInTool.resolve();
         await releaseBoth.promise;
-        return ctx.rpc(books, 'main', { idempotencyKey: key }).transfer(move);
+        return restate.ctx.rpc(books, 'main', { idempotencyKey: key }).transfer(move);
       },
       {
         name: 'transfer',
@@ -147,12 +147,13 @@ describe('compiled-once graph: concurrency, context isolation and metadata', () 
   });
 
   it('resumes a retry cut off in a tool call on the same compiled app with the new attempt ctx', async () => {
-    const seen: restate.ActorContext[] = [];
+    const seen: restate.Invocation[] = [];
     const trackingTransfer = tool(
       async (move, config) => {
-        const ctx = actorContext(config);
-        seen.push(ctx);
-        return ctx.rpc(books, 'main', { idempotencyKey: `${ctx.key}:${config.toolCall!.id}` }).transfer(move);
+        seen.push(restate.ctx.invocation);
+        return restate.ctx
+          .rpc(books, 'main', { idempotencyKey: `${restate.ctx.key}:${config.toolCall!.id}` })
+          .transfer(move);
       },
       {
         name: 'transfer',
@@ -178,8 +179,8 @@ describe('compiled-once graph: concurrency, context isolation and metadata', () 
 
     expect(answer).toBe('Done: moved 5');
     expect(seen).toHaveLength(2);
-    expect(seen[0]).toBe(firstCtx);
-    expect(seen[1]).toBe(secondCtx);
+    expect(seen[0]).toBe(firstCtx!.invocation);
+    expect(seen[1]).toBe(secondCtx!.invocation);
     expect(seen[1]).not.toBe(seen[0]);
     expect(calls[1]![1].idempotencyKey).toBe(calls[0]![1].idempotencyKey);
   });
@@ -187,8 +188,8 @@ describe('compiled-once graph: concurrency, context isolation and metadata', () 
   it('stores nothing of ctx in checkpoints or metadata, and forwards ctx into subgraphs and custom context schemas', async () => {
     const subSeen: string[] = [];
     const sub = new StateGraph(MessagesAnnotation)
-      .addNode('tag', async (_state, config) => {
-        subSeen.push(actorContext(config).key);
+      .addNode('tag', async () => {
+        subSeen.push(restate.ctx.key);
         return {};
       })
       .addEdge('__start__', 'tag')
@@ -237,8 +238,8 @@ describe('compiled-once graph: concurrency, context isolation and metadata', () 
     }
   });
 
-  it('throws a clear error when actorContext or SqlCheckpointSaver is used without langgraph()', async () => {
-    expect(() => actorContext({ configurable: { thread_id: 'main' } })).toThrow(/langgraph\(\)/);
+  it('throws a clear error when restate.ctx or SqlCheckpointSaver is used outside a handler', async () => {
+    expect(() => restate.ctx.key).toThrow(/only available inside an actor handler/);
     await expect(new SqlCheckpointSaver().getTuple({ configurable: { thread_id: 'main' } })).rejects.toThrow(
       /no database/,
     );
@@ -464,11 +465,12 @@ describe('keep-alive of model requests and tools', () => {
             });
       });
       const probe = tool(
-        async (_args, config) => {
-          const ctx = actorContext(config);
+        async () => {
           inTool.push(actor.open());
-          await ctx.rpc(books, 'main', { idempotencyKey: `${ctx.key}:1` }).transfer({ from: 1, to: 2, amount: 5 });
-          await ctx.working(async () => {
+          await restate.ctx
+            .rpc(books, 'main', { idempotencyKey: `${restate.ctx.key}:1` })
+            .transfer({ from: 1, to: 2, amount: 5 });
+          await restate.ctx.working(async () => {
             inTool.push(actor.open());
           });
           inTool.push(actor.open());
@@ -538,7 +540,7 @@ describe('keep-alive of model requests and tools', () => {
         },
         { name: 'waiter', description: 'Waits.', schema: z.object({}) },
       );
-      const worker = tool(async (_args, config) => (wrapped ? actorContext(config).working(doWork) : doWork()), {
+      const worker = tool(async () => (wrapped ? restate.ctx.working(doWork) : doWork()), {
         name: 'worker',
         description: 'Works.',
         schema: z.object({}),
@@ -716,9 +718,9 @@ describe('cancellation windows (tool() and plain node)', () => {
           rpcMade++;
           return new Promise(() => {});
         });
-        const agent = windowApp(shape, async (config) => {
+        const agent = windowApp(shape, async () => {
           entered++;
-          return actorContext(config).rpc(books, 'main').transfer({ from: 1, to: 2, amount: 5 });
+          return restate.ctx.rpc(books, 'main').transfer({ from: 1, to: 2, amount: 5 });
         });
         const run = actor.run('inv1', (ctx) => agent.ask(ctx, 'go'), {
           onSync: async () => {
@@ -741,8 +743,8 @@ describe('cancellation windows (tool() and plain node)', () => {
         rpcMade++;
         return new Promise(() => {});
       });
-      const agent = windowApp(shape, async (config) =>
-        actorContext(config).rpc(books, 'main').transfer({ from: 1, to: 2, amount: 5 }),
+      const agent = windowApp(shape, async () =>
+        restate.ctx.rpc(books, 'main').transfer({ from: 1, to: 2, amount: 5 }),
       );
       const spans: Span[] = [];
       const events: string[] = [];
@@ -760,7 +762,7 @@ describe('cancellation windows (tool() and plain node)', () => {
   );
 
   it.each(SHAPES)(
-    '[C-6] window 1c (%s, before actorContext): cancellation before actorContext throws CancelledError without calling ctx.rpc',
+    '[C-6] window 1c (%s, before rpc): cancellation before ctx.rpc throws CancelledError without calling ctx.rpc',
     async (shape) => {
       let rpcMade = 0;
       let thrown: unknown;
@@ -768,10 +770,10 @@ describe('cancellation windows (tool() and plain node)', () => {
         rpcMade++;
         return new Promise(() => {});
       });
-      const agent = windowApp(shape, async (config) => {
+      const agent = windowApp(shape, async () => {
         run.cancel();
         try {
-          return actorContext(config).rpc(books, 'main').transfer({ from: 1, to: 2, amount: 5 });
+          return await restate.ctx.rpc(books, 'main').transfer({ from: 1, to: 2, amount: 5 });
         } catch (error) {
           thrown = error;
           throw error;
@@ -787,38 +789,37 @@ describe('cancellation windows (tool() and plain node)', () => {
 
   it.each(
     SHAPES.flatMap((shape) => [
-      [shape, 'after actorContext (sync)'] as const,
-      [shape, 'after actorContext (across await)'] as const,
+      [shape, 'sync'] as const,
+      [shape, 'across await'] as const,
       [shape, 'with saved typed client'] as const,
       [shape, 'with literal rpc target'] as const,
     ]),
   )(
-    '[C-5][S-19] window 1c (%s, %s): after actorContext, cancellation before ctx.rpc rejects the call before issuing anything while ask ends cancelled',
+    '[C-5][S-19] window 1c (%s, %s): cancellation before ctx.rpc rejects the call before issuing anything while ask ends cancelled',
     async (shape, timing) => {
       let rpcMade = 0;
       const actor = actorOf(bank, async () => {
         rpcMade++;
         return new Promise(() => {});
       });
-      const agent = windowApp(shape, async (config) => {
-        const ctx = actorContext(config);
+      const agent = windowApp(shape, async () => {
         if (timing === 'with saved typed client') {
-          const client = ctx.rpc(books, 'main');
+          const client = restate.ctx.rpc(books, 'main');
           run.cancel();
           await Promise.resolve();
           return client.transfer({ from: 1, to: 2, amount: 5 });
         }
         run.cancel();
-        if (timing === 'after actorContext (across await)') await Promise.resolve();
+        if (timing === 'across await') await Promise.resolve();
         if (timing === 'with literal rpc target') {
-          return ctx.rpc<string>({
+          return restate.ctx.rpc<string>({
             service: books.name,
             key: 'main',
             handler: 'transfer',
             input: { from: 1, to: 2, amount: 5 },
           });
         }
-        return ctx.rpc(books, 'main').transfer({ from: 1, to: 2, amount: 5 });
+        return restate.ctx.rpc(books, 'main').transfer({ from: 1, to: 2, amount: 5 });
       });
       const run = actor.run('inv1', (ctx) => agent.ask(ctx, 'go'));
       await expect(run.result).rejects.toBeInstanceOf(restate.CancelledError);
@@ -845,10 +846,9 @@ describe('cancellation windows (tool() and plain node)', () => {
       });
       const agent = windowApp(
         shape,
-        async (config) => {
-          const ctx = actorContext(config);
+        async () => {
           try {
-            return await ctx.rpc(books, 'main').transfer({ from: 1, to: 2, amount: 5 });
+            return await restate.ctx.rpc(books, 'main').transfer({ from: 1, to: 2, amount: 5 });
           } catch (error) {
             if (behavior === 'catches and returns') return 'bogus-fallback';
             throw error;
@@ -907,12 +907,11 @@ describe('cancellation windows (tool() and plain node)', () => {
         rpcMade++;
         return new Promise(() => {});
       });
-      const agent = windowApp(shape, async (config) => {
-        const ctx = actorContext(config);
+      const agent = windowApp(shape, async () => {
         try {
-          return await ctx.rpc(books, 'main').transfer({ from: 1, to: 2, amount: 5 });
+          return await restate.ctx.rpc(books, 'main').transfer({ from: 1, to: 2, amount: 5 });
         } catch {
-          return await ctx.rpc(books, 'main').transfer({ from: 1, to: 2, amount: 99 });
+          return await restate.ctx.rpc(books, 'main').transfer({ from: 1, to: 2, amount: 99 });
         }
       });
       const run = actor.run('inv1', (ctx) => agent.ask(ctx, 'go'));

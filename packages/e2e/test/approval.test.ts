@@ -12,7 +12,7 @@ import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from '@ear
 import { contentText } from '@earendil-works/pi-ai/utils/text';
 import { defineTool, type ToolRegistration } from '@earendil-works/pi-durable';
 import { int, obj } from '@earendil-works/pi-schema';
-import { actorContext, pi } from '@restatedev/agents/pi';
+import { pi } from '@restatedev/agents/pi';
 import { approvals, requestApproval } from '../../examples/docs/tools-approval.ts';
 import { attach, call, outcomes, query, send, serve, skip, until } from './restate.ts';
 
@@ -58,10 +58,9 @@ const requestByRun = defineTool({
   description: 'Ask a supervisor to approve a transfer.',
   parameters: obj({ from: int(), to: int(), amount: int({ minimum: 1 }) }),
   replay: 'safe',
-  execute: async (request, { callId }, context) => {
-    const ctx = actorContext(context);
-    const key = `${ctx.key}:${callId}`;
-    const decision = await ctx.rpc(approvalsRun, key, { idempotencyKey: key }).run(request);
+  execute: async (request, { callId }) => {
+    const key = `${restate.ctx.key}:${callId}`;
+    const decision = await restate.ctx.rpc(approvalsRun, key, { idempotencyKey: key }).run(request);
     return { output: [{ type: 'text', text: decision }] };
   },
 });

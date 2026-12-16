@@ -49,8 +49,8 @@ import { MessagesAnnotation, StateGraph } from '@langchain/langgraph';
 import { ToolNode, toolsCondition } from '@langchain/langgraph/prebuilt';
 import { ChatOpenAI } from '@langchain/openai';
 import { z } from 'zod';
-import { actorContext as piActorContext, pi } from '@restatedev/agents/pi';
-import { actorContext, langgraph } from '@restatedev/agents/langgraph';
+import { pi } from '@restatedev/agents/pi';
+import { langgraph } from '@restatedev/agents/langgraph';
 import { opencode } from '@restatedev/agents/opencode';
 import type { Plugin } from '@opencode/plugin';
 import { spawnServer } from './restate-server.ts';
@@ -139,10 +139,9 @@ const piAgent = pi({
       description: NAP,
       parameters: obj({}),
       replay: 'safe',
-      execute: async (_args, { callId }, context) => {
-        const ctx = piActorContext(context);
-        const idempotencyKey = `${ctx.key}:${callId}`;
-        const napped = await ctx.rpc(piNapper, ctx.key, { idempotencyKey }).nap(NAP_SECONDS);
+      execute: async (_args, { callId }) => {
+        const idempotencyKey = `${restate.ctx.key}:${callId}`;
+        const napped = await restate.ctx.rpc(piNapper, restate.ctx.key, { idempotencyKey }).nap(NAP_SECONDS);
         return { output: [{ type: 'text', text: napped }] };
       },
     }),
@@ -165,10 +164,9 @@ const langGraphNapper = napperOf('RealLangGraphNap');
 const model = new ChatOpenAI({ model: 'gpt-6-sol', useResponsesApi: true });
 const napTool = tool(
   async (_input, config) => {
-    const ctx = actorContext(config);
     if (!config.toolCall?.id) throw new Error('a tool call without an id');
-    const idempotencyKey = `${ctx.key}:${config.toolCall.id}`;
-    return ctx.rpc(langGraphNapper, ctx.key, { idempotencyKey }).nap(NAP_SECONDS);
+    const idempotencyKey = `${restate.ctx.key}:${config.toolCall.id}`;
+    return restate.ctx.rpc(langGraphNapper, restate.ctx.key, { idempotencyKey }).nap(NAP_SECONDS);
   },
   { name: 'nap', description: NAP, schema: z.object({}) },
 );
@@ -208,7 +206,7 @@ const openCodeAgent = opencode({
   },
   model: { providerID: 'openai', id: 'gpt-6-sol' },
   agent: 'build',
-  plugins: (ctx) => [
+  plugins: [
     {
       id: 'real.nap',
       async setup(plugin) {
@@ -220,8 +218,10 @@ const openCodeAgent = opencode({
             input: z.object({}),
             options: { codemode: false },
             execute: async () => {
-              const idempotencyKey = `${ctx.invocation.id}:nap`;
-              const napped = await ctx.rpc(openCodeNapper, ctx.key, { idempotencyKey }).nap(NAP_SECONDS);
+              const idempotencyKey = `${restate.ctx.invocation.id}:nap`;
+              const napped = await restate.ctx
+                .rpc(openCodeNapper, restate.ctx.key, { idempotencyKey })
+                .nap(NAP_SECONDS);
               return { content: napped };
             },
           });

@@ -19,7 +19,7 @@ import { MessagesAnnotation, StateGraph } from '@langchain/langgraph';
 import { ToolNode, toolsCondition } from '@langchain/langgraph/prebuilt';
 import { ChatOpenAI } from '@langchain/openai';
 import { z } from 'zod';
-import { actorContext, langgraph } from '@restatedev/agents/langgraph';
+import { langgraph } from '@restatedev/agents/langgraph';
 import { books } from './tools-books.ts';
 
 const model = new ChatOpenAI({ model: 'gpt-6-sol', useResponsesApi: true });
@@ -27,11 +27,10 @@ const model = new ChatOpenAI({ model: 'gpt-6-sol', useResponsesApi: true });
 // #region tool
 const transfer = tool(
   async (move, config) => {
-    const ctx = actorContext(config);
     if (!config.toolCall?.id) throw new Error('a tool call without an id');
     // The actor's key and the call id: the same in every invocation that runs or resumes this call.
-    const idempotencyKey = `${ctx.key}:${config.toolCall.id}`;
-    return ctx.rpc(books, 'main', { idempotencyKey }).transfer(move);
+    const idempotencyKey = `${restate.ctx.key}:${config.toolCall.id}`;
+    return restate.ctx.rpc(books, 'main', { idempotencyKey }).transfer(move);
   },
   {
     name: 'transfer',

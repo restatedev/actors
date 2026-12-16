@@ -104,7 +104,7 @@ writeFileSync(
 run('npm', ['install', '--no-audit', '--no-fund', '--loglevel=error'], { cwd: app });
 
 // A database opens through the addon, and the pi integration loads in an
-// actor, from the package's JavaScript: `pi`, `actorContext`, and `messages`
+// actor, from the package's JavaScript: `pi` and `messages`
 // with a tool, as docs/integrations/pi.md configures it.
 writeFileSync(
   join(app, 'agent.ts'),
@@ -112,7 +112,7 @@ writeFileSync(
 import { createModels } from '@earendil-works/pi-ai/models';
 import { defineTool } from '@earendil-works/pi-durable';
 import { int, obj } from '@earendil-works/pi-schema';
-import { actorContext, messages, pi } from '@restatedev/agents/pi';
+import { messages, pi } from '@restatedev/agents/pi';
 import { open } from '@restatedev/actors/internal';
 
 const values = new Map<string, Uint8Array>();
@@ -127,15 +127,14 @@ await db.execute('INSERT INTO t VALUES (42)');
 console.log(\`the addon runs SQL: \${JSON.stringify(await db.values('SELECT n FROM t'))}\`);
 await db.save();
 
-// A static tool that reaches its invocation's ctx via actorContext(context).
+// A static tool that reaches its invocation's context via restate.ctx.
 const double = defineTool({
   name: 'double',
   description: 'Doubles a number.',
   parameters: obj({ n: int() }),
   replay: 'safe',
-  execute: async ({ n }, { callId }, context) => {
-    const ctx = actorContext(context);
-    return { output: [{ type: 'text', text: \`\${2 * n} (\${ctx.key}:\${callId})\` }] };
+  execute: async ({ n }, { callId }) => {
+    return { output: [{ type: 'text', text: \`\${2 * n} (\${restate.ctx.key}:\${callId})\` }] };
   },
 });
 const runner = pi({
@@ -157,7 +156,7 @@ export const agent = restate.actor({
     },
   },
 });
-const loaded = [pi, actorContext, messages].every((f) => typeof f === 'function');
+const loaded = [pi, messages].every((f) => typeof f === 'function');
 console.log(loaded && Object.keys(agent).length > 0 ? '@restatedev/agents/pi runs' : 'no pi integration');
 
 // Types, not run: a view's context cannot be passed to \`ask\` or \`messages\`, and \`tools\` requires pi tools.
@@ -294,13 +293,12 @@ import { tool } from '@langchain/core/tools';
 import { MessagesAnnotation, StateGraph } from '@langchain/langgraph';
 import { ToolNode, toolsCondition } from '@langchain/langgraph/prebuilt';
 import { z } from 'zod';
-import { actorContext, langgraph, messages, SqlCheckpointSaver } from '@restatedev/agents/langgraph';
+import { langgraph, messages, SqlCheckpointSaver } from '@restatedev/agents/langgraph';
 
-// A tool and a graph configured once at module scope; each invocation passes its ctx through langgraph().
+// A tool and a graph configured once at module scope; tools read restate.ctx directly.
 const double = tool(
   async ({ n }, config) => {
-    const ctx = actorContext(config);
-    return \`\${2 * n} (\${ctx.key}:\${config.toolCall?.id})\`;
+    return \`\${2 * n} (\${restate.ctx.key}:\${config.toolCall?.id})\`;
   },
   {
     name: 'double',
@@ -330,7 +328,7 @@ export const teller = restate.actor({
     history: async (ctx) => (await agent.messages(ctx)).map((m) => m.getType()),
   },
 });
-const loaded = [langgraph, messages, actorContext, SqlCheckpointSaver].every((f) => typeof f === 'function');
+const loaded = [langgraph, messages, SqlCheckpointSaver].every((f) => typeof f === 'function');
 console.log(loaded && Object.keys(teller).length > 0 ? '@restatedev/agents/langgraph runs' : 'no LangGraph integration');
 
 // Types, not run: a view's context cannot be passed to \`ask\`.
@@ -377,7 +375,7 @@ import type { Plugin } from '@opencode/plugin';
 import { z } from 'zod';
 import { messages, opencode } from '@restatedev/agents/opencode';
 
-const double = (ctx: restate.ActorContext): Plugin.Plugin => ({
+const double: Plugin.Plugin = {
   id: 'packaging.double',
   async setup(plugin) {
     const reg = await plugin.tool.transform((editor) => {
@@ -387,18 +385,18 @@ const double = (ctx: restate.ActorContext): Plugin.Plugin => ({
         description: 'Doubles a number.',
         input: z.object({ n: z.number() }),
         options: { codemode: false },
-        execute: async ({ n }) => ({ content: \`\${2 * n} (\${ctx.invocation.id})\` }),
+        execute: async ({ n }) => ({ content: \`\${2 * n} (\${restate.ctx.invocation.id})\` }),
       });
     });
     return () => reg.dispose();
   },
-});
+};
 
 const agent = opencode({
   config: { default_agent: 'build' },
   model: { providerID: 'openai', id: 'gpt-6-sol' },
   agent: 'build',
-  plugins: (ctx) => [double(ctx)],
+  plugins: [double],
 });
 
 export const teller = restate.actor({

@@ -11,10 +11,10 @@ import { contentText, type Message } from '@earendil-works/pi-ai';
 import { createModels } from '@earendil-works/pi-ai/models';
 import { int, obj, str } from '@earendil-works/pi-schema';
 import { defineTool } from '@earendil-works/pi-durable';
-import { actorContext, langgraph, messages } from '@restatedev/agents/langgraph';
+import { langgraph, messages } from '@restatedev/agents/langgraph';
 import { opencode, type OpenCodeMessage } from '@restatedev/agents/opencode';
 import type { Plugin } from '@opencode/plugin';
-import { actorContext as piActorContext, pi } from '@restatedev/agents/pi';
+import { pi } from '@restatedev/agents/pi';
 import { Teller } from './fakes/langgraph.ts';
 import {
   MODEL as OC_MODEL,
@@ -38,20 +38,18 @@ const piTransfer = defineTool({
   description: 'Move an amount of money from one account to another.',
   parameters: obj({ from: int(), to: int(), amount: int({ minimum: 1 }) }),
   replay: 'safe',
-  execute: async (move, { callId }, context) => {
-    const ctx = piActorContext(context);
-    const idempotencyKey = `${ctx.key}:${callId}`;
-    const moved = await ctx.rpc(books, 'main', { idempotencyKey }).transfer(move);
+  execute: async (move, { callId }) => {
+    const idempotencyKey = `${restate.ctx.key}:${callId}`;
+    const moved = await restate.ctx.rpc(books, 'main', { idempotencyKey }).transfer(move);
     return { output: [{ type: 'text', text: moved }] };
   },
 });
 
 const langgraphTransfer = tool(
   async (move, config) => {
-    const ctx = actorContext(config);
     if (!config.toolCall?.id) throw new Error('a tool call without an id');
-    const idempotencyKey = `${ctx.key}:${config.toolCall.id}`;
-    return ctx.rpc(books, 'main', { idempotencyKey }).transfer(move);
+    const idempotencyKey = `${restate.ctx.key}:${config.toolCall.id}`;
+    return restate.ctx.rpc(books, 'main', { idempotencyKey }).transfer(move);
   },
   {
     name: 'transfer',
@@ -175,28 +173,26 @@ describe("LangGraph's teller (packages/examples/docs/langgraph-teller.ts)", () =
   });
 });
 
-function opencodeTransferPlugin(ctx: restate.ActorContext): Plugin.Plugin {
-  return {
-    id: 'teller.tools',
-    async setup(plugin) {
-      const reg = await plugin.tool.transform((editor) => {
-        for (const { id } of editor.list()) editor.remove(id);
-        editor.add({
-          name: 'transfer',
-          description: 'Move an amount of money from one account to another.',
-          input: z.object({ from: z.number(), to: z.number(), amount: z.number().min(1) }),
-          options: { codemode: false },
-          execute: async (move) => {
-            const idempotencyKey = `${ctx.invocation.id}:transfer:${move.from}:${move.to}:${move.amount}`;
-            const moved = await ctx.rpc(books, 'main', { idempotencyKey }).transfer(move);
-            return { content: moved };
-          },
-        });
+const opencodeTransferPlugin: Plugin.Plugin = {
+  id: 'teller.tools',
+  async setup(plugin) {
+    const reg = await plugin.tool.transform((editor) => {
+      for (const { id } of editor.list()) editor.remove(id);
+      editor.add({
+        name: 'transfer',
+        description: 'Move an amount of money from one account to another.',
+        input: z.object({ from: z.number(), to: z.number(), amount: z.number().min(1) }),
+        options: { codemode: false },
+        execute: async (move) => {
+          const idempotencyKey = `${restate.ctx.invocation.id}:transfer:${move.from}:${move.to}:${move.amount}`;
+          const moved = await restate.ctx.rpc(books, 'main', { idempotencyKey }).transfer(move);
+          return { content: moved };
+        },
       });
-      return () => reg.dispose();
-    },
-  };
-}
+    });
+    return () => reg.dispose();
+  },
+};
 
 function opencodeHistoryRows(all: OpenCodeMessage[]) {
   return all.flatMap((m) => {
@@ -216,7 +212,7 @@ describe("OpenCode's teller (packages/examples/docs/opencode-teller.ts)", () => 
     model: OC_MODEL,
     agent: 'build',
     fetch: scriptedFetch,
-    plugins: (ctx) => [scriptedPlugin, opencodeTransferPlugin(ctx)],
+    plugins: [scriptedPlugin, opencodeTransferPlugin],
   });
 
   it('chatWithId, asked twice under one id by two invocations: one answer, one model turn, one transfer', async () => {
@@ -323,10 +319,9 @@ const piBookRoomTool = defineTool({
   description: 'Book a meeting room for a date and time.',
   parameters: obj({ room: str(), date: str(), time: str() }),
   replay: 'safe',
-  execute: async (booking, { callId }, context) => {
-    const ctx = piActorContext(context);
-    const idempotencyKey = `${ctx.key}:${callId}`;
-    const confirmation = await ctx.rpc(bookings, 'office', { idempotencyKey }).book(booking);
+  execute: async (booking, { callId }) => {
+    const idempotencyKey = `${restate.ctx.key}:${callId}`;
+    const confirmation = await restate.ctx.rpc(bookings, 'office', { idempotencyKey }).book(booking);
     return { output: [{ type: 'text', text: confirmation }] };
   },
 });
@@ -334,12 +329,11 @@ const piBookRoomTool = defineTool({
 function langgraphBookRoomTool() {
   return tool(
     async (booking, config) => {
-      const ctx = actorContext(config);
       if (!config.toolCall?.id) {
         throw new Error('Tool call is missing an id.');
       }
-      const idempotencyKey = `${ctx.key}:${config.toolCall.id}`;
-      return ctx.rpc(bookings, 'office', { idempotencyKey }).book(booking);
+      const idempotencyKey = `${restate.ctx.key}:${config.toolCall.id}`;
+      return restate.ctx.rpc(bookings, 'office', { idempotencyKey }).book(booking);
     },
     {
       name: 'book_room',
@@ -349,28 +343,26 @@ function langgraphBookRoomTool() {
   );
 }
 
-function opencodeBookRoomPlugin(ctx: restate.ActorContext): Plugin.Plugin {
-  return {
-    id: 'assistant.tools',
-    async setup(plugin) {
-      const registration = await plugin.tool.transform((editor) => {
-        for (const { id } of editor.list()) editor.remove(id);
-        editor.add({
-          name: 'book_room',
-          description: 'Book a meeting room for a date and time.',
-          input: z.object({ room: z.string(), date: z.string(), time: z.string() }),
-          options: { codemode: false },
-          execute: async (booking) => {
-            const idempotencyKey = `${ctx.invocation.id}:book_room:${booking.room}:${booking.date}:${booking.time}`;
-            const confirmation = await ctx.rpc(bookings, 'office', { idempotencyKey }).book(booking);
-            return { content: confirmation };
-          },
-        });
+const opencodeBookRoomPlugin: Plugin.Plugin = {
+  id: 'assistant.tools',
+  async setup(plugin) {
+    const registration = await plugin.tool.transform((editor) => {
+      for (const { id } of editor.list()) editor.remove(id);
+      editor.add({
+        name: 'book_room',
+        description: 'Book a meeting room for a date and time.',
+        input: z.object({ room: z.string(), date: z.string(), time: z.string() }),
+        options: { codemode: false },
+        execute: async (booking) => {
+          const idempotencyKey = `${restate.ctx.invocation.id}:book_room:${booking.room}:${booking.date}:${booking.time}`;
+          const confirmation = await restate.ctx.rpc(bookings, 'office', { idempotencyKey }).book(booking);
+          return { content: confirmation };
+        },
       });
-      return () => registration.dispose();
-    },
-  };
-}
+    });
+    return () => registration.dispose();
+  },
+};
 
 class BookingModel extends Teller {
   override reply(thread: BaseMessage[]) {
@@ -475,7 +467,7 @@ describe('basic agent examples (packages/examples/basic/{pi,langgraph,opencode}.
       model: OC_MODEL,
       agent: 'build',
       fetch: scriptedFetch,
-      plugins: (ctx) => [scriptedPlugin, opencodeBookRoomPlugin(ctx)],
+      plugins: [scriptedPlugin, opencodeBookRoomPlugin],
     });
     const calls: Call[] = [];
     const actor = actorOf(

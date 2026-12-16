@@ -101,11 +101,10 @@ for the limits that have one.
   tool call precedes the thread's last message, the synthetic error answer is placed after that last message rather
   than immediately after the tool call. Today: no workaround is needed.
 - **A second `ctx.rpc` made by a tool or node after a cancellation still issues** (S-19, C-5).
-  `actorContext(config)` throws if `config.signal` is already aborted, and when no call is pending at cancellation the
-  first `ctx.rpc` rejects before issuing. However, a tool or node that already held `ctx`, caught `CancelledError` (or
-  ran after a pending call took it), and makes a second `ctx.rpc` will issue that call and leave the callee running
-  after the turn ends cancelled (per runtime rule S-19). Today: check `config.signal?.aborted` before making a call
-  that must not run after cancellation.
+  When no call is pending at cancellation, the first `ctx.rpc` rejects before issuing. However, a tool or node that
+  caught `CancelledError` (or ran after a pending call took it) and makes a second `ctx.rpc` will issue that call and
+  leave the callee running after the turn ends cancelled (per runtime rule S-19). Today: check `config.signal?.aborted`
+  before making a call that must not run after cancellation.
 
 ## OpenCode
 

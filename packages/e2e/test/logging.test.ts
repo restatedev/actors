@@ -15,7 +15,7 @@ import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from '@ear
 import { contentText } from '@earendil-works/pi-ai/utils/text';
 import { defineTool } from '@earendil-works/pi-durable';
 import { obj } from '@earendil-works/pi-schema';
-import { actorContext as piActorContext, pi } from '@restatedev/agents/pi';
+import { pi } from '@restatedev/agents/pi';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { AIMessage, type BaseMessage } from '@langchain/core/messages';
 import type { ChatResult } from '@langchain/core/outputs';
@@ -23,7 +23,7 @@ import { tool } from '@langchain/core/tools';
 import { MessagesAnnotation, StateGraph } from '@langchain/langgraph';
 import { ToolNode, toolsCondition } from '@langchain/langgraph/prebuilt';
 import { z } from 'zod';
-import { actorContext, langgraph } from '@restatedev/agents/langgraph';
+import { langgraph } from '@restatedev/agents/langgraph';
 import {
   admin,
   attach,
@@ -103,9 +103,8 @@ const piAgent = pi({
       description: 'Waits for an answer.',
       parameters: obj({}),
       replay: 'safe',
-      execute: async (_args, { callId }, context) => {
-        const ctx = piActorContext(context);
-        const answer = await wait(ctx, `${ctx.key}:${callId}`);
+      execute: async (_args, { callId }) => {
+        const answer = await wait(restate.ctx, `${restate.ctx.key}:${callId}`);
         return { output: [{ type: 'text' as const, text: answer }] };
       },
     }),
@@ -136,8 +135,7 @@ class Scripted extends BaseChatModel {
 const langgraphTools = [
   tool(
     async (_args, config) => {
-      const ctx = actorContext(config);
-      return wait(ctx, `${ctx.key}:${config.toolCall!.id}`);
+      return wait(restate.ctx, `${restate.ctx.key}:${config.toolCall!.id}`);
     },
     {
       name: 'wait',

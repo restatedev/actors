@@ -1,5 +1,5 @@
 // Test only: a plain actor running LangGraph natively through
-// @restatedev/agents/langgraph (`ask`, `messages`, `actorContext`,
+// @restatedev/agents/langgraph (`langgraph`, `messages`,
 // `SqlCheckpointSaver`), shaped as examples/basic/langgraph.ts. Its graph is
 // compiled once at module scope. Its model takes SLOW_SECONDS (default 75) to
 // answer: one model request a turn, or with SLOW_TOOL_SECONDS /
@@ -14,7 +14,7 @@ import { MessagesAnnotation, StateGraph } from '@langchain/langgraph';
 import { ToolNode, toolsCondition } from '@langchain/langgraph/prebuilt';
 import { z } from 'zod';
 import { serveIfMain } from '@restatedev/actors/test/faults';
-import { actorContext, langgraph } from '@restatedev/agents/langgraph';
+import { langgraph } from '@restatedev/agents/langgraph';
 import {
   asked,
   attempted,
@@ -108,20 +108,19 @@ interface RunOptions {
   how: Napping;
 }
 
-const runs = new WeakMap<restate.ActorContext, RunOptions>();
+const runs = new WeakMap<restate.Invocation, RunOptions>();
 
 const nap = tool(
   async (_input, config) => {
-    const ctx = actorContext(config);
-    const { toolSeconds, workSeconds, heeds, how } = runs.get(ctx)!;
+    const { toolSeconds, workSeconds, heeds, how } = runs.get(restate.ctx.invocation)!;
     if (workSeconds !== undefined) {
-      return ctx.working(() => work(workSeconds, heeds ? config.signal : undefined, ctx.key));
+      return restate.ctx.working(() => work(workSeconds, heeds ? config.signal : undefined, restate.ctx.key));
     }
     if (!config.toolCall?.id) throw new Error('a tool call without an id');
-    const idempotencyKey = `${ctx.key}:${config.toolCall.id}`;
+    const idempotencyKey = `${restate.ctx.key}:${config.toolCall.id}`;
     return napping(
-      ctx,
-      () => ctx.rpc(slowLangGraphTool, ctx.key, { idempotencyKey }).nap(toolSeconds),
+      restate.ctx,
+      () => restate.ctx.rpc(slowLangGraphTool, restate.ctx.key, { idempotencyKey }).nap(toolSeconds),
       how,
       config.signal,
     );
@@ -132,8 +131,8 @@ const nap = tool(
 const tools = [nap];
 const agent = langgraph(
   new StateGraph(MessagesAnnotation)
-    .addNode('model', async ({ messages: thread }, config) => ({
-      messages: [await runs.get(actorContext(config))!.model.bindTools(tools).invoke(thread)],
+    .addNode('model', async ({ messages: thread }) => ({
+      messages: [await runs.get(restate.ctx.invocation)!.model.bindTools(tools).invoke(thread)],
     }))
     .addNode('tools', new ToolNode(tools))
     .addEdge('__start__', 'model')
@@ -172,7 +171,7 @@ export async function answer(
     againId?: string;
   } & Napping = {},
 ) {
-  runs.set(ctx, {
+  runs.set(ctx.invocation, {
     model: new SlowModel(seconds, toolSeconds ?? workSeconds, naps, ctx.key, fails, refuses),
     toolSeconds: toolSeconds ?? 0,
     workSeconds,

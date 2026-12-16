@@ -12,7 +12,7 @@ import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from '@ear
 import { contentText } from '@earendil-works/pi-ai/utils/text';
 import { defineTool } from '@earendil-works/pi-durable';
 import { obj, str } from '@earendil-works/pi-schema';
-import { actorContext, pi } from '@restatedev/agents/pi';
+import { pi } from '@restatedev/agents/pi';
 import { attach, type Event, events, held, outcomes, resolveAwakeable, send, serve, skip, until } from './restate.ts';
 
 /** What a failing model request fails with: an error pi does not retry. */
@@ -60,10 +60,11 @@ const spanAgent = pi({
       description: 'Looks up the stock of a product.',
       parameters: obj({ sku: str() }),
       replay: 'safe',
-      execute: async ({ sku }, { callId }, context) => {
-        const ctx = actorContext(context);
+      execute: async ({ sku }, { callId }) => {
         await sleep(300);
-        return text(await ctx.rpc(spanStock, 'main', { idempotencyKey: `${ctx.key}:${callId}` }).count(sku));
+        return text(
+          await restate.ctx.rpc(spanStock, 'main', { idempotencyKey: `${restate.ctx.key}:${callId}` }).count(sku),
+        );
       },
     }),
     defineTool({
@@ -71,10 +72,9 @@ const spanAgent = pi({
       description: 'Notes a product.',
       parameters: obj({ sku: str() }),
       replay: 'safe',
-      execute: async ({ sku }, _api, context) => {
-        const ctx = actorContext(context);
+      execute: async ({ sku }) => {
         await sleep(300);
-        await ctx.db.execute('INSERT INTO notes (sku) VALUES (?)', [sku]);
+        await restate.ctx.db.execute('INSERT INTO notes (sku) VALUES (?)', [sku]);
         return text(`noted ${sku}`);
       },
     }),
@@ -91,15 +91,14 @@ const spanAgent = pi({
       description: 'Waits for an answer.',
       parameters: obj({ sku: str() }),
       replay: 'safe',
-      execute: async (_args, { callId }, context) => {
-        const ctx = actorContext(context);
+      execute: async (_args, { callId }) => {
         return text(
-          await ctx.rpc<string>({
+          await restate.ctx.rpc<string>({
             service: 'SpanHeld',
-            key: ctx.key,
+            key: restate.ctx.key,
             handler: 'wait',
             input: null,
-            idempotencyKey: `${ctx.key}:${callId}`,
+            idempotencyKey: `${restate.ctx.key}:${callId}`,
           }),
         );
       },

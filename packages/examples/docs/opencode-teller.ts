@@ -19,7 +19,7 @@ import { z } from 'zod';
 import { books } from './tools-books.ts';
 
 // #region tool
-const transfer = (ctx: restate.ActorContext): Plugin.Plugin => ({
+const transfer: Plugin.Plugin = {
   id: 'teller.tools',
   async setup(plugin) {
     const reg = await plugin.tool.transform((editor) => {
@@ -32,15 +32,15 @@ const transfer = (ctx: restate.ActorContext): Plugin.Plugin => ({
         options: { codemode: false },
         execute: async (move) => {
           // Key by the invocation, tool name, and explicit effect fields: OpenCode gives a resumed call a new id.
-          const idempotencyKey = `${ctx.invocation.id}:transfer:${move.from}:${move.to}:${move.amount}`;
-          const moved = await ctx.rpc(books, 'main', { idempotencyKey }).transfer(move);
+          const idempotencyKey = `${restate.ctx.invocation.id}:transfer:${move.from}:${move.to}:${move.amount}`;
+          const moved = await restate.ctx.rpc(books, 'main', { idempotencyKey }).transfer(move);
           return { content: moved };
         },
       });
     });
     return () => reg.dispose();
   },
-});
+};
 // #endregion
 
 // #region options
@@ -51,7 +51,7 @@ const agent = opencode({
   },
   model: { providerID: 'openai', id: 'gpt-6-sol' },
   agent: 'build',
-  plugins: (ctx) => [transfer(ctx)],
+  plugins: [transfer],
 });
 // #endregion
 

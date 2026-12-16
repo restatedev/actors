@@ -11,7 +11,6 @@
 import * as restate from '@restatedev/actors';
 import { defineTool } from '@earendil-works/pi-durable';
 import { int, obj } from '@earendil-works/pi-schema';
-import { actorContext } from '@restatedev/agents/pi';
 
 // #region approvals
 export const approvals = restate.workflow({
@@ -35,11 +34,10 @@ export const requestApproval = defineTool({
   description: 'Ask a supervisor to approve a transfer. Returns "approved" or "rejected: <why>".',
   parameters: obj({ from: int(), to: int(), amount: int({ minimum: 1 }) }),
   replay: 'safe',
-  execute: async (request, { callId }, context) => {
-    const ctx = actorContext(context);
+  execute: async (request, { callId }) => {
     // One approval per tool call: the same key in every invocation that runs or resumes this call.
-    const key = `${ctx.key}:${callId}`;
-    const decision = await ctx.rpc(approvals, key, { idempotencyKey: key }).decision(request);
+    const key = `${restate.ctx.key}:${callId}`;
+    const decision = await restate.ctx.rpc(approvals, key, { idempotencyKey: key }).decision(request);
     return { output: [{ type: 'text', text: decision }] };
   },
 });

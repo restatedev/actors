@@ -15,8 +15,8 @@ import { tool } from '@langchain/core/tools';
 import { createReactAgent } from '@langchain/langgraph/prebuilt';
 import { ChatOpenAI } from '@langchain/openai';
 import { z } from 'zod';
-import { actorContext as piActorContext, pi } from '@restatedev/agents/pi';
-import { actorContext, langgraph, SqlCheckpointSaver } from '@restatedev/agents/langgraph';
+import { pi } from '@restatedev/agents/pi';
+import { langgraph, SqlCheckpointSaver } from '@restatedev/agents/langgraph';
 import { opencode } from '@restatedev/agents/opencode';
 import type { Plugin } from '@opencode/plugin';
 
@@ -36,7 +36,7 @@ const piReadPage = defineTool({
       return { isError: true, output: [{ type: 'text', text: `Only https pages of ${[...HOSTS].join(', ')}.` }] };
     }
     // Keep the attempt alive while the tool does slow work of its own.
-    const text = await piActorContext(context).working(async () => {
+    const text = await restate.ctx.working(async () => {
       const page = await fetch(target, { signal: context.abortSignal, redirect: 'error' });
       return (await page.text()).slice(0, LIMIT);
     });
@@ -53,7 +53,7 @@ const langGraphReadPage = tool(
       return `Only https pages of ${[...HOSTS].join(', ')}.`;
     }
     // Keep the attempt alive while the tool does slow work of its own.
-    return actorContext(config).working(async () => {
+    return restate.ctx.working(async () => {
       const page = await fetch(target, { signal: config.signal, redirect: 'error' });
       return (await page.text()).slice(0, LIMIT);
     });

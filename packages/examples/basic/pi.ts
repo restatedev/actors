@@ -15,7 +15,7 @@
  *     # => [{"id":"inv_...","room":"Room A","date":"2026-12-18","time":"14:00"}]
  */
 import * as restate from '@restatedev/actors';
-import { actorContext, pi } from '@restatedev/agents/pi';
+import { pi } from '@restatedev/agents/pi';
 import { contentText, type Message } from '@earendil-works/pi-ai';
 import { createModels } from '@earendil-works/pi-ai/models';
 import { openaiProvider } from '@earendil-works/pi-ai/providers/openai';
@@ -40,11 +40,10 @@ const bookRoomTool = defineTool({
   description: 'Book a meeting room for a date and time.',
   parameters: obj({ room: str(), date: str(), time: str() }),
   replay: 'safe',
-  execute: async (booking, { callId }, context) => {
-    const ctx = actorContext(context);
-    // ctx.key and callId stay the same on every retry and resumed turn, so bookings records each call once.
-    const idempotencyKey = `${ctx.key}:${callId}`;
-    const confirmation = await ctx.rpc(bookings, 'office', { idempotencyKey }).book(booking);
+  execute: async (booking, { callId }) => {
+    // restate.ctx.key and callId stay the same on every retry and resumed turn, so bookings records each call once.
+    const idempotencyKey = `${restate.ctx.key}:${callId}`;
+    const confirmation = await restate.ctx.rpc(bookings, 'office', { idempotencyKey }).book(booking);
     return { output: [{ type: 'text', text: confirmation }] };
   },
 });

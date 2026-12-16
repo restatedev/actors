@@ -10,8 +10,8 @@
  * `@restatedev/agents/pi` binds pi-durable to an actor's database (`ctx.db`):
  * configure an agent once with `pi(...)`, run turns with `agent.ask(ctx, msg)`,
  * read history with `agent.messages(ctx)`, open the wired Harness with
- * `await using session = await agent.open(ctx)`, and reach `ctx` from static
- * tools via `actorContext(context)`.
+ * `await using session = await agent.open(ctx)`, and reach the active
+ * invocation's context from static tools via `restate.ctx`.
  *
  * - pi's storage is the key's database. Each pi commit is an SQL transaction
  *   there, stored in order with everything else the handler does.
@@ -55,7 +55,7 @@ import { createModels } from '@earendil-works/pi-ai/models';
 import { openaiProvider } from '@earendil-works/pi-ai/providers/openai';
 import { defineTool } from '@earendil-works/pi-durable';
 import { int, obj } from '@earendil-works/pi-schema';
-import { actorContext, pi } from '@restatedev/agents/pi';
+import { pi } from '@restatedev/agents/pi';
 import { z } from 'zod';
 
 const balanceOf = async (db: restate.DatabaseReader) =>
@@ -90,19 +90,18 @@ const wallet = restate.actor({
   },
 });
 
-/** The assistant's tool: deposits into the user's wallet, through `actorContext(context)`. */
+/** The assistant's tool: deposits into the user's wallet, through `restate.ctx`. */
 const deposit = defineTool({
   name: 'deposit',
   description: "Put an amount of money into the user's wallet.",
   parameters: obj({ amount: int({ minimum: 1 }) }),
   replay: 'safe',
-  execute: async ({ amount }, { callId }, context) => {
-    const ctx = actorContext(context);
+  execute: async ({ amount }, { callId }) => {
     // The actor's key and the call id: the same in every invocation that runs or resumes this call.
-    const id = `${ctx.key}:${callId}`;
+    const id = `${restate.ctx.key}:${callId}`;
     // Awaited outside ctx.working: Restate may suspend the invocation on the wallet call.
-    const balance = await ctx
-      .rpc(wallet, ctx.key, { idempotencyKey: id })
+    const balance = await restate.ctx
+      .rpc(wallet, restate.ctx.key, { idempotencyKey: id })
       .deposit({ id, amount, note: 'from the assistant' });
     return { output: [{ type: 'text', text: `deposited ${amount}; the balance is ${balance}` }] };
   },

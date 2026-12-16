@@ -19,7 +19,7 @@ import { createModels } from '@earendil-works/pi-ai/models';
 import { openaiProvider } from '@earendil-works/pi-ai/providers/openai';
 import { defineTool } from '@earendil-works/pi-durable';
 import { int, obj } from '@earendil-works/pi-schema';
-import { actorContext, pi } from '@restatedev/agents/pi';
+import { pi } from '@restatedev/agents/pi';
 import { books } from './tools-books.ts';
 
 // #region tool
@@ -29,11 +29,10 @@ const transfer = defineTool({
   parameters: obj({ from: int(), to: int(), amount: int({ minimum: 1 }) }),
   // A call a crash cut off runs again under the same call id.
   replay: 'safe',
-  execute: async (move, { callId }, context) => {
-    const ctx = actorContext(context);
+  execute: async (move, { callId }) => {
     // The actor's key and the call id: the same in every invocation that runs or resumes this call.
-    const idempotencyKey = `${ctx.key}:${callId}`;
-    const moved = await ctx.rpc(books, 'main', { idempotencyKey }).transfer(move);
+    const idempotencyKey = `${restate.ctx.key}:${callId}`;
+    const moved = await restate.ctx.rpc(books, 'main', { idempotencyKey }).transfer(move);
     return { output: [{ type: 'text', text: moved }] };
   },
 });

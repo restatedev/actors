@@ -87,7 +87,7 @@ function apiError(statusCode: number, message: string, isRetryable = false) {
   });
 }
 
-function tellerTools(ctx: restate.ActorContext, onCallId?: (id: string) => void): Plugin.Plugin {
+function tellerTools(onCallId?: (id: string) => void): Plugin.Plugin {
   return {
     id: 'test.teller',
     async setup(plugin) {
@@ -100,8 +100,8 @@ function tellerTools(ctx: restate.ActorContext, onCallId?: (id: string) => void)
           options: { codemode: false },
           execute: async (move, toolCtx) => {
             onCallId?.(toolCtx.id);
-            const idempotencyKey = `${ctx.invocation.id}:transfer:${move.from}:${move.to}:${move.amount}`;
-            return { content: await ctx.rpc(books, 'main', { idempotencyKey }).transfer(move) };
+            const idempotencyKey = `${restate.ctx.invocation.id}:transfer:${move.from}:${move.to}:${move.amount}`;
+            return { content: await restate.ctx.rpc(books, 'main', { idempotencyKey }).transfer(move) };
           },
         });
         editor.add({
@@ -110,8 +110,8 @@ function tellerTools(ctx: restate.ActorContext, onCallId?: (id: string) => void)
           input: z.object({}),
           options: { codemode: false },
           execute: async () => {
-            const out = await ctx
-              .rpc(books, 'main', { idempotencyKey: `${ctx.invocation.id}:audit` })
+            const out = await restate.ctx
+              .rpc(books, 'main', { idempotencyKey: `${restate.ctx.invocation.id}:audit` })
               .transfer({ from: 0, to: 0, amount: 0 });
             return { content: `audited: ${out}` };
           },
@@ -128,7 +128,7 @@ function agentOf(extra: Plugin.Plugin[] = [], onCallId?: (id: string) => void) {
     model: MODEL,
     agent: 'build',
     fetch: scriptedFetch,
-    plugins: (ctx) => [scriptedPlugin, tellerTools(ctx, onCallId), ...extra],
+    plugins: [scriptedPlugin, tellerTools(onCallId), ...extra],
   });
 }
 
@@ -277,7 +277,7 @@ describe('positional answer lookup', () => {
       const host = await bootOpenCode(database(ctx.db, 'opencode'), {
         config: { default_agent: 'build' },
         fetch: scriptedFetch,
-        plugins: [scriptedPlugin, tellerTools(ctx)],
+        plugins: [scriptedPlugin, tellerTools()],
       });
       try {
         const sid = 'ses_main' as Session.ID;

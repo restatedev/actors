@@ -20,8 +20,8 @@ A turn is a handler of an actor: the `restate-actors` skill's rules hold here to
 
 ## `pi()`, `ask`, `open`, and `messages`
 
-`src/09_pi.ts` configures the assistant once at module scope with `pi(...)`, and its tools read `ctx` from pi's Chord
-`context` via `actorContext(context)`:
+`src/09_pi.ts` configures the assistant once at module scope with `pi(...)`, and its static tools read the active
+invocation's context directly through `restate.ctx`:
 
 ```ts
 const agent = pi({ models, agent: { model, instructions }, tools: [deposit] });
@@ -51,13 +51,12 @@ const deposit = defineTool({
   description: "Put an amount of money into the user's wallet.",
   parameters: obj({ amount: int({ minimum: 1 }) }),
   replay: 'safe',
-  execute: async ({ amount }, { callId }, context) => {
-    const ctx = actorContext(context);
+  execute: async ({ amount }, { callId }) => {
     // The actor's key and the call id: the same in every invocation that runs or resumes this call.
-    const id = `${ctx.key}:${callId}`;
+    const id = `${restate.ctx.key}:${callId}`;
     // Awaited outside ctx.working: Restate may suspend the invocation on the wallet call.
-    const balance = await ctx
-      .rpc(wallet, ctx.key, { idempotencyKey: id })
+    const balance = await restate.ctx
+      .rpc(wallet, restate.ctx.key, { idempotencyKey: id })
       .deposit({ id, amount, note: 'from the assistant' });
     return { output: [{ type: 'text', text: `deposited ${amount}; the balance is ${balance}` }] };
   },

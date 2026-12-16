@@ -10,7 +10,7 @@ import { fauxProvider } from '@earendil-works/pi-ai/providers/faux';
 import { createRegistry, defineExtension, defineTool, Harness } from '@earendil-works/pi-durable';
 import { obj } from '@earendil-works/pi-schema';
 import { serveIfMain } from '@restatedev/actors/test/faults';
-import { actorContext, messages, pi } from '@restatedev/agents/pi';
+import { messages, pi } from '@restatedev/agents/pi';
 import { openStorage } from '../src/pi/storage.ts';
 import { callTools, say, textOf, unavailable } from './fakes/pi.ts';
 import {
@@ -71,14 +71,15 @@ function napTool(toolSeconds = 0, workSeconds: number | undefined, heeds: boolea
     parameters: obj({}),
     replay: 'safe',
     execute: async (_args, { callId }, context) => {
-      const ctx = actorContext(context);
       if (workSeconds !== undefined) {
-        const worked = await ctx.working(() => work(workSeconds, heeds ? context.abortSignal : undefined, ctx.key));
+        const worked = await restate.ctx.working(() =>
+          work(workSeconds, heeds ? context.abortSignal : undefined, restate.ctx.key),
+        );
         return { output: [{ type: 'text', text: worked }] };
       }
-      const idempotencyKey = `${ctx.key}:${callId}`;
-      const call = () => ctx.rpc(slowTool, ctx.key, { idempotencyKey }).nap(toolSeconds);
-      const napped = await napping(ctx, call, how, context.abortSignal);
+      const idempotencyKey = `${restate.ctx.key}:${callId}`;
+      const call = () => restate.ctx.rpc(slowTool, restate.ctx.key, { idempotencyKey }).nap(toolSeconds);
+      const napped = await napping(restate.ctx, call, how, context.abortSignal);
       return { output: [{ type: 'text', text: napped }] };
     },
   });

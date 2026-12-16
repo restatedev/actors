@@ -15,6 +15,7 @@ below.
 | Export                     | Signature / Shape                                                                          | Purpose                                                                                                                                  |
 | -------------------------- | ------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
 | `actor(def)`               | `{ name, schema?: readonly Step[], handlers?, views?, description?, metadata?, options? }` | An actor: a database per key, handlers and views.                                                                                        |
+| `ctx`                      | `ActorContext`                                                                             | The current actor handler's `ActorContext` via `AsyncLocalStorage` (throws outside a handler or inside a view).                          |
 | `Step`                     | `string \| ((tx: DatabaseWriter) => Promise<void>)`                                        | A schema step: SQL, or a function of a transaction. Steps are only appended.                                                             |
 | `Entry<C>`                 | `(ctx, input?) => Promise<…>` or `{ handler, ...HandlerOptions }`                          | A handler or a view. With `input: Serde<I>`, the parameter is an `I` ([validate the input](../start/first-actor.md#validate-the-input)). |
 | `serve(...services)`       | `Promise<number>`                                                                          | Serve on `PORT` (9080), honouring `RESTATE_SERVE_ONLY`.                                                                                  |
@@ -76,21 +77,19 @@ with its callee's outcome. Send options do not take `cancelSignal`.
 
 ### `@restatedev/agents/pi`
 
-| Export            | Signature                                                                                         | Purpose                                                                                            |
-| ----------------- | ------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| `pi`              | `(options: PiOptions<Tool>) => PiAgent`                                                           | Configure a pi-durable agent once at module scope (`ask`, `open`, `messages`).                     |
-| `actorContext`    | `(context: Context) => ActorContext`                                                              | Read `ctx` inside static pi tools, hooks, or prompt sections; throws if stopped or outside `pi()`. |
-| `messages`        | `(ctx: ActorContext, options?: { prefix?: string }) => Promise<readonly Message[]>`               | Read native pi root messages without an agent config (exclusive handler only).                     |
-| `PiOptions<Tool>` | `Omit<HarnessOptions<Tool>, 'registry' \| 'readOnly'> & { tools?, extensions?, agent?, prefix? }` | Configuration object for `pi()`.                                                                   |
-| `PiAgent`         | `{ ask(ctx, input, opts?), open(ctx), messages(ctx) }`                                            | Configured pi-durable agent handle returned by `pi()`.                                             |
-| `PiSession`       | `AsyncDisposable & { harness, context, root(), ask(input, opts?), messages(), close() }`          | Scoped Restate-wired pi Harness (`await using session = await agent.open(ctx)`).                   |
+| Export            | Signature                                                                                         | Purpose                                                                          |
+| ----------------- | ------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| `pi`              | `(options: PiOptions<Tool>) => PiAgent`                                                           | Configure a pi-durable agent once at module scope (`ask`, `open`, `messages`).   |
+| `messages`        | `(ctx: ActorContext, options?: { prefix?: string }) => Promise<readonly Message[]>`               | Read native pi root messages without an agent config (exclusive handler only).   |
+| `PiOptions<Tool>` | `Omit<HarnessOptions<Tool>, 'registry' \| 'readOnly'> & { tools?, extensions?, agent?, prefix? }` | Configuration object for `pi()`.                                                 |
+| `PiAgent`         | `{ ask(ctx, input, opts?), open(ctx), messages(ctx) }`                                            | Configured pi-durable agent handle returned by `pi()`.                           |
+| `PiSession`       | `AsyncDisposable & { harness, context, root(), ask(input, opts?), messages(), close() }`          | Scoped Restate-wired pi Harness (`await using session = await agent.open(ctx)`). |
 
 ### `@restatedev/agents/langgraph`
 
 | Export               | Signature                                                                                                       | Purpose                                                                                                                           |
 | -------------------- | --------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
 | `langgraph`          | `(graphOrApp, options?: { thread?, serde? }) => LangGraphAgent`                                                 | Configure a LangGraph agent once at module scope (auto-compiling uncompiled graphs with `SqlCheckpointSaver`).                    |
-| `actorContext`       | `(config?) => ActorContext`                                                                                     | Retrieve `ctx` inside tools/nodes; throws immediately if `config.signal?.aborted`.                                                |
 | `messages`           | `(target: Database \| DatabaseReader \| { db }, thread = 'main') => Promise<BaseMessage[]>`                     | Read latest checkpoint's `messages` channel (safe in **both handlers and views**).                                                |
 | `SqlCheckpointSaver` | `new SqlCheckpointSaver(db?: Database \| DatabaseReader, serde?)`                                               | LangGraph checkpointer (`getTuple`, `list`, `put`, `putWrites`, `deleteThread`) backed by `ctx.db` (e.g. for `createReactAgent`). |
 | `LangGraphAgent`     | `{ app, ask(ctx, message, opts?), open(ctx, opts?), messages(target, thread?), deleteThread(target, thread?) }` | Configured LangGraph agent handle returned by `langgraph()`.                                                                      |

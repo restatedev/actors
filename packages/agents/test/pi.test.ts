@@ -1,4 +1,3 @@
-import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { AssistantMessage, TranscriptContext } from '@earendil-works/pi-ai';
 import { createModels } from '@earendil-works/pi-ai/models';
 import { fauxProvider } from '@earendil-works/pi-ai/providers/faux';
@@ -12,7 +11,7 @@ import {
 import { int, obj } from '@earendil-works/pi-schema';
 import * as restate from '@restatedev/actors';
 import { describe, expect, it, vi } from 'vitest';
-import { actorContext, messages, pi, type PiOptions } from '@restatedev/agents/pi';
+import { messages, pi, type PiOptions } from '@restatedev/agents/pi';
 import { bankDyingIn, actorOf, type Span, until } from './attempt.ts';
 import { callTools, fakeProvider, say, teller, textOf, unavailable } from './fakes/pi.ts';
 
@@ -31,13 +30,14 @@ const transferTool = (replay: 'safe' | 'unsafe' = 'safe') =>
     description: 'Move money between accounts.',
     parameters: obj({ from: int(), to: int(), amount: int() }),
     replay,
-    execute: async (move, { callId }, context) => {
-      const ctx = actorContext(context);
+    execute: async (move, { callId }) => {
       return {
         output: [
           {
             type: 'text',
-            text: await ctx.rpc(books, 'main', { idempotencyKey: `${ctx.key}:${callId}` }).transfer(move),
+            text: await restate.ctx
+              .rpc(books, 'main', { idempotencyKey: `${restate.ctx.key}:${callId}` })
+              .transfer(move),
           },
         ],
       };
@@ -412,11 +412,12 @@ describe('keep-alive of model requests and tools', () => {
         const last = context.messages.at(-1)!;
         return last.role === 'toolResult' ? say(`Done: ${textOf(last.content)}`) : callTools([['audit', {}]]);
       });
-      const audit = emptyTool('audit', async (_args, _api, context) => {
-        const ctx = actorContext(context);
+      const audit = emptyTool('audit', async () => {
         inTool.push(actor.open());
-        await ctx.rpc(books, 'main', { idempotencyKey: `${ctx.key}:audit` }).transfer({ from: 1, to: 2, amount: 1 });
-        await ctx.working(async () => {
+        await restate.ctx
+          .rpc(books, 'main', { idempotencyKey: `${restate.ctx.key}:audit` })
+          .transfer({ from: 1, to: 2, amount: 1 });
+        await restate.ctx.working(async () => {
           inTool.push(actor.open());
         });
         inTool.push(actor.open());
@@ -456,7 +457,7 @@ describe('keep-alive of model requests and tools', () => {
           await releaseWaiter.promise;
           return { output: [{ type: 'text', text: 'waited' }] };
         }),
-        emptyTool('worker', (_args, _api, context) => (wrapped ? actorContext(context).working(doWork) : doWork())),
+        emptyTool('worker', () => (wrapped ? restate.ctx.working(doWork) : doWork())),
       ]);
       await actor.run(`inv-${wrapped}`, (ctx) => agent.ask(ctx, 'run both')).result;
       expect(openDuringWorker).toBe(wrapped ? 1 : 0);
@@ -768,18 +769,17 @@ describe('spans', () => {
   });
 });
 
-describe('pi() ergonomics: actorContext, extensions, open(), messages(), and telemetry composition', () => {
-  it('actorContext throws outside pi() and returns the current invocation context inside tools', async () => {
-    expect(() => actorContext(BACKGROUND_CONTEXT)).toThrow(/no actor context/);
+describe('pi() ergonomics: restate.ctx, extensions, open(), messages(), and telemetry composition', () => {
+  it('restate.ctx throws outside a handler and returns the current invocation context inside tools', async () => {
+    expect(() => restate.ctx.key).toThrow(/only available inside an actor handler/);
 
     const seen: { key: string; id: string }[] = [];
     const { models } = scripted(async (context) =>
       context.messages.some((m) => m.role === 'toolResult') ? say('done') : callTools([['inspect', {}]]),
     );
-    const inspect = emptyTool('inspect', async (_args, _api, context) => {
-      const ctx = actorContext(context);
-      seen.push({ key: ctx.key, id: ctx.invocation.id });
-      return { output: [{ type: 'text', text: `${ctx.key}:${ctx.invocation.id}` }] };
+    const inspect = emptyTool('inspect', async () => {
+      seen.push({ key: restate.ctx.key, id: restate.ctx.invocation.id });
+      return { output: [{ type: 'text', text: `${restate.ctx.key}:${restate.ctx.invocation.id}` }] };
     });
     const agent = agentOf(models, [inspect]);
     const actor = actorOf(bank, async () => undefined, 'alice');

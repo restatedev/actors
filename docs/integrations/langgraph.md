@@ -1,6 +1,6 @@
 # LangGraph
 
-Run a LangGraph app on an actor with `langgraph`, `actorContext`, and `messages`. The code
+Run a LangGraph app on an actor with `langgraph` and `messages`. The code
 on this page comes from
 [`packages/examples/docs/langgraph-teller.ts`](../../packages/examples/docs/langgraph-teller.ts), whose top comment
 lists the commands to run it. Once it runs and is registered:
@@ -43,18 +43,17 @@ span in Restate's UI ([when things go wrong](#when-things-go-wrong)).
 ## Define the tools and the graph
 
 Define tools and compile the graph once at module scope. Inside a tool or node, read the current invocation's
-`ActorContext` from the run config with `actorContext(config)`:
+`ActorContext` directly through `restate.ctx` (backed by `AsyncLocalStorage`):
 
 <!-- from: packages/examples/docs/langgraph-teller.ts#tool -->
 
 ```ts
 const transfer = tool(
   async (move, config) => {
-    const ctx = actorContext(config);
     if (!config.toolCall?.id) throw new Error('a tool call without an id');
     // The actor's key and the call id: the same in every invocation that runs or resumes this call.
-    const idempotencyKey = `${ctx.key}:${config.toolCall.id}`;
-    return ctx.rpc(books, 'main', { idempotencyKey }).transfer(move);
+    const idempotencyKey = `${restate.ctx.key}:${config.toolCall.id}`;
+    return restate.ctx.rpc(books, 'main', { idempotencyKey }).transfer(move);
   },
   {
     name: 'transfer',
@@ -83,9 +82,9 @@ const agent = langgraph(graph);
 ```
 
 - A single `agent` serves all concurrent invocations across all keys. At run time, `agent.ask` (and `agent.open`)
-  passes `ctx` through LangGraph's run config so `SqlCheckpointSaver` reads and writes that invocation's `ctx.db` and
-  `actorContext(config)` returns that invocation's `ctx` in any tool, node, or subgraph (throwing if `config.signal`
-  has aborted). Nothing from `ctx` is persisted in checkpoint data or metadata.
+  passes `ctx` through LangGraph's run config for `SqlCheckpointSaver` and binds `restate.ctx` via `AsyncLocalStorage`
+  so tools, nodes, and subgraphs read that invocation's `restate.ctx` directly. Nothing from `ctx` is persisted in
+  checkpoint data or metadata.
 - Checkpoints live in `ctx.db` in the tables `langgraph_checkpoints` and `langgraph_writes`, created on first write in
   a handler. Every checkpoint is kept, each with the full graph state at that step; call
   `agent.deleteThread(ctx, threadId?)` to drop a thread when it is no longer needed
@@ -208,8 +207,8 @@ a running turn and sees the checkpoint committed when the view started ([views](
 
 ## Tools
 
-- **Actor context:** a tool defined at module scope retrieves its invocation's `ActorContext` via
-  `actorContext(config)` from the second argument LangGraph passes to every tool and node.
+- **Actor context:** a tool or node defined at module scope reads its invocation's `ActorContext` directly through
+  `restate.ctx`.
 - **Keep-alive and suspension:** `agent.ask` and `agent.open` keep each model request alive in `ctx.working`, not the
   tool body. Wrap slow local tool work (`fetch`, computation, timers) in `ctx.working` so Restate does not restart the
   attempt at the inactivity timeout; await a plain `ctx.rpc` outside `ctx.working` so the invocation can suspend while
@@ -259,7 +258,6 @@ See [turns](../agents/turns.md) for a comparison with pi and OpenCode.
 | Name                              | What it is                                                                                                                                                            |
 | --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `langgraph(graphOrApp, options?)` | Configure a LangGraph agent once at module scope (auto-compiles uncompiled graphs with `SqlCheckpointSaver`), returning `{ app, ask, open, messages, deleteThread }`. |
-| `actorContext(config)`            | The current invocation's `ActorContext`, read from a tool's or node's run config.                                                                                     |
 | `messages(ctxOrDb, thread?)`      | The thread's stored messages in a handler or a view; `[]` for a thread never written.                                                                                 |
 | `SqlCheckpointSaver(db?, serde?)` | LangGraph checkpointer reading `ctx.db` from the run config (for prebuilt constructors like `createReactAgent` or direct database calls).                             |
 
@@ -287,7 +285,7 @@ chatInSixSteps: async (ctx, message: string) => {
 },
 ```
 
-`agent.open(ctx)` builds `session.config` (thread, `ctx` for `SqlCheckpointSaver` and `actorContext(config)`,
+`agent.open(ctx)` builds `session.config` (thread, `ctx` for `SqlCheckpointSaver`,
 `durability: 'sync'`, `signal`, and step spans), exposes `session.invoke`, `session.getState`, `session.ask`, and
 `session.app` (for `session.app.stream(input, session.config)`), and disposes the span handler automatically via
 `await using`. Assign the request id to the `HumanMessage` and pass `null` when resuming on retry so you do not start a

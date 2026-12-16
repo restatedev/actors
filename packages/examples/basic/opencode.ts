@@ -28,6 +28,29 @@ const assistant = restate.actor({
   },
 });
 
+const bookRoomPlugin: Plugin.Plugin = {
+  id: 'assistant.tools',
+  async setup(plugin) {
+    const registration = await plugin.tool.transform((editor) => {
+      // Remove OpenCode's built-in coding tools (bash, read, edit, ...).
+      for (const { id } of editor.list()) editor.remove(id);
+      editor.add({
+        name: 'book_room',
+        description: 'Book a meeting room for a date and time.',
+        input: z.object({ room: z.string(), date: z.string(), time: z.string() }),
+        options: { codemode: false },
+        execute: async (booking) => {
+          // OpenCode issues a new call id after a restart, so key by invocation, tool name, and effect fields.
+          const idempotencyKey = `${restate.ctx.invocation.id}:book_room:${booking.room}:${booking.date}:${booking.time}`;
+          const confirmation = await restate.ctx.rpc(bookings, 'office', { idempotencyKey }).book(booking);
+          return { content: confirmation };
+        },
+      });
+    });
+    return () => registration.dispose();
+  },
+};
+
 const agent = opencode({
   config: {
     default_agent: 'build',
@@ -35,33 +58,8 @@ const agent = opencode({
   },
   model: { providerID: 'openai', id: 'gpt-6-sol' },
   agent: 'build',
-  plugins: (ctx) => [bookRoomPlugin(ctx)],
+  plugins: [bookRoomPlugin],
 });
-
-function bookRoomPlugin(ctx: restate.ActorContext): Plugin.Plugin {
-  return {
-    id: 'assistant.tools',
-    async setup(plugin) {
-      const registration = await plugin.tool.transform((editor) => {
-        // Remove OpenCode's built-in coding tools (bash, read, edit, ...).
-        for (const { id } of editor.list()) editor.remove(id);
-        editor.add({
-          name: 'book_room',
-          description: 'Book a meeting room for a date and time.',
-          input: z.object({ room: z.string(), date: z.string(), time: z.string() }),
-          options: { codemode: false },
-          execute: async (booking) => {
-            // OpenCode issues a new call id after a restart, so key by invocation, tool name, and effect fields.
-            const idempotencyKey = `${ctx.invocation.id}:book_room:${booking.room}:${booking.date}:${booking.time}`;
-            const confirmation = await ctx.rpc(bookings, 'office', { idempotencyKey }).book(booking);
-            return { content: confirmation };
-          },
-        });
-      });
-      return () => registration.dispose();
-    },
-  };
-}
 
 type HistoryRow = { role: 'user' | 'assistant' | 'tool call'; text: string };
 

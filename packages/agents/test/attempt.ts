@@ -9,7 +9,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import * as restate from '@restatedev/actors';
-import { type AttemptHost, contextOf } from '@restatedev/actors/internal';
+import { type AttemptHost, contextOf, runWithContext } from '@restatedev/actors/internal';
 import { type AttemptOptions, sqlAttempt } from '@restatedev/actors/test/support';
 
 /** Wait until `condition` holds, polling, or fail after `ms`: by default within vitest's 5 s, so the wait is named. */
@@ -255,7 +255,7 @@ export function actorOf(
       const sql = attempt({ map, fence, key, id, actor, onSync, spans, events, route: (call) => route(call, n) });
       latest = sql;
       if (cancelled) sql.cancel();
-      const result = sql.end(() => handler(sql.ctx));
+      const result = runWithContext(sql.ctx, () => sql.end(() => handler(sql.ctx)));
       result.catch(() => {});
       return {
         result,
@@ -271,7 +271,7 @@ export function actorOf(
     /** A view, in an attempt of its own: `open` is how many scopes keep that attempt alive. */
     read<T>(view: (ctx: restate.ViewContext, open: () => number) => Promise<T>) {
       const sql = attempt({ map, key, id: `read${++attempts}`, actor, shared: true });
-      return sql.end(() => view(sql.view, () => sql.stop.alive));
+      return runWithContext('view', () => sql.end(() => view(sql.view, () => sql.stop.alive)));
     },
   };
 }

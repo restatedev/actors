@@ -5,9 +5,10 @@ import type { RunnableConfig } from '@langchain/core/runnables';
 import { EmptyInputError, GraphRecursionError, InvalidUpdateError, type StateSnapshot } from '@langchain/langgraph';
 import type { SerializerProtocol } from '@langchain/langgraph-checkpoint';
 import * as restate from '@restatedev/actors';
-import { CONTEXT, SqlCheckpointSaver, actorContext } from './checkpointer.ts';
+import { runWithContext } from '@restatedev/actors/internal';
+import { CONTEXT, SqlCheckpointSaver } from './checkpointer.ts';
 
-export { SqlCheckpointSaver, actorContext };
+export { SqlCheckpointSaver };
 
 const CUT_OFF = 'This tool call was cancelled before it finished.';
 const RETRYABLE_4XX = new Set([408, 409, 425, 429]);
@@ -349,7 +350,9 @@ export function langgraph<App extends CompiledGraphLike = CompiledGraphLike>(
       extra?: RunnableConfig & Record<string, unknown>,
     ): Promise<Awaited<ReturnType<App['invoke']>>> => {
       try {
-        return (await app.invoke(input, mergeExtra(extra))) as Awaited<ReturnType<App['invoke']>>;
+        return (await runWithContext(ctx, () => app.invoke(input, mergeExtra(extra)))) as Awaited<
+          ReturnType<App['invoke']>
+        >;
       } catch (error) {
         throw terminalOf(error, handler.llmErrors) ?? error;
       }
@@ -369,7 +372,7 @@ export function langgraph<App extends CompiledGraphLike = CompiledGraphLike>(
         const at = said.findIndex((m) => m.getType() === 'human' && m.id === requestId);
         const last = said.findLastIndex((m) => m.getType() === 'human');
         if (at >= 0 && at === last && state.tasks.length > 0) {
-          const result = (await app.invoke(null, runCfg)) as { messages: BaseMessage[] };
+          const result = (await runWithContext(ctx, () => app.invoke(null, runCfg))) as { messages: BaseMessage[] };
           return lastMessageText(result.messages);
         }
         if (at >= 0) {
@@ -381,7 +384,7 @@ export function langgraph<App extends CompiledGraphLike = CompiledGraphLike>(
         const input = {
           messages: [...answersToOpenCalls(said), new HumanMessage({ id: requestId, content: message })],
         };
-        const result = (await app.invoke(input, runCfg)) as { messages: BaseMessage[] };
+        const result = (await runWithContext(ctx, () => app.invoke(input, runCfg))) as { messages: BaseMessage[] };
         return lastMessageText(result.messages);
       } catch (error) {
         throw terminalOf(error, handler.llmErrors) ?? error;

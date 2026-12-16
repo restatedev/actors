@@ -54,7 +54,7 @@ const agent = opencode({
   },
   model: { providerID: 'openai', id: 'gpt-6-sol' },
   agent: 'build',
-  plugins: (ctx) => [transfer(ctx)],
+  plugins: [transfer],
 });
 ```
 
@@ -167,12 +167,13 @@ on the `opencode` database, and a view's read-only database refuses writes.
 
 ## Tools
 
-Register OpenCode tools through plugins (`plugins: (ctx) => [...]`), which receive the current attempt's `ctx`:
+Register OpenCode tools through static plugins (`plugins: [transfer]`) using `restate.ctx` directly (or pass
+`plugins: (ctx) => [...]` for dynamic plugins):
 
 <!-- from: packages/examples/docs/opencode-teller.ts#tool -->
 
 ```ts
-const transfer = (ctx: restate.ActorContext): Plugin.Plugin => ({
+const transfer: Plugin.Plugin = {
   id: 'teller.tools',
   async setup(plugin) {
     const reg = await plugin.tool.transform((editor) => {
@@ -185,15 +186,15 @@ const transfer = (ctx: restate.ActorContext): Plugin.Plugin => ({
         options: { codemode: false },
         execute: async (move) => {
           // Key by the invocation, tool name, and explicit effect fields: OpenCode gives a resumed call a new id.
-          const idempotencyKey = `${ctx.invocation.id}:transfer:${move.from}:${move.to}:${move.amount}`;
-          const moved = await ctx.rpc(books, 'main', { idempotencyKey }).transfer(move);
+          const idempotencyKey = `${restate.ctx.invocation.id}:transfer:${move.from}:${move.to}:${move.amount}`;
+          const moved = await restate.ctx.rpc(books, 'main', { idempotencyKey }).transfer(move);
           return { content: moved };
         },
       });
     });
     return () => reg.dispose();
   },
-});
+};
 ```
 
 - **Built-in tools:** OpenCode registers its built-in coding tools (`bash`, `read`, `edit`, …) by default. Remove them

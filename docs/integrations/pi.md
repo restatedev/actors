@@ -1,6 +1,6 @@
 # pi
 
-Run a pi-durable agent on an actor with `pi`, `actorContext`, and `messages`. The code on this page comes from
+Run a pi-durable agent on an actor with `pi` and `messages`. The code on this page comes from
 [`packages/examples/docs/pi-teller.ts`](../../packages/examples/docs/pi-teller.ts), whose top comment lists the commands
 to run it. Once it runs and is registered:
 
@@ -42,8 +42,8 @@ the provider's error message is recorded on the model request span in Restate's 
 ## Configure an agent
 
 Configure `pi(...)` once at module scope with pi's `Harness.open` options (`models`, `settings`, `extensions`, …), the
-root conversation's `agent`, and your `tools`. Static tools read the current invocation's `ctx` with
-`actorContext(context)` (or pass `tools: (ctx) => [...]` / `extensions: (ctx) => [...]` to close over `ctx`):
+root conversation's `agent`, and your `tools`. Static tools read the current invocation's context directly through
+`restate.ctx` (or pass `tools: (ctx) => [...]` / `extensions: (ctx) => [...]` for dynamic tools):
 
 <!-- from: packages/examples/docs/pi-teller.ts#options -->
 
@@ -72,7 +72,7 @@ chat: (ctx, message: string) => agent.ask(ctx, message),
 
 `agent.ask(ctx, message, askOptions?)` opens a Restate-wired pi Harness on `ctx.db` (keeping each model request alive in
 `ctx.working`, recording model and tool spans, setting `restartLimit: Infinity` and `afterFailedRun: 'continue'` unless
-overridden in `settings`, guarding tools against cancellation, and attaching `ctx` for `actorContext`), submits
+overridden in `settings`, guarding tools against cancellation, and binding `restate.ctx`), submits
 `message` (`UserInput`: string or content blocks) to the root conversation under the request id, waits for completion,
 reads the answer text, and closes the Harness.
 
@@ -203,7 +203,7 @@ turn uses the updated agent.
 
 ## Tools
 
-Define a static tool once at module scope and read the invocation's `ctx` with `actorContext(context)`:
+Define a static tool once at module scope and read the invocation's context directly through `restate.ctx`:
 
 <!-- from: packages/examples/docs/pi-teller.ts#tool -->
 
@@ -214,11 +214,10 @@ const transfer = defineTool({
   parameters: obj({ from: int(), to: int(), amount: int({ minimum: 1 }) }),
   // A call a crash cut off runs again under the same call id.
   replay: 'safe',
-  execute: async (move, { callId }, context) => {
-    const ctx = actorContext(context);
+  execute: async (move, { callId }) => {
     // The actor's key and the call id: the same in every invocation that runs or resumes this call.
-    const idempotencyKey = `${ctx.key}:${callId}`;
-    const moved = await ctx.rpc(books, 'main', { idempotencyKey }).transfer(move);
+    const idempotencyKey = `${restate.ctx.key}:${callId}`;
+    const moved = await restate.ctx.rpc(books, 'main', { idempotencyKey }).transfer(move);
     return { output: [{ type: 'text', text: moved }] };
   },
 });
@@ -272,7 +271,6 @@ See [turns](../agents/turns.md) for a comparison with LangGraph and OpenCode.
 | Name                          | What it is                                                                                                               |
 | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
 | `pi(options)`                 | Configure a pi-durable agent once at module scope; returns `{ ask(ctx, message, opts?), open(ctx), messages(ctx) }`.     |
-| `actorContext(context)`       | Read the current invocation's `ActorContext` from pi's Chord `Context` inside tools, hooks, or prompt sections.          |
 | `messages(ctx, { prefix? }?)` | Read the root conversation's messages (`[]` before its first turn) without needing an agent config or resuming any work. |
 
 Types: `PiOptions`, `PiAgent`, `PiSession`, and `AskOptions`. `PiOptions` includes pi's `Harness.open` options

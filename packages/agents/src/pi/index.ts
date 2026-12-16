@@ -1,4 +1,4 @@
-import { BACKGROUND_CONTEXT, type Context, createContextKey, withContextValue } from '@earendil-works/chord/context';
+import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context';
 import type { Message } from '@earendil-works/pi-ai';
 // pi-ai's subpaths: its root index loads every provider.
 import { createModels } from '@earendil-works/pi-ai/models';
@@ -17,10 +17,10 @@ import {
   type UserInput,
 } from '@earendil-works/pi-durable';
 import * as restate from '@restatedev/actors';
+import { runWithContext } from '@restatedev/actors/internal';
 import { DEFAULT_PREFIX, hasStorageTables, openStorage } from './storage.ts';
 import { createTelemetry } from './telemetry.ts';
 
-const ACTOR_CONTEXT = createContextKey<restate.ActorContext>('@restatedev/agents/pi/context');
 const EMPTY_MODELS = createModels();
 
 function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T | undefined> {
@@ -43,7 +43,11 @@ function waitAbort(signal: AbortSignal | undefined): Promise<void> {
  * issue an uncancelled `ctx.rpc` after cancellation was delivered), and if `execute` ends after the turn stopped, wait
  * for pi's own abort signal so pi aborts the tool instead of giving its result or its error to the model.
  */
-function guardTools<Tool extends ToolRegistration>(tools: readonly Tool[], signal: AbortSignal): Tool[] {
+function guardTools<Tool extends ToolRegistration>(
+  tools: readonly Tool[],
+  ctx: restate.ActorContext,
+  signal: AbortSignal,
+): Tool[] {
   return tools.map((tool) => ({
     ...tool,
     execute: (async (args, api, context) => {
@@ -52,7 +56,7 @@ function guardTools<Tool extends ToolRegistration>(tools: readonly Tool[], signa
         throw signal.reason;
       }
       try {
-        return await tool.execute(args, api, context);
+        return await runWithContext(ctx, () => tool.execute(args, api, context));
       } finally {
         if (signal.aborted) await waitAbort(context.abortSignal);
       }
@@ -62,9 +66,10 @@ function guardTools<Tool extends ToolRegistration>(tools: readonly Tool[], signa
 
 function guardExtension<Tool extends ToolRegistration>(
   extension: Extension<Tool>,
+  ctx: restate.ActorContext,
   signal: AbortSignal,
 ): Extension<Tool> {
-  return extension.tools === undefined ? extension : { ...extension, tools: guardTools(extension.tools, signal) };
+  return extension.tools === undefined ? extension : { ...extension, tools: guardTools(extension.tools, ctx, signal) };
 }
 
 const defaultSettings = (given: HarnessSettings | undefined): HarnessSettings => ({
@@ -82,33 +87,18 @@ function withDefaultSettings(settings: HarnessOptions['settings']): HarnessOptio
   return typeof settings === 'function' ? () => defaultSettings(settings()) : defaultSettings(settings);
 }
 
-/**
- * Read the current invocation's `ActorContext` from a pi tool's, hook's, or prompt section's Chord `Context`.
- * Throws if called outside a `pi()` harness or if the invocation has already been stopped.
- */
-export function actorContext(context: Context): restate.ActorContext {
-  const ctx = context.value(ACTOR_CONTEXT);
-  if (ctx === undefined) {
-    throw new Error('actorContext: no actor context in pi context; run through pi()');
-  }
-  if (ctx.invocation.cancelSignal.aborted) {
-    throw ctx.invocation.cancelSignal.reason ?? new Error('Aborted');
-  }
-  return ctx;
-}
-
 export type PiOptions<Tool extends ToolRegistration = ToolRegistration> = Omit<
   HarnessOptions<Tool>,
   'registry' | 'readOnly'
 > & {
   /**
    * Tools installed in the Harness's registry as the extension `'tools'`.
-   * Define tools statically at module scope and read `ctx` with {@link actorContext}, or pass `(ctx) => [...]`.
+   * Define tools statically at module scope using `restate.ctx`, or pass `(ctx) => [...]`.
    */
   tools?: readonly Tool[] | ((ctx: restate.ActorContext) => readonly Tool[]);
   /**
    * pi-durable extensions installed in the Harness's registry (tools, prompt sections, hooks, wraps, custom tasks).
-   * Define statically at module scope or pass `(ctx) => [...]`.
+   * Define statically at module scope using `restate.ctx`, or pass `(ctx) => [...]`.
    */
   extensions?: readonly Extension<Tool>[] | ((ctx: restate.ActorContext) => readonly Extension<Tool>[]);
   /** Agent used when creating the root conversation on a key's first turn. */
@@ -124,9 +114,9 @@ export interface AskOptions {
 
 /** An open, Restate-wired pi-durable Harness for one actor handler invocation. */
 export interface PiSession extends AsyncDisposable {
-  /** The underlying pi-durable Harness, wired to `ctx.db`, `ctx.working`, `ctx.span`, and `ctx`. */
+  /** The underlying pi-durable Harness, wired to `ctx.db`, `ctx.working`, and `ctx.span`. */
   readonly harness: Harness;
-  /** Chord Context carrying this invocation's `ActorContext` for direct pi-durable calls. */
+  /** Chord Context for direct pi-durable calls (such as `root.configure(...)`). */
   readonly context: Context;
   /** Return the root conversation, creating it with `options.agent` when absent. */
   root(): Promise<Conversation>;
@@ -199,25 +189,27 @@ export function pi<Tool extends ToolRegistration = ToolRegistration>(options: Pi
   async function open(ctx: restate.ActorContext): Promise<PiSession> {
     const signal = ctx.invocation.cancelSignal;
     if (signal.aborted && !(signal.reason instanceof restate.CancelledError)) throw signal.reason;
-    const context = withContextValue(ACTOR_CONTEXT, ctx, BACKGROUND_CONTEXT);
+    const context = BACKGROUND_CONTEXT;
     const registry = createRegistry<Tool>();
     const resolvedTools = typeof tools === 'function' ? tools(ctx) : tools;
     if (resolvedTools !== undefined) {
-      registry.install(defineExtension({ name: 'tools', tools: guardTools(resolvedTools, signal) }));
+      registry.install(defineExtension({ name: 'tools', tools: guardTools(resolvedTools, ctx, signal) }));
     }
     const resolvedExtensions = typeof extensions === 'function' ? extensions(ctx) : extensions;
     if (resolvedExtensions !== undefined) {
-      for (const ext of resolvedExtensions) registry.install(guardExtension(ext, signal));
+      for (const ext of resolvedExtensions) registry.install(guardExtension(ext, ctx, signal));
     }
-    const harness = await Harness.open(
-      await openStorage(ctx.db, prefix),
-      {
-        ...harnessOptions,
-        registry,
-        settings: withDefaultSettings(harnessOptions.settings),
-        telemetry: createTelemetry(ctx, signal, harnessOptions.telemetry),
-      },
-      context,
+    const harness = await runWithContext(ctx, async () =>
+      Harness.open(
+        await openStorage(ctx.db, prefix),
+        {
+          ...harnessOptions,
+          registry,
+          settings: withDefaultSettings(harnessOptions.settings),
+          telemetry: createTelemetry(ctx, signal, harnessOptions.telemetry),
+        },
+        context,
+      ),
     );
 
     let closed = false;
@@ -253,7 +245,7 @@ export function pi<Tool extends ToolRegistration = ToolRegistration>(options: Pi
       signal.addEventListener('abort', onAbort, { once: true });
       try {
         if (signal.aborted) throw signal.reason;
-        const running = runTurn(harness, message, requestId, agent, context);
+        const running = runWithContext(ctx, () => runTurn(harness, message, requestId, agent, context));
         running.catch(() => undefined);
         return await Promise.race([running, stopped.promise]);
       } finally {

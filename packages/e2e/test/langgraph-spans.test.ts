@@ -16,7 +16,7 @@ import { tool } from '@langchain/core/tools';
 import { MessagesAnnotation, StateGraph } from '@langchain/langgraph';
 import { ToolNode, toolsCondition } from '@langchain/langgraph/prebuilt';
 import { z } from 'zod';
-import { actorContext, langgraph } from '@restatedev/agents/langgraph';
+import { langgraph } from '@restatedev/agents/langgraph';
 import {
   admin,
   attach,
@@ -79,22 +79,22 @@ const spanStock = restate.actor({
 
 const bySku = z.object({ sku: z.string() });
 
-/** The tools, defined once; each reads the invocation's `ctx` from its run config. */
+/** The tools, defined once; each reads the invocation's context through `restate.ctx`. */
 const graphTools = [
   tool(
     async ({ sku }, config) => {
-      const ctx = actorContext(config);
       await sleep(300);
-      return ctx.rpc(spanStock, 'main', { idempotencyKey: `${ctx.key}:${config.toolCall!.id}` }).count(sku);
+      return restate.ctx
+        .rpc(spanStock, 'main', { idempotencyKey: `${restate.ctx.key}:${config.toolCall!.id}` })
+        .count(sku);
     },
     { name: 'lookup', description: 'Looks up the stock of a product.', schema: bySku },
   ),
   tool(
-    async ({ sku }, config) => {
-      const ctx = actorContext(config);
+    async ({ sku }) => {
       await sleep(300);
       // A statement of the tool's own, on the actor's database.
-      await ctx.db.execute('INSERT INTO notes (sku) VALUES (?)', [sku]);
+      await restate.ctx.db.execute('INSERT INTO notes (sku) VALUES (?)', [sku]);
       return `noted ${sku}`;
     },
     { name: 'note', description: 'Notes a product.', schema: bySku },
@@ -107,13 +107,12 @@ const graphTools = [
   ),
   tool(
     async (_args, config) => {
-      const ctx = actorContext(config);
-      return ctx.rpc<string>({
+      return restate.ctx.rpc<string>({
         service: 'GraphSpanHeld',
-        key: ctx.key,
+        key: restate.ctx.key,
         handler: 'wait',
         input: null,
-        idempotencyKey: `${ctx.key}:${config.toolCall!.id}`,
+        idempotencyKey: `${restate.ctx.key}:${config.toolCall!.id}`,
       });
     },
     { name: 'wait', description: 'Waits for an answer.', schema: bySku },

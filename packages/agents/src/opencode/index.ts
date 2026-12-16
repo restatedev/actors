@@ -4,7 +4,7 @@ import { SessionEvent } from '@opencode/core/session/event';
 import type { SessionMessage } from '@opencode/core/session/message';
 import type { Plugin } from '@opencode/plugin';
 import * as restate from '@restatedev/actors';
-import { database } from '@restatedev/actors/internal';
+import { database, runWithContext } from '@restatedev/actors/internal';
 import { Effect, Option, Queue, Stream } from 'effect';
 import { type BootedHost, bootOpenCode } from './host.ts';
 import { SpanTracker } from './spans.ts';
@@ -220,12 +220,15 @@ export function opencode(options: OpenCodeOptions = {}): OpenCodeAgent {
     }
     const plugins = typeof options.plugins === 'function' ? options.plugins(ctx) : (options.plugins ?? []);
     const spans = new SpanTracker(ctx, signal);
-    const host = await bootOpenCode(ocDb, {
-      config: options.config,
-      plugins: [...plugins, spans.plugin()],
-      fetch: options.fetch,
-      signal,
-    });
+    const host = await runWithContext(ctx, () =>
+      bootOpenCode(ocDb, {
+        config: options.config,
+        plugins: [...plugins, spans.plugin()],
+        fetch: options.fetch,
+        ctx,
+        signal,
+      }),
+    );
 
     let closed = false;
     let closingHost: Promise<void> | undefined;
@@ -255,7 +258,7 @@ export function opencode(options: OpenCodeOptions = {}): OpenCodeAgent {
       let running: Promise<string> | undefined;
       try {
         if (signal.aborted) throw signal.reason;
-        running = host.run(turn(host, id, message, options), { signal });
+        running = runWithContext(ctx, () => host.run(turn(host, id, message, options), { signal }));
         running.catch(() => undefined);
         return await Promise.race([running, stopped.promise]);
       } catch (error) {
