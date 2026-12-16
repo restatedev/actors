@@ -6,7 +6,7 @@
  *   node src/main.ts
  */
 import * as restate from '@restatedev/actors';
-import { coder, integrator, planner, reviewer } from './agents.ts';
+import { builder, coder, inspector, integrator, planner, reviewer, surveyor } from './agents.ts';
 import { board } from './board.ts';
 
-await restate.serve(board, planner, coder, reviewer, integrator);
+await restate.serve(board, planner, coder, reviewer, surveyor, builder, inspector, integrator);

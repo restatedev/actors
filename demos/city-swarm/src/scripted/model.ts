@@ -12,9 +12,9 @@ import type { AssistantMessage, Message, ToolCall, TranscriptContext } from '@ea
 import { createModels } from '@earendil-works/pi-ai/models';
 import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from '@earendil-works/pi-ai/providers/faux';
 import * as restate from '@restatedev/actors';
-import { building, taskGraph } from '../spec.ts';
+import { building, DISTRICTS, type Task, taskGraph } from '../spec.ts';
 import { trace } from '../trace.ts';
-import { filesFor } from './files.ts';
+import { filesFor, surveyFiles } from './files.ts';
 
 const THINK_MS = Number(process.env.THINK_MS ?? 2000);
 
@@ -59,18 +59,165 @@ function turn(context: TranscriptContext) {
 
 const exitOf = (result: string | undefined) => Number(/^exit (\d+)/.exec(result ?? '')?.[1] ?? 1);
 
+/** A tool call's arguments, as JSON: the form a model's tool call has. */
+const json = (value: unknown) => JSON.parse(JSON.stringify(value)) as ToolCall['arguments'];
+
+/** What a command printed, after the `exit N` line the run tool puts first. */
+const printed = (result: string | undefined) => (result ?? '').slice((result ?? '').indexOf('\n') + 1);
+
 function planner(t: ReturnType<typeof turn>): AssistantMessage {
   if (!t.last('post_tasks')) {
-    // As JSON, the form a model's tool call has.
-    const tasks = JSON.parse(JSON.stringify(taskGraph())) as ToolCall['arguments'][];
+    const districts = Number(/^Districts: (\d+)$/m.exec(t.brief)?.[1] ?? DISTRICTS);
+    const tasks = taskGraph(districts);
     return call(
-      [['post_tasks', { task: t.task, tasks }]],
-      `An engine first, then each of the 16 buildings on top of the ones it takes from, each reviewed: ${tasks.length} tasks.`,
+      [['post_tasks', { task: t.task, tasks: tasks.map(json) }]],
+      `An engine first, then each of the 16 buildings on top of the ones it takes from, each reviewed, and a survey ` +
+        `of the land into ${districts} districts: ${tasks.length} tasks.`,
     );
   }
   return say(
     'The plan is on the board. The engine starts now; each building starts when what it takes from is reviewed.',
   );
+}
+
+interface Plot {
+  id: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  zone: string;
+  buildings: string[];
+}
+
+function surveyor(t: ReturnType<typeof turn>): AssistantMessage {
+  const districts = Number(/into (\d+) districts/.exec(t.brief)?.[1] ?? DISTRICTS);
+  if (t.calls.length === 0) {
+    const files = surveyFiles();
+    return call(
+      Object.entries(files).map(([path, content]) => ['write_file', { path, content }]),
+      'Writing the survey, which zones each district by its ground, and the zoning rules for the inspectors.',
+    );
+  }
+  const ran = t.last('run');
+  if (ran === undefined) return call([['run', { command: `node survey.js ${districts}` }]]);
+  if (exitOf(ran.result) !== 0) return say(`The survey fails:\n${ran.result}`);
+  const read = t.last('read_file');
+  if (read === undefined) return call([['read_file', { path: 'plots.json' }]], printed(ran.result).trim());
+  if (!t.last('post_tasks')) {
+    const { plots } = JSON.parse(read.result!) as { plots: Plot[] };
+    const tasks = plots.flatMap((p): Task[] => {
+      const n = p.id.slice(1);
+      return [
+        {
+          id: `district:${p.id}`,
+          role: 'builder',
+          title: `Build district ${n}`,
+          // It starts once every building it uses is reviewed.
+          deps: [...new Set(p.buildings)].map((b) => `review:${b}`),
+          brief: `District ${p.id}, ${p.zone}: ${p.buildings.join(', ')}.`,
+        },
+        {
+          id: `inspect:${p.id}`,
+          role: 'inspector',
+          title: `Inspect district ${n}`,
+          deps: [`district:${p.id}`],
+          blocks: ['integrate'],
+        },
+      ];
+    });
+    return call(
+      [['post_tasks', { task: t.task, tasks: tasks.map(json), files: ['survey.js', 'inspect.js', 'plots.json'] }]],
+      `${plots.length} districts: a builder and an inspector for each, ${tasks.length} tasks.`,
+    );
+  }
+  return say('The districts are on the board: each starts when the buildings it uses are reviewed.');
+}
+
+const GROUND: Record<string, string[]> = { grass: ['g', 's'], shore: ['s'], forest: ['f'], rock: ['r'] };
+
+/**
+ * Where a district's buildings go: those that need ground of their own first, then the rest, each on the free tile
+ * nearest the district's middle that suits it. A first try that forgets puts one of the first kind on open grass.
+ */
+function layout(plot: Plot & { on: Record<string, string>; ground: string[] }, forgets: boolean) {
+  // Each builder has its own taste: the middle it builds around, and the order of tiles as near to it.
+  const taste = createHash('sha1').update(`taste:${plot.id}`).digest();
+  const [cx, cy] = [(plot.w - 1) / 2 + (taste[0]! % 3) - 1, (plot.h - 1) / 2 + (taste[1]! % 3) - 1];
+  const tiles: { x: number; y: number; ground: string; d: number }[] = [];
+  for (let dy = 0; dy < plot.h; dy++)
+    for (let dx = 0; dx < plot.w; dx++) {
+      const d = Math.hypot(dx - cx, dy - cy) + ((dx * 7 + dy * 13 + taste[2]!) % 5) * 0.11;
+      tiles.push({ x: plot.x + dx, y: plot.y + dy, ground: plot.ground[dy]![dx]!, d });
+    }
+  tiles.sort((a, b) => a.d - b.d);
+  const used = new Set<string>();
+  const order = [...plot.buildings].sort((a, b) => Number(plot.on[a] === 'grass') - Number(plot.on[b] === 'grass'));
+  let forgot = false;
+  return order.map((b) => {
+    let suits = GROUND[plot.on[b]!]!;
+    if (forgets && !forgot && plot.on[b] !== 'grass') [suits, forgot] = [['g'], true];
+    const free = (t: (typeof tiles)[number]) => !used.has(`${t.x},${t.y}`);
+    const tile =
+      tiles.find((t) => free(t) && suits.includes(t.ground)) ?? tiles.find((t) => free(t) && t.ground !== 'w')!;
+    used.add(`${tile.x},${tile.y}`);
+    return { building: b, x: tile.x, y: tile.y };
+  });
+}
+
+/** The districts whose builder, the first time, forgets that some buildings need ground of their own: about one in 12. */
+const forgets = (plot: Plot) =>
+  plot.zone !== 'farmland' && plot.zone !== 'center' && createHash('sha1').update(plot.id).digest()[0]! % 12 === 0;
+
+function builder(t: ReturnType<typeof turn>): AssistantMessage {
+  const fix = t.task.startsWith('fix:');
+  const id = fix ? t.task.slice('fix:'.length).replace(/#\d+$/, '') : t.task.slice('district:'.length);
+  const path = `districts/${id}.json`;
+  const looked = t.calls.find((c) => c.name === 'run' && String(c.args.command).startsWith('node survey.js'));
+  if (looked === undefined) {
+    return call(
+      [['run', { command: `node survey.js --plot ${id}` }]],
+      fix ? `The inspector is right. ${t.brief.split('\n').at(-1)}` : `Looking at the ground of district ${id}.`,
+    );
+  }
+  if (exitOf(looked.result) !== 0) return say(`I cannot read the district:\n${looked.result}`);
+  const plot = JSON.parse(printed(looked.result)) as Plot & { on: Record<string, string>; ground: string[] };
+  const summary = `District ${id}, ${plot.zone}: ${plot.buildings.length} buildings, each on ground that suits it.`;
+  if (!t.last('write_file')) {
+    const placements = layout(plot, !fix && forgets(plot));
+    return call([['write_file', { path, content: JSON.stringify({ id, zone: plot.zone, placements }, null, 2) }]]);
+  }
+  // Sent back once, the builder checks its fix against the zoning rules before it submits.
+  if (fix) {
+    const checked = t.calls.find((c) => c.name === 'run' && String(c.args.command).startsWith('node inspect.js'));
+    if (checked === undefined) return call([['run', { command: `node inspect.js ${id}` }]]);
+    if (exitOf(checked.result) !== 0) return say(`The district still breaks the rules:\n${checked.result}`);
+  }
+  if (!t.last('submit')) return call([['submit', { task: t.task, files: [path], summary }]]);
+  return say(summary);
+}
+
+function inspector(t: ReturnType<typeof turn>): AssistantMessage {
+  const id = t.task.slice('inspect:'.length);
+  const ran = t.last('run');
+  if (ran === undefined) {
+    return call([
+      ['read_file', { path: `districts/${id}.json` }],
+      ['run', { command: `node inspect.js ${id}` }],
+    ]);
+  }
+  if (!t.last('verdict')) {
+    if (exitOf(ran.result) === 0) {
+      return call([['verdict', { task: t.task, approve: true, notes: 'Every building on ground that suits it.' }]]);
+    }
+    const failure = /FAIL: (.*)/.exec(ran.result ?? '')?.[1] ?? 'the district breaks the zoning rules';
+    const ground = /must stand on (\w+)/.exec(failure)?.[1];
+    const move = ground ? ` Move it onto ${ground} in the district.` : '';
+    return call([
+      ['verdict', { task: t.task, approve: false, notes: `${failure[0]!.toUpperCase()}${failure.slice(1)}.${move}` }],
+    ]);
+  }
+  return say(t.last('verdict')!.args.approve ? 'Approved.' : 'Sent back to its builder.');
 }
 
 function coder(t: ReturnType<typeof turn>): AssistantMessage {
@@ -85,7 +232,7 @@ function coder(t: ReturnType<typeof turn>): AssistantMessage {
         : `node --test test/${id}.test.js`;
   const summary =
     kind === 'engine'
-      ? 'The engine: a 22×13 map, the stock, the tick, the renderer, and the building contract test.'
+      ? 'The engine: a 22×13 city, the land for the districts, the stock, the tick, the renderer, and the building contract test.'
       : kind === 'fix'
         ? `Fixed the ${building(id!).name}: it takes its inputs with take(), so it never spends what is not there.`
         : `The ${building(id!).name}, with a test that runs it on top of what it takes from.`;
@@ -138,7 +285,10 @@ function integrator(t: ReturnType<typeof turn>): AssistantMessage {
   }
   const ran = t.last('run');
   if (ran === undefined)
-    return call([['run', { command: 'node sim.js 300' }]], 'All 16 buildings are in: running the release check.');
+    return call(
+      [['run', { command: 'node sim.js 300' }]],
+      'Every building and every district is in: running the release check.',
+    );
   if (exitOf(ran.result) !== 0) return say(`The release check fails:\n${ran.result}`);
   const line = ran.result!.split('\n')[1] ?? '';
   if (!t.last('submit')) return call([['submit', { task: t.task, files: ['manifest.json'], summary: line }]]);
@@ -149,6 +299,9 @@ const ROLES: Record<string, (t: ReturnType<typeof turn>) => AssistantMessage> = 
   planner,
   coder,
   reviewer,
+  surveyor,
+  builder,
+  inspector,
   integrator,
 };
 
@@ -161,11 +314,11 @@ export function scriptedModels() {
     // The request's fingerprint: the same conversation sent again has the same one.
     const request = createHash('sha1').update(JSON.stringify(context.messages)).digest('hex').slice(0, 12);
     const key = restate.ctx.key;
-    trace('model', 'start', key, request);
+    trace('model', key, 'start', request);
     await sleep(THINK_MS * (0.6 + Math.random() * 0.8), undefined, { signal: options?.signal });
     const t = turn(context);
     const answer = ROLES[t.role]!(t);
-    trace('model', 'done', key, request);
+    trace('model', key, 'done', request);
     return answer;
   };
   faux.setResponses(Array.from({ length: 1000 }, () => reply));

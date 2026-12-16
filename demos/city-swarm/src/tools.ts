@@ -2,12 +2,13 @@
  * The agents' tools. Each works in the sandbox of the agent that calls it (`sandboxFor(run, ctx.key)`), and each
  * call to the board is keyed by `${ctx.key}:${callId}`: the same in every attempt that runs or resumes the call.
  */
-import { cpSync, mkdirSync } from 'node:fs';
+import { cp, mkdir } from 'node:fs/promises';
 import { defineTool } from '@earendil-works/pi-durable';
 import { arr, bool, obj, oneOf, opt, str } from '@earendil-works/pi-schema';
 import * as restate from '@restatedev/actors';
 import { board } from './board.ts';
 import { sandboxFor, site, volume } from './sandbox.ts';
+import { ROLES } from './spec.ts';
 
 const text = (t: string) => ({ output: [{ type: 'text' as const, text: t }] });
 
@@ -15,6 +16,9 @@ const text = (t: string) => ({ output: [{ type: 'text' as const, text: t }] });
 export const runOf = (key: string) => key.slice(0, key.indexOf(':'));
 
 const short = (key: string) => key.slice(key.indexOf(':') + 1);
+
+/** The agents of districts, hundreds of them, post to the feed only the commands that fail. */
+const quiet = (key: string) => /:(district|inspect):/.test(key);
 
 function here() {
   const ctx = restate.ctx;
@@ -62,9 +66,11 @@ export const runCommand = defineTool({
     const { ctx, run, box } = here();
     // Work of the tool's own, kept alive in ctx.working and stopped with the turn.
     const { code, output } = await ctx.working(() => box.exec(command, context.abortSignal));
-    ctx.send(board, run, { idempotencyKey: `${ctx.key}:${callId}` }).note({
-      text: `${code === 0 ? '🧪' : '❌'} ${short(ctx.key)}: ${command.replace(/^BUILDING=\S+ /, '')} → exit ${code}`,
-    });
+    if (code !== 0 || !quiet(ctx.key)) {
+      ctx.send(board, run, { idempotencyKey: `${ctx.key}:${callId}` }).note({
+        text: `${code === 0 ? '🧪' : '❌'} ${short(ctx.key)}: ${command.replace(/^BUILDING=\S+ /, '')} → exit ${code}`,
+      });
+    }
     return text(`exit ${code}\n${output}`);
   },
 });
@@ -88,7 +94,8 @@ export const submit = defineTool({
 export const verdict = defineTool({
   name: 'verdict',
   description:
-    'Finish your review: approve the building, or ask its coder for changes, with notes that say what to change.',
+    'Finish your review or inspection: approve the work, or send it back to the agent that did it, with notes that ' +
+    'say what to change.',
   parameters: obj({ task: str(), approve: bool(), notes: str() }),
   replay: 'safe',
   execute: async ({ task, approve, notes }, { callId }) => {
@@ -101,24 +108,28 @@ export const verdict = defineTool({
 export const postTasks = defineTool({
   name: 'post_tasks',
   description:
-    'Post your plan to the board as tasks, and finish your planning task. Each task names its role and the ids of ' +
-    'the tasks it depends on; `agent` sends it to the agent of an earlier task instead of a new one.',
+    'Post tasks to the board, and finish your task. Each task names its role and the ids of the tasks it depends on; ' +
+    '`agent` sends it to the agent of an earlier task instead of a new one, `blocks` names earlier tasks that must ' +
+    'also wait for it. `files` are copied to the shared volume first, for the agents of the tasks to find.',
   parameters: obj({
     task: str(),
     tasks: arr(
       obj({
         id: str(),
-        role: oneOf(['coder', 'reviewer', 'integrator', 'person']),
+        role: oneOf(ROLES.filter((r) => r !== 'planner')),
         title: str(),
         deps: arr(str()),
         agent: opt(str()),
         brief: opt(str()),
+        blocks: opt(arr(str())),
       }),
     ),
+    files: opt(arr(str())),
   }),
   replay: 'safe',
-  execute: async ({ task, tasks }, { callId }) => {
+  execute: async ({ task, tasks, files }, { callId }) => {
     const { ctx, run } = here();
+    if (files) await ctx.working(() => here().box.push(files));
     const options = { idempotencyKey: `${ctx.key}:${callId}` };
     return text(await ctx.rpc(board, run, options).plan({ id: task, agent: ctx.key, tasks }));
   },
@@ -132,8 +143,8 @@ export const deploy = defineTool({
   execute: async ({ task }, { callId }) => {
     const { ctx, run } = here();
     await ctx.working(async () => {
-      mkdirSync(site(run), { recursive: true });
-      cpSync(volume(run), site(run), { recursive: true });
+      await mkdir(site(run), { recursive: true });
+      await cp(volume(run), site(run), { recursive: true });
     });
     const url = `http://localhost:${process.env.DASHBOARD_PORT ?? 3000}/site/${run}/`;
     const options = { idempotencyKey: `${ctx.key}:${callId}` };

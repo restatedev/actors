@@ -33,6 +33,11 @@ test('the ${b.name} makes something ${on}', () => {
 `;
 }
 
+/** What the surveyor writes: the survey that zones the land, and the zoning rules the inspectors run. */
+export function surveyFiles(): Record<string, string> {
+  return { 'survey.js': read('game/survey.js'), 'inspect.js': read('game/inspect.js') };
+}
+
 /** What a task's coder writes, by path. */
 export function filesFor(task: string): Record<string, string> {
   if (task === 'engine') {

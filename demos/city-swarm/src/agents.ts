@@ -9,6 +9,7 @@ import { pi, type PiAgent } from '@restatedev/agents/pi';
 import type { ToolRegistration } from '@earendil-works/pi-durable';
 import { z } from 'zod';
 import { board, options, type TaskMessage } from './board.ts';
+import type { Role } from './spec.ts';
 import { sandboxFor } from './sandbox.ts';
 import { scriptedModels } from './scripted/model.ts';
 import { deploy, postTasks, readFile, runCommand, submit, verdict, writeFile } from './tools.ts';
@@ -29,7 +30,7 @@ const Task = z.object({
 const brief = (role: string, task: TaskMessage) =>
   [`Task: ${task.id}`, `Role: ${role}`, '', `${task.title}.`, ...(task.brief ? [task.brief] : [])].join('\n');
 
-function agentActor(role: 'planner' | 'coder' | 'reviewer' | 'integrator', agent: PiAgent) {
+function agentActor(role: Exclude<Role, 'person'>, agent: PiAgent) {
   return restate.actor({
     name: role,
     options,
@@ -49,9 +50,13 @@ function agentActor(role: 'planner' | 'coder' | 'reviewer' | 'integrator', agent
             await ctx.db.execute('INSERT INTO pulls (invocation) VALUES (?)', [ctx.invocation.id]);
           }
           const answer = await agent.ask(ctx, brief(role, { ...task, brief: task.brief ?? null }));
-          // A turn that ended without finishing its task: the board marks it failed rather than wait for it.
-          const keyed = { idempotencyKey: `${ctx.invocation.id}:settle` };
-          await ctx.rpc(board, task.run, keyed).settle({ id: task.id, agent: ctx.key, answer });
+          // A turn that ended without finishing its task: the board marks it failed rather than wait for it. A send,
+          // not a call: the agent has nothing to wait for, and hundreds of agents end their turns at once.
+          ctx.send(board, task.run, { idempotencyKey: `${ctx.invocation.id}:settle` }).settle({
+            id: task.id,
+            agent: ctx.key,
+            answer,
+          });
           return answer;
         },
       },
@@ -102,5 +107,36 @@ export const integrator = agentActor(
     'You release a city-builder game. To integrate, run the release check (node sim.js 300) over all the buildings, ' +
       'and submit manifest.json when it passes. To deploy, call deploy.',
     [runCommand, submit, deploy],
+  ),
+);
+
+export const surveyor = agentActor(
+  'surveyor',
+  agent(
+    'You survey the land of a city-builder game for a swarm of agents. Write survey.js and inspect.js, run ' +
+      'node survey.js <n> to split the land into the districts asked for, read plots.json, and post a builder task ' +
+      'and an inspector task for each district with post_tasks, pushing survey.js, inspect.js and plots.json. A ' +
+      'district depends on the reviews of the buildings it uses, and each inspection blocks the integration.',
+    [writeFile, runCommand, readFile, postTasks],
+  ),
+);
+
+export const builder = agentActor(
+  'builder',
+  agent(
+    'You lay out one district of a city-builder game. Look at its ground with node survey.js --plot <id>, put each ' +
+      'of its buildings on a tile of the ground it stands on, write districts/<id>.json as { id, zone, placements: ' +
+      '[{ building, x, y }] }, and submit it. When an inspector sends notes, fix the layout, check it with node ' +
+      'inspect.js <id>, and submit the fix task.',
+    [runCommand, writeFile, submit],
+  ),
+);
+
+export const inspector = agentActor(
+  'inspector',
+  agent(
+    'You inspect one district of a city-builder game against the zoning rules: run node inspect.js <id>. Approve ' +
+      'it if it passes; otherwise send it back with notes that quote the rule it breaks and say what to move.',
+    [readFile, runCommand, verdict],
   ),
 );

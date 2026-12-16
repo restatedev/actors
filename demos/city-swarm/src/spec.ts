@@ -48,7 +48,17 @@ export function chain(id: string): string[] {
   return order;
 }
 
-export type Role = 'planner' | 'coder' | 'reviewer' | 'integrator' | 'person';
+export const ROLES = [
+  'planner',
+  'coder',
+  'reviewer',
+  'surveyor',
+  'builder',
+  'inspector',
+  'integrator',
+  'person',
+] as const;
+export type Role = (typeof ROLES)[number];
 
 /**
  * A task on the board. `agent` names the agent that runs it, an actor key under the run: `<run>:<agent>`, by default
@@ -61,14 +71,30 @@ export interface Task {
   deps: string[];
   agent?: string;
   brief?: string;
+  /** Tasks posted earlier that must also wait for this one (an inspection blocks the integration). */
+  blocks?: string[];
 }
 
-export const GOAL = 'Build a browser city-builder with 16 kinds of buildings, in production chains.';
+export const GOAL =
+  'Build a browser city-builder with 16 kinds of buildings in production chains, and settle its land.';
 
-/** The graph a planner makes of the goal: an engine, then each building on top of those it takes from. */
-export function taskGraph(): Task[] {
+/** How many districts a run settles, unless its start says otherwise. */
+export const DISTRICTS = 200;
+
+/**
+ * The graph a planner makes of the goal: an engine, then each building on top of those it takes from, and a survey
+ * of the land, whose surveyor posts a builder and an inspector for each district.
+ */
+export function taskGraph(districts: number): Task[] {
   return [
     { id: 'engine', role: 'coder', title: 'Engine', deps: [], brief: 'The map, the tick, the stock, the renderer.' },
+    {
+      id: 'survey',
+      role: 'surveyor',
+      title: 'Survey the land',
+      deps: ['engine'],
+      brief: `Split the land into ${districts} districts, zone each by its ground, and post a builder and an inspector for each.`,
+    },
     ...BUILDINGS.flatMap((b): Task[] => [
       {
         id: `build:${b.id}`,
@@ -83,7 +109,8 @@ export function taskGraph(): Task[] {
       id: 'integrate',
       role: 'integrator',
       title: 'Integrate and simulate',
-      deps: BUILDINGS.map((b) => `review:${b.id}`),
+      // And every district's inspection, which the surveyor adds when it posts them.
+      deps: [...BUILDINGS.map((b) => `review:${b.id}`), 'survey'],
     },
     { id: 'approve', role: 'person', title: 'Approve the release', deps: ['integrate'] },
     { id: 'deploy', role: 'integrator', title: 'Deploy', deps: ['approve'], agent: 'integrate' },

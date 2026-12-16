@@ -9,20 +9,17 @@
  * when its agent starts a task, so a building is written and tested on top of the code of those it takes from.
  */
 import { spawn } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { cp, mkdir } from 'node:fs/promises';
 import { dirname, join, relative, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { trace } from './trace.ts';
-
-export const WORK = process.env.WORK ?? fileURLToPath(new URL('../work/', import.meta.url));
-
-const safe = (name: string) => name.replace(/[^a-zA-Z0-9._-]/g, '_');
+import { runDir, safe } from './work.ts';
 
 /** The run's shared files. */
-export const volume = (run: string) => join(WORK, safe(run), 'volume');
+export const volume = (run: string) => join(runDir(run), 'volume');
 
 /** Where a run is deployed: here a folder the dashboard serves; on Modal, a web endpoint. */
-export const site = (run: string) => join(WORK, safe(run), 'site');
+export const site = (run: string) => join(runDir(run), 'site');
 
 export interface Sandbox {
   readonly name: string;
@@ -38,7 +35,7 @@ export interface Sandbox {
 
 /** The sandbox of the agent `agent` (an actor key) in run `run`: created the first time, found again after. */
 export function sandboxFor(run: string, agent: string): Sandbox {
-  const root = join(WORK, safe(run), 'sandboxes', safe(agent));
+  const root = join(runDir(run), 'sandboxes', safe(agent));
   if (!existsSync(root)) {
     mkdirSync(root, { recursive: true });
     trace('sandbox', agent);
@@ -69,13 +66,14 @@ export function sandboxFor(run: string, agent: string): Sandbox {
       writeFileSync(inside(path), content);
     },
     read: async (path) => readFileSync(inside(path), 'utf8'),
+    // Copies off the event loop (fs/promises), so that hundreds of agents starting at once don't stall the process.
     pull: async () => {
-      if (existsSync(shared)) cpSync(shared, root, { recursive: true });
+      if (existsSync(shared)) await cp(shared, root, { recursive: true });
     },
     push: async (paths) => {
       for (const path of paths) {
-        mkdirSync(dirname(join(shared, path)), { recursive: true });
-        cpSync(inside(path), join(shared, path));
+        await mkdir(dirname(join(shared, path)), { recursive: true });
+        await cp(inside(path), join(shared, path));
       }
     },
   };

@@ -13,8 +13,8 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { connect } from 'node:net';
 import { extname, join, normalize } from 'node:path';
 import { site, volume } from './sandbox.ts';
-import { BUILDINGS, GOAL } from './spec.ts';
-import { TRACE } from './trace.ts';
+import { BUILDINGS, DISTRICTS, GOAL } from './spec.ts';
+import { traceFile } from './trace.ts';
 
 const INGRESS = process.env.RESTATE_INGRESS ?? 'http://localhost:8080';
 const SWARM = process.env.SWARM ?? 'http://localhost:9080';
@@ -24,6 +24,11 @@ const PAGE = new URL('../public/index.html', import.meta.url);
 interface TaskRow {
   id: string;
   status: string;
+}
+
+interface Board {
+  tasks: TaskRow[];
+  events: { at: number; text: string }[];
 }
 
 async function ingress(path: string, body?: unknown): Promise<unknown> {
@@ -60,12 +65,14 @@ function counters(run: string) {
   const completed = new Set<string>();
   const invocations = new Map<string, Set<string>>();
   const c = { requests: 0, repeated: 0, repeatedCompleted: 0, retries: 0, startedTwice: 0, sandboxes: 0 };
-  if (!existsSync(TRACE)) return c;
-  for (const line of readFileSync(TRACE, 'utf8').split('\n')) {
+  const file = traceFile(run);
+  if (!existsSync(file)) return c;
+  for (const line of readFileSync(file, 'utf8').split('\n')) {
+    // `<time> <kind> <agent key> ...`: model start|done <request>, attempt <task> <invocation> <n>, sandbox.
     const [, kind, ...f] = line.split(' ');
-    if (kind === 'model' && f[1]?.startsWith(prefix)) {
-      const id = `${f[1]} ${f[2]}`;
-      if (f[0] === 'start') {
+    if (kind === 'model' && f[0]?.startsWith(prefix)) {
+      const id = `${f[0]} ${f[2]}`;
+      if (f[1] === 'start') {
         c.requests++;
         if (started.has(id)) c.repeated++;
         if (completed.has(id)) c.repeatedCompleted++;
@@ -81,18 +88,54 @@ function counters(run: string) {
   return c;
 }
 
+/** The most agents seen working at once in each run, while this process has watched it. */
+const peaks = new Map<string, number>();
+
 async function state(run: string) {
   // While the swarm's process is down nothing can answer the view: the page keeps what it showed last.
-  if (!(await swarmUp())) return { run, up: false, counters: counters(run) };
-  return { run, up: true, board: await ingress(`board/${run}/state`), counters: counters(run) };
+  if (!(await swarmUp())) return { run, up: false, counters: counters(run), peak: peaks.get(run) ?? 0 };
+  const board = (await ingress(`board/${run}/state`)) as Board;
+  const working = board.tasks.filter((t) => t.status === 'running').length;
+  peaks.set(run, Math.max(peaks.get(run) ?? 0, working));
+  return { run, up: true, board, counters: counters(run), peak: peaks.get(run) };
 }
 
-/** The game as it is being built: the volume, with a manifest of the buildings whose review is done. */
+/**
+ * The game as it is being built: the volume, with a manifest of the buildings whose review is done. Once districts
+ * are under way, it adds the land, the districts whose inspection is done, and what each other district is going
+ * through, which the game shows on its plot.
+ */
 async function manifest(run: string) {
-  const board = (await ingress(`board/${run}/state`)) as { tasks: TaskRow[] };
+  const board = (await ingress(`board/${run}/state`)) as Board;
+  const by = new Map(board.tasks.map((t) => [t.id, t]));
   const done = new Set(board.tasks.filter((t) => t.status === 'done').map((t) => t.id));
   const approved = BUILDINGS.filter((b) => done.has(`review:${b.id}`)).map((b) => b.id);
-  return { buildings: approved, all: BUILDINGS.map((b) => b.id), version: done.size };
+  const manifest: Record<string, unknown> = {
+    buildings: approved,
+    all: BUILDINGS.map((b) => b.id),
+    version: done.size,
+  };
+  const fixing = new Set(
+    board.tasks
+      .filter((t) => t.status === 'running' && /^fix:d\d+#/.test(t.id))
+      .map((t) => /^fix:(d\d+)/.exec(t.id)![1]),
+  );
+  const districts: string[] = [];
+  const status: Record<string, string> = {};
+  for (const t of board.tasks) {
+    if (!t.id.startsWith('district:')) continue;
+    const d = t.id.slice('district:'.length);
+    if (by.get(`inspect:${d}`)?.status === 'done') districts.push(d);
+    else if (fixing.has(d)) status[d] = 'fixing';
+    else if (by.get(`inspect:${d}`)?.status === 'running') status[d] = 'inspecting';
+    else if (t.status === 'running') status[d] = 'building';
+  }
+  const surveyed = join(volume(run), 'plots.json');
+  if ((districts.length > 0 || Object.keys(status).length > 0) && existsSync(surveyed)) {
+    const { n, seed } = JSON.parse(readFileSync(surveyed, 'utf8')) as { n: number; seed: number };
+    Object.assign(manifest, { land: { n, seed }, districts, status });
+  }
+  return manifest;
 }
 
 const TYPES: Record<string, string> = { '.html': 'text/html', '.js': 'text/javascript', '.json': 'application/json' };
@@ -134,10 +177,13 @@ createServer(async (req, res) => {
     }
     if (req.method === 'GET' && url.pathname === '/') return send(res, 200, 'text/html', readFileSync(PAGE));
     let answer: unknown;
-    if (req.method === 'GET' && url.pathname === '/api/setup') answer = { goal: GOAL, buildings: BUILDINGS };
-    else if (req.method === 'GET' && url.pathname === '/api/state') answer = await state(url.searchParams.get('run')!);
+    if (req.method === 'GET' && url.pathname === '/api/setup') {
+      answer = { goal: GOAL, buildings: BUILDINGS, districts: DISTRICTS };
+    } else if (req.method === 'GET' && url.pathname === '/api/state')
+      answer = await state(url.searchParams.get('run')!);
     else if (req.method === 'POST' && url.pathname === '/api/start') {
-      answer = await ingress(`board/${(await body(req)).run}/start`, null);
+      const { run, districts } = await body(req);
+      answer = await ingress(`board/${run}/start`, { districts: Number(districts ?? DISTRICTS) });
     } else if (req.method === 'POST' && url.pathname === '/api/decide') {
       const { run, id, approve } = await body(req);
       answer = await ingress(`board/${run}/decide`, { id, approve });

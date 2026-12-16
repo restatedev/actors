@@ -8,17 +8,18 @@
  */
 import * as restate from '@restatedev/actors';
 import { z } from 'zod';
-import { building, GOAL, type Task } from './spec.ts';
+import { DISTRICTS, GOAL, ROLES, type Task } from './spec.ts';
 
 export const options = { retryPolicy: { initialInterval: 200, maxInterval: 2_000 } };
 
 const TaskInput = z.object({
   id: z.string(),
-  role: z.enum(['planner', 'coder', 'reviewer', 'integrator', 'person']),
+  role: z.enum(ROLES),
   title: z.string(),
   deps: z.array(z.string()),
   agent: z.string().optional(),
   brief: z.string().optional(),
+  blocks: z.array(z.string()).optional(),
 });
 
 /** What an agent receives with a task: `handler: 'run'` on the actor of its role, at its key. */
@@ -57,6 +58,16 @@ async function add(tx: Tx, run: string, tasks: Task[]) {
       `INSERT OR IGNORE INTO tasks (id, role, title, deps, agent, brief, status, seq) VALUES (?, ?, ?, ?, ?, ?, 'waiting', ?)`,
       [t.id, t.role, t.title, JSON.stringify(t.deps), `${run}:${t.agent ?? t.id}`, t.brief ?? null, ++seq],
     );
+    // A task posted earlier that must also wait for this one, while it still waits.
+    for (const id of t.blocks ?? []) {
+      const blocked = await tx.get<{ deps: string }>(`SELECT deps FROM tasks WHERE id = ? AND status = 'waiting'`, [
+        id,
+      ]);
+      if (blocked === undefined) continue;
+      const deps = JSON.parse(blocked.deps) as string[];
+      if (!deps.includes(t.id))
+        await tx.execute('UPDATE tasks SET deps = ? WHERE id = ?', [JSON.stringify([...deps, t.id]), id]);
+    }
   }
 }
 
@@ -102,23 +113,27 @@ export const board = restate.actor({
     'CREATE TABLE events (at INTEGER NOT NULL, text TEXT NOT NULL)',
   ],
   handlers: {
-    /** A new run: one task, the plan, for a planner. */
-    start: async (ctx) =>
-      ctx.db.transaction(async (tx) => {
-        await add(tx, ctx.key, [{ id: 'plan', role: 'planner', title: 'Plan the game', deps: [], brief: GOAL }]);
-        await startReady(tx, ctx.key);
-      }),
+    /** A new run: one task, the plan, for a planner, with how many districts to settle. */
+    start: {
+      input: restate.serde.schema(z.object({ districts: z.number().int().min(1).max(2000).default(DISTRICTS) })),
+      handler: async (ctx, { districts }) =>
+        ctx.db.transaction(async (tx) => {
+          const brief = `${GOAL}\nDistricts: ${districts}`;
+          await add(tx, ctx.key, [{ id: 'plan', role: 'planner', title: 'Plan the game', deps: [], brief }]);
+          await startReady(tx, ctx.key);
+        }),
+    },
 
-    /** The planner's graph, and the end of its task. */
+    /** Tasks posted by the agent of a running task (the planner's graph, the surveyor's districts), and its end. */
     plan: {
       input: restate.serde.schema(z.object({ id: z.string(), agent: z.string(), tasks: z.array(TaskInput) })),
       handler: async (ctx, { id, agent, tasks }) =>
         ctx.db.transaction(async (tx) => {
           const t = await running(tx, id, agent);
-          if (t === undefined) return 'already planned';
+          if (t === undefined) return 'already posted';
           await add(tx, ctx.key, tasks);
           await finish(tx, t, 'done', `${tasks.length} tasks`);
-          await event(tx, `🧭 The planner posted ${tasks.length} tasks`);
+          await event(tx, `🧭 ${t.title}: ${tasks.length} tasks posted`);
           await startReady(tx, ctx.key);
           return `posted ${tasks.length} tasks`;
         }),
@@ -139,8 +154,9 @@ export const board = restate.actor({
     },
 
     /**
-     * A reviewer's verdict. Approved, the review is done and what builds on the building can start. Not approved,
-     * the building's coder gets a fix task, and the review waits for it.
+     * A reviewer's or an inspector's verdict on the task the review depends on first (`build:mill`, `district:d17`).
+     * Approved, the review is done and what waits for it can start. Not approved, the agent that did the work gets a
+     * fix task, and the review waits for it.
      */
     review: {
       input: restate.serde.schema(
@@ -154,14 +170,22 @@ export const board = restate.actor({
             await finish(tx, t, 'done', notes);
             await event(tx, `✅ ${t.title}: approved`);
           } else {
-            const b = building(id.slice('review:'.length));
+            const deps = JSON.parse(t.deps) as string[];
+            const work = (await tx.get<Row>('SELECT * FROM tasks WHERE id = ?', [deps[0]!]))!;
             const rounds = t.rounds + 1;
-            const fix = `fix:${b.id}#${rounds}`;
+            const fix = `fix:${work.id.slice(work.id.indexOf(':') + 1)}#${rounds}`;
             await add(tx, ctx.key, [
-              { id: fix, role: 'coder', title: `Fix the ${b.name}`, deps: [], agent: `build:${b.id}`, brief: notes },
+              {
+                id: fix,
+                role: work.role,
+                title: work.title.replace(/^Build /, 'Fix '),
+                deps: [],
+                agent: short(work.agent),
+                brief: notes,
+              },
             ]);
             await tx.execute(`UPDATE tasks SET status = 'waiting', deps = ?, rounds = ?, result = ? WHERE id = ?`, [
-              JSON.stringify([...(JSON.parse(t.deps) as string[]), fix]),
+              JSON.stringify([...deps, fix]),
               rounds,
               notes,
               id,
@@ -209,8 +233,10 @@ export const board = restate.actor({
   },
   views: {
     state: async (ctx) => ({
+      // Without dependencies, and with the result only of the integration: a run can have thousands of tasks.
       tasks: await ctx.db.query(
-        'SELECT id, role, title, deps, agent, status, result, rounds, started, finished FROM tasks ORDER BY seq',
+        `SELECT id, role, title, status, rounds, CASE id WHEN 'integrate' THEN result END AS result
+           FROM tasks ORDER BY seq`,
       ),
       events: (
         await ctx.db.query<{ at: number; text: string }>('SELECT at, text FROM events ORDER BY rowid DESC LIMIT 60')

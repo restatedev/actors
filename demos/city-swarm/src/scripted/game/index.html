@@ -79,7 +79,7 @@
     <canvas id="map"></canvas>
     <div id="bar"></div>
     <script type="module">
-      import { newCity, place, tick, findSpot, TERRAIN, RESOURCES } from './engine.js';
+      import { newCity, newLand, place, tick, TERRAIN, RESOURCES } from './engine.js';
 
       const ICON = {
         wood: '🪵',
@@ -99,24 +99,88 @@
         gold: '🪙',
         prestige: '⭐',
       };
-      const T = 34;
-      const city = newCity();
+      // How a district under way shows on the land: amber while it is built, blue while it is inspected, red while its
+      // builder fixes what the inspector sent back. A district not started yet is dimmed.
+      const STATUS = { building: [245, 177, 66], inspecting: [76, 141, 255], fixing: [255, 93, 108] };
+
       const canvas = document.getElementById('map');
-      // Drawn at the screen's pixel ratio, so the map stays sharp on a high-density screen.
-      const dpr = Math.max(1, Math.round(devicePixelRatio || 1));
-      canvas.width = city.w * T * dpr;
-      canvas.height = city.h * T * dpr;
       const g = canvas.getContext('2d');
-      g.scale(dpr, dpr);
+      const dpr = Math.max(1, Math.round(devicePixelRatio || 1));
       const known = new Map();
+
+      // Two cities: a small one that builds itself with each building as it is approved, then the land, once its
+      // districts are under way, with each district's buildings where its builder put them.
+      let city = newCity();
+      let T = 34;
+      let land = null;
+      let status = {};
+      const districts = new Set();
+      let ground;
+
+      function size() {
+        canvas.width = city.w * T * dpr;
+        canvas.height = city.h * T * dpr;
+        g.setTransform(dpr, 0, 0, dpr, 0, 0);
+        // The ground, drawn once.
+        ground = document.createElement('canvas');
+        ground.width = canvas.width;
+        ground.height = canvas.height;
+        const o = ground.getContext('2d');
+        o.scale(dpr, dpr);
+        for (let y = 0; y < city.h; y++)
+          for (let x = 0; x < city.w; x++) {
+            const t = city.terrain[y][x];
+            o.fillStyle = TERRAIN[t];
+            o.fillRect(x * T, y * T, T, T);
+            if (t === 'forest') {
+              o.fillStyle = '#1f4420';
+              o.beginPath();
+              o.arc(x * T + T * 0.35, y * T + T * 0.45, T * 0.22, 0, 7);
+              o.arc(x * T + T * 0.68, y * T + T * 0.62, T * 0.18, 0, 7);
+              o.fill();
+            }
+            if (t === 'rock') {
+              o.fillStyle = '#5f5c55';
+              o.fillRect(x * T + T * 0.2, y * T + T * 0.5, T * 0.35, T * 0.25);
+            }
+          }
+        o.strokeStyle = 'rgba(0,0,0,0.08)';
+        for (let x = 0; x <= city.w; x++) o.strokeRect(x * T, 0, 0, city.h * T);
+        for (let y = 0; y <= city.h; y++) o.strokeRect(0, y * T, city.w * T, 0);
+        if (land) {
+          o.strokeStyle = 'rgba(0,0,0,0.35)';
+          o.lineWidth = 1;
+          for (const p of land.plots) o.strokeRect(p.x * T + 0.5, p.y * T + 0.5, p.w * T - 1, p.h * T - 1);
+        }
+      }
+
+      async function building(id, version) {
+        if (!known.has(id)) {
+          const { default: b } = await import(`./buildings/${id}.js?v=${version ?? 0}`);
+          known.set(id, { b, arrived: Date.now() });
+        }
+        return known.get(id).b;
+      }
 
       async function refresh() {
         try {
           const manifest = await (await fetch(`manifest.json?t=${Date.now()}`)).json();
-          for (const id of manifest.buildings) {
-            if (known.has(id)) continue;
-            const { default: b } = await import(`./buildings/${id}.js?v=${manifest.version ?? 0}`);
-            known.set(id, { b, arrived: Date.now() });
+          for (const id of manifest.buildings) await building(id, manifest.version);
+          if (manifest.land && !land) {
+            const survey = await (await fetch('plots.json')).json();
+            land = newLand(manifest.land);
+            land.plots = survey.plots;
+            city = land;
+            T = 12;
+            size();
+          }
+          status = manifest.status ?? {};
+          for (const id of manifest.districts ?? []) {
+            if (districts.has(id)) continue;
+            districts.add(id);
+            const { placements } = await (await fetch(`districts/${id}.json`)).json();
+            for (const p of placements)
+              city.placed.push({ id: p.building, b: await building(p.building), x: p.x, y: p.y, at: city.ticks });
           }
           const all = manifest.all ?? [...known.keys()];
           document.getElementById('bar').innerHTML = all
@@ -129,8 +193,9 @@
         } catch {}
       }
 
-      // The city plays itself: it builds what it can afford, newest kinds of building first.
+      // The small city plays itself: it builds what it can afford, newest kinds of building first.
       function build() {
+        if (land) return;
         const kinds = [...known.values()].map((k) => k.b);
         const count = (id) => city.placed.filter((p) => p.id === id).length;
         kinds.sort((a, b) => count(a.id) - count(b.id));
@@ -141,63 +206,76 @@
       }
 
       function draw(now) {
-        for (let y = 0; y < city.h; y++)
-          for (let x = 0; x < city.w; x++) {
-            const t = city.terrain[y][x];
-            g.fillStyle = TERRAIN[t];
-            g.fillRect(x * T, y * T, T, T);
-            if (t === 'forest') {
-              g.fillStyle = '#1f4420';
-              g.beginPath();
-              g.arc(x * T + T * 0.35, y * T + T * 0.45, T * 0.22, 0, 7);
-              g.arc(x * T + T * 0.68, y * T + T * 0.62, T * 0.18, 0, 7);
-              g.fill();
-            }
-            if (t === 'rock') {
-              g.fillStyle = '#5f5c55';
-              g.fillRect(x * T + T * 0.2, y * T + T * 0.5, T * 0.35, T * 0.25);
-            }
-            if (t === 'water') {
-              g.strokeStyle = '#5b8fcc';
-              g.beginPath();
+        g.drawImage(ground, 0, 0, city.w * T, city.h * T);
+        if (!land) {
+          g.strokeStyle = '#5b8fcc';
+          for (let y = 0; y < city.h; y++)
+            for (let x = 0; x < city.w; x++) {
+              if (city.terrain[y][x] !== 'water') continue;
               const o = Math.sin(now / 600 + x + y) * 3;
+              g.beginPath();
               g.moveTo(x * T + 6, y * T + T / 2 + o);
               g.lineTo(x * T + T - 6, y * T + T / 2 + o);
               g.stroke();
             }
-          }
-        g.strokeStyle = 'rgba(0,0,0,0.08)';
-        for (let x = 0; x <= city.w; x++) g.strokeRect(x * T, 0, 0, city.h * T);
-        for (let y = 0; y <= city.h; y++) g.strokeRect(0, y * T, city.w * T, 0);
+        }
+        // Icons once a tile is big enough on screen to read them.
+        const icons = canvas.clientWidth / city.w >= 14;
         for (const p of city.placed) {
           const age = Math.min(1, (city.ticks - p.at) / 3 + 0.35);
           const s = T * 0.86 * age;
           const cx = p.x * T + T / 2;
           const cy = p.y * T + T / 2;
-          g.fillStyle = 'rgba(0,0,0,0.25)';
-          g.beginPath();
-          g.roundRect(cx - s / 2 + 2, cy - s / 2 + 3, s, s, 6);
-          g.fill();
+          if (!land) {
+            g.fillStyle = 'rgba(0,0,0,0.25)';
+            g.beginPath();
+            g.roundRect(cx - s / 2 + 2, cy - s / 2 + 3, s, s, 6);
+            g.fill();
+          }
           g.fillStyle = p.b.color;
           g.beginPath();
-          g.roundRect(cx - s / 2, cy - s / 2, s, s, 6);
+          g.roundRect(cx - s / 2, cy - s / 2, s, s, land ? 2 : 6);
           g.fill();
-          g.font = `${Math.round(s * 0.62)}px serif`;
-          g.textAlign = 'center';
-          g.textBaseline = 'middle';
-          g.fillText(p.b.icon, cx, cy + 1);
+          if (icons || !land) {
+            g.font = `${Math.round(s * 0.62)}px serif`;
+            g.textAlign = 'center';
+            g.textBaseline = 'middle';
+            g.fillText(p.b.icon, cx, cy + 1);
+          }
+        }
+        if (land) {
+          const pulse = 0.5 + 0.5 * Math.sin(now / 260);
+          for (const p of land.plots) {
+            const s = status[p.id];
+            if (s === undefined) {
+              if (districts.has(p.id)) continue;
+              g.fillStyle = 'rgba(12,14,19,0.45)';
+              g.fillRect(p.x * T, p.y * T, p.w * T, p.h * T);
+              continue;
+            }
+            const [r, gr, b] = STATUS[s];
+            g.fillStyle = `rgba(${r},${gr},${b},${0.22 + 0.2 * pulse})`;
+            g.fillRect(p.x * T, p.y * T, p.w * T, p.h * T);
+            g.strokeStyle = `rgb(${r},${gr},${b})`;
+            g.lineWidth = 2;
+            g.strokeRect(p.x * T + 1, p.y * T + 1, p.w * T - 2, p.h * T - 2);
+          }
         }
         requestAnimationFrame(draw);
       }
 
       function hud() {
+        const counts = land
+          ? `<span>🏙️ <b>${city.placed.length}</b> buildings</span><span>🗺️ <b>${districts.size}</b> of ${land.plots.length} districts</span>`
+          : `<span>🏙️ <b>${city.placed.length}</b> buildings</span>`;
         document.getElementById('hud').innerHTML =
-          `<span>🏙️ <b>${city.placed.length}</b> buildings</span>` +
+          counts +
           RESOURCES.filter((r) => city.stock[r] > 0)
-            .map((r) => `<span>${ICON[r]} <b>${Math.floor(city.stock[r])}</b></span>`)
+            .map((r) => `<span>${ICON[r]} <b>${Math.floor(city.stock[r]).toLocaleString('en')}</b></span>`)
             .join('');
       }
 
+      size();
       refresh();
       setInterval(refresh, 1500);
       setInterval(() => {

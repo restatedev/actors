@@ -1,15 +1,16 @@
 /**
- * A log of what happened in this process, for the dashboard's counters: each model request as it starts and as it
- * completes, each attempt of an agent's task, each sandbox created. A file, so it outlives a killed process.
+ * A log of what happened in a run, for the dashboard's counters: each model request as it starts and as it
+ * completes, each attempt of an agent's task, each sandbox created. A file per run, so it outlives a killed process.
  */
 import { appendFileSync, mkdirSync } from 'node:fs';
-import { dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
+import { runDir } from './work.ts';
 
-export const TRACE = process.env.TRACE ?? fileURLToPath(new URL('../work/trace.log', import.meta.url));
+export const traceFile = (run: string) => join(runDir(run), 'trace.log');
 
-mkdirSync(dirname(TRACE), { recursive: true });
-
-export function trace(...fields: (string | number)[]) {
-  appendFileSync(TRACE, `${[Date.now(), ...fields].join(' ')}\n`);
+/** Appends a line to the trace of the run that `key` (an actor key, `<run>:<agent>`) belongs to. */
+export function trace(kind: string, key: string, ...fields: (string | number)[]) {
+  const run = key.slice(0, key.indexOf(':'));
+  mkdirSync(runDir(run), { recursive: true });
+  appendFileSync(traceFile(run), `${[Date.now(), kind, key, ...fields].join(' ')}\n`);
 }
