@@ -1,87 +1,118 @@
 /**
- * OpenCode on an actor: a tool-calling agent whose state lives in the
- * key's `opencode` database, with a `transfer` tool that moves money through
- * another actor, `books`.
+ * An OpenCode agent running on a Restate actor.
+ * Each user key stores its OpenCode session in its own SQLite database, and the
+ * `book_room` tool calls a separate `bookings` actor with an idempotency key so
+ * each booking is recorded once even if a turn is retried.
  *
- *   OPENAI_API_KEY=… node basic/opencode.ts
- *   # Restate, in another terminal, from its image: docs/start/first-actor.md, "Run it"
+ *   OPENAI_API_KEY=... node basic/opencode.ts
+ *   # Start Restate in another terminal: see docs/start/first-actor.md ("Run it")
  *   npx @restatedev/restate -y deployments register http://host.docker.internal:9080
- *   curl localhost:8080/opencode_teller/alice/chat --json '"Please move 5 from account 1 to account 2"'
- *   curl localhost:8080/opencode_teller/alice/history    # reads the session without resuming a cut-off turn
- *   curl localhost:8080/books/main/moves                 # each transfer, recorded once
+ *   curl localhost:8080/assistant/alice/chat --json '"Book Room A on 2026-12-18 at 14:00"'
+ *     # => "Booked Room A on 2026-12-18 at 14:00."
+ *   curl localhost:8080/assistant/alice/history
+ *     # => [{"role":"user","text":"..."},{"role":"tool call","text":"book_room"},{"role":"assistant","text":"..."}]
+ *   curl localhost:8080/bookings/office/list
+ *     # => [{"id":"inv_...","room":"Room A","date":"2026-12-18","time":"14:00"}]
  */
-import type { Plugin } from '@opencode/plugin';
 import * as restate from '@restatedev/actors';
-import { ask, messages, type OpenCodeOptions } from '@restatedev/agents/opencode';
+import { ask, messages, type OpenCodeMessage, type OpenCodeOptions } from '@restatedev/agents/opencode';
+import type { Plugin } from '@opencode/plugin';
 import { z } from 'zod';
 
-const books = restate.actor({
-  name: 'books',
-  schema: ['CREATE TABLE moves (id TEXT PRIMARY KEY, from_account INTEGER, to_account INTEGER, amount INTEGER)'],
+const assistant = restate.actor({
+  name: 'assistant',
   handlers: {
-    transfer: async (ctx, move: { from: number; to: number; amount: number }) => {
-      await ctx.db.execute('INSERT OR IGNORE INTO moves VALUES (?, ?, ?, ?)', [
-        ctx.invocation.id,
-        move.from,
-        move.to,
-        move.amount,
-      ]);
-      return `moved ${move.amount} from account ${move.from} to account ${move.to}`;
-    },
-  },
-  views: {
-    moves: (ctx) => ctx.db.query('SELECT id, from_account, to_account, amount FROM moves ORDER BY rowid'),
+    chat: (ctx, message: string) => ask(ctx, agentOptions, message),
+    // A handler, not a view: OpenCode runs migrations on startup, which a view's read-only database refuses.
+    history: async (ctx) => formatHistory(await messages(ctx, agentOptions)),
   },
 });
 
-const transfer = (ctx: restate.ActorContext): Plugin.Plugin => ({
-  id: 'teller.tools',
-  async setup(plugin) {
-    const reg = await plugin.tool.transform((editor) => {
-      for (const { id } of editor.list()) editor.remove(id);
-      editor.add({
-        name: 'transfer',
-        description: 'Move an amount of money from one account to another.',
-        input: z.object({ from: z.number(), to: z.number(), amount: z.number().min(1) }),
-        options: { codemode: false },
-        execute: async (move) => {
-          // OpenCode gives a resumed call a new id: key by the invocation, tool name, and explicit effect fields.
-          const idempotencyKey = `${ctx.invocation.id}:transfer:${move.from}:${move.to}:${move.amount}`;
-          const moved = await ctx.rpc(books, 'main', { idempotencyKey }).transfer(move);
-          return { content: moved };
-        },
-      });
-    });
-    return () => reg.dispose();
-  },
-});
-
-const options: OpenCodeOptions = {
+const agentOptions: OpenCodeOptions = {
   config: {
     default_agent: 'build',
     provider: { openai: { options: { apiKey: '{env:OPENAI_API_KEY}' } } },
   },
   model: { providerID: 'openai', id: 'gpt-6-sol' },
   agent: 'build',
-  plugins: (ctx) => [transfer(ctx)],
+  plugins: (ctx) => [bookRoomPlugin(ctx)],
 };
 
-const teller = restate.actor({
-  name: 'opencode_teller',
+function bookRoomPlugin(ctx: restate.ActorContext): Plugin.Plugin {
+  return {
+    id: 'assistant.tools',
+    async setup(plugin) {
+      const registration = await plugin.tool.transform((editor) => {
+        // Remove OpenCode's built-in coding tools (bash, read, edit, ...).
+        for (const { id } of editor.list()) editor.remove(id);
+        editor.add({
+          name: 'book_room',
+          description: 'Book a meeting room for a date and time.',
+          input: z.object({ room: z.string(), date: z.string(), time: z.string() }),
+          options: { codemode: false },
+          execute: async (booking) => {
+            // OpenCode issues a new call id after a restart, so key by invocation, tool name, and effect fields.
+            const idempotencyKey = `${ctx.invocation.id}:book_room:${booking.room}:${booking.date}:${booking.time}`;
+            const confirmation = await ctx.rpc(bookings, 'office', { idempotencyKey }).book(booking);
+            return { content: confirmation };
+          },
+        });
+      });
+      return () => registration.dispose();
+    },
+  };
+}
+
+type HistoryRow = { role: 'user' | 'assistant' | 'tool call'; text: string };
+
+function formatHistory(session: readonly OpenCodeMessage[]): HistoryRow[] {
+  const rows: HistoryRow[] = [];
+  for (const message of session) {
+    if (message.type === 'user') {
+      rows.push({ role: 'user', text: message.text });
+      continue;
+    }
+    if (message.type !== 'assistant') continue;
+    let text = '';
+    const toolNames: string[] = [];
+    for (const part of message.content) {
+      if (part.type === 'text') text += part.text;
+      else if (part.type === 'tool') toolNames.push(part.name);
+    }
+    if (text !== '') {
+      rows.push({ role: 'assistant', text });
+    }
+    for (const name of toolNames) {
+      rows.push({ role: 'tool call', text: name });
+    }
+  }
+  return rows;
+}
+
+interface Booking {
+  room: string;
+  date: string;
+  time: string;
+}
+
+const bookings = restate.actor({
+  name: 'bookings',
+  schema: ['CREATE TABLE bookings (id TEXT PRIMARY KEY, room TEXT NOT NULL, date TEXT NOT NULL, time TEXT NOT NULL)'],
   handlers: {
-    chat: (ctx, message: string) => ask(ctx, options, message),
-    history: async (ctx) =>
-      (await messages(ctx, options)).flatMap((m) => {
-        if (m.type === 'user') return [{ role: 'user', text: m.text }];
-        if (m.type !== 'assistant') return [];
-        const text = m.content.flatMap((part) => (part.type === 'text' ? [part.text] : [])).join('');
-        const rows = m.content.flatMap((part) =>
-          part.type === 'tool' ? [{ role: 'tool call', text: part.name }] : [],
-        );
-        if (text !== '') rows.unshift({ role: 'assistant', text });
-        return rows;
-      }),
+    book: async (ctx, booking: Booking) => {
+      // ctx.invocation.id stays the same across retries, so a duplicate attempt writes nothing new.
+      await ctx.db.execute('INSERT OR IGNORE INTO bookings (id, room, date, time) VALUES (?, ?, ?, ?)', [
+        ctx.invocation.id,
+        booking.room,
+        booking.date,
+        booking.time,
+      ]);
+      return `Booked ${booking.room} on ${booking.date} at ${booking.time}.`;
+    },
+  },
+  views: {
+    list: (ctx) => ctx.db.query('SELECT id, room, date, time FROM bookings ORDER BY rowid'),
   },
 });
 
-await restate.serve(teller, books);
+await restate.serve(assistant, bookings);

@@ -7,8 +7,9 @@ import { tool } from '@langchain/core/tools';
 import { MessagesAnnotation, StateGraph } from '@langchain/langgraph';
 import { ToolNode, toolsCondition } from '@langchain/langgraph/prebuilt';
 import { z } from 'zod';
+import { contentText, type Message } from '@earendil-works/pi-ai';
 import { createModels } from '@earendil-works/pi-ai/models';
-import { int, obj } from '@earendil-works/pi-schema';
+import { int, obj, str } from '@earendil-works/pi-schema';
 import { defineTool } from '@earendil-works/pi-durable';
 import { ask, messages, actorContext, SqlCheckpointSaver } from '@restatedev/agents/langgraph';
 import {
@@ -27,8 +28,8 @@ import {
   scriptedPlugin,
   teller as ocTeller,
 } from './fakes/opencode.ts';
-import { fakeProvider, teller, textOf } from './fakes/pi.ts';
-import { bankDyingIn } from './attempt.ts';
+import { callTools, fakeProvider, say, teller, textOf } from './fakes/pi.ts';
+import { actorOf, bankDyingIn, type Call } from './attempt.ts';
 
 const books = restate.actor({
   name: 'books',
@@ -122,14 +123,27 @@ const appOf = (model: Teller) => {
     .compile({ checkpointer: new SqlCheckpointSaver() });
 };
 
-const history = async (ctx: restate.ViewContext) =>
-  (await messages(ctx.db)).flatMap((m) => {
-    if (HumanMessage.isInstance(m)) return [{ role: 'user', text: m.text }];
-    if (!AIMessage.isInstance(m)) return [];
-    const rows = (m.tool_calls ?? []).map((call) => ({ role: 'tool call', text: call.name }));
-    if (m.text !== '') rows.unshift({ role: 'assistant', text: m.text });
-    return rows;
-  });
+type HistoryRow = { role: 'user' | 'assistant' | 'tool call'; text: string };
+
+function formatLangGraphHistory(thread: readonly BaseMessage[]): HistoryRow[] {
+  const rows: HistoryRow[] = [];
+  for (const message of thread) {
+    if (HumanMessage.isInstance(message)) {
+      rows.push({ role: 'user', text: message.text });
+      continue;
+    }
+    if (!AIMessage.isInstance(message)) continue;
+    if (message.text !== '') {
+      rows.push({ role: 'assistant', text: message.text });
+    }
+    for (const call of message.tool_calls ?? []) {
+      rows.push({ role: 'tool call', text: call.name });
+    }
+  }
+  return rows;
+}
+
+const history = async (ctx: restate.ViewContext) => formatLangGraphHistory(await messages(ctx.db));
 
 describe("LangGraph's teller (packages/examples/docs/langgraph-teller.ts)", () => {
   const bank = restate.actor({ name: 'langgraph_teller', handlers: {} });
@@ -219,15 +233,28 @@ function opencodeTransferPlugin(ctx: restate.ActorContext): Plugin.Plugin {
   };
 }
 
-function opencodeHistoryRows(all: OpenCodeMessage[]) {
-  return all.flatMap((m) => {
-    if (m.type === 'user') return [{ role: 'user', text: m.text }];
-    if (m.type !== 'assistant') return [];
-    const text = m.content.flatMap((part) => (part.type === 'text' ? [part.text] : [])).join('');
-    const rows = m.content.flatMap((part) => (part.type === 'tool' ? [{ role: 'tool call', text: part.name }] : []));
-    if (text !== '') rows.unshift({ role: 'assistant', text });
-    return rows;
-  });
+function opencodeHistoryRows(session: readonly OpenCodeMessage[]): HistoryRow[] {
+  const rows: HistoryRow[] = [];
+  for (const message of session) {
+    if (message.type === 'user') {
+      rows.push({ role: 'user', text: message.text });
+      continue;
+    }
+    if (message.type !== 'assistant') continue;
+    let text = '';
+    const toolNames: string[] = [];
+    for (const part of message.content) {
+      if (part.type === 'text') text += part.text;
+      else if (part.type === 'tool') toolNames.push(part.name);
+    }
+    if (text !== '') {
+      rows.push({ role: 'assistant', text });
+    }
+    for (const name of toolNames) {
+      rows.push({ role: 'tool call', text: name });
+    }
+  }
+  return rows;
 }
 
 describe("OpenCode's teller (packages/examples/docs/opencode-teller.ts)", () => {
@@ -259,6 +286,231 @@ describe("OpenCode's teller (packages/examples/docs/opencode-teller.ts)", () => 
       { role: 'assistant', text: 'On it.' },
       { role: 'tool call', text: 'transfer' },
       { role: 'assistant', text: 'Done: moved 4' },
+    ]);
+  }, 30_000);
+});
+
+interface Booking {
+  room: string;
+  date: string;
+  time: string;
+}
+
+const bookings = restate.actor({
+  name: 'bookings',
+  handlers: {
+    book: async (_ctx, booking: Booking) => `Booked ${booking.room} on ${booking.date} at ${booking.time}.`,
+  },
+});
+
+function formatPiHistory(conversation: readonly Message[]): HistoryRow[] {
+  const rows: HistoryRow[] = [];
+  for (const message of conversation) {
+    if (message.role === 'user') {
+      rows.push({ role: 'user', text: contentText(message.content, '') });
+      continue;
+    }
+    if (message.role !== 'assistant') continue;
+    for (const part of message.content) {
+      if (part.type === 'text' && part.text !== '') {
+        rows.push({ role: 'assistant', text: part.text });
+      } else if (part.type === 'toolCall') {
+        rows.push({ role: 'tool call', text: part.name });
+      }
+    }
+  }
+  return rows;
+}
+
+function piBookRoomTool(ctx: restate.ActorContext) {
+  return defineTool({
+    name: 'book_room',
+    description: 'Book a meeting room for a date and time.',
+    parameters: obj({ room: str(), date: str(), time: str() }),
+    replay: 'safe',
+    execute: async (booking, { callId }) => {
+      const idempotencyKey = `${ctx.key}:${callId}`;
+      const confirmation = await ctx.rpc(bookings, 'office', { idempotencyKey }).book(booking);
+      return { output: [{ type: 'text', text: confirmation }] };
+    },
+  });
+}
+
+function langgraphBookRoomTool() {
+  return tool(
+    async (booking, config) => {
+      const ctx = actorContext(config);
+      if (!config.toolCall?.id) {
+        throw new Error('Tool call is missing an id.');
+      }
+      const idempotencyKey = `${ctx.key}:${config.toolCall.id}`;
+      return ctx.rpc(bookings, 'office', { idempotencyKey }).book(booking);
+    },
+    {
+      name: 'book_room',
+      description: 'Book a meeting room for a date and time.',
+      schema: z.object({ room: z.string(), date: z.string(), time: z.string() }),
+    },
+  );
+}
+
+function opencodeBookRoomPlugin(ctx: restate.ActorContext): Plugin.Plugin {
+  return {
+    id: 'assistant.tools',
+    async setup(plugin) {
+      const registration = await plugin.tool.transform((editor) => {
+        for (const { id } of editor.list()) editor.remove(id);
+        editor.add({
+          name: 'book_room',
+          description: 'Book a meeting room for a date and time.',
+          input: z.object({ room: z.string(), date: z.string(), time: z.string() }),
+          options: { codemode: false },
+          execute: async (booking) => {
+            const idempotencyKey = `${ctx.invocation.id}:book_room:${booking.room}:${booking.date}:${booking.time}`;
+            const confirmation = await ctx.rpc(bookings, 'office', { idempotencyKey }).book(booking);
+            return { content: confirmation };
+          },
+        });
+      });
+      return () => registration.dispose();
+    },
+  };
+}
+
+class BookingModel extends Teller {
+  override reply(thread: BaseMessage[]) {
+    const last = thread.at(-1)!;
+    if (last.getType() === 'tool') return new AIMessage(last.text);
+    return new AIMessage({
+      content: '',
+      tool_calls: [
+        { id: 'call_book_1', name: 'book_room', args: { room: 'Room A', date: '2026-12-18', time: '14:00' } },
+      ],
+    });
+  }
+}
+
+describe('basic agent examples (packages/examples/basic/{pi,langgraph,opencode}.ts)', () => {
+  const assistant = restate.actor({ name: 'assistant', handlers: {} });
+  const booking = { room: 'Room A', date: '2026-12-18', time: '14:00' };
+  const confirmation = 'Booked Room A on 2026-12-18 at 14:00.';
+
+  it('pi: book_room calls bookings with key and callId, and formatHistory returns plain rows', async () => {
+    const models = createModels();
+    models.setProvider(
+      fakeProvider('assistant', 'assistant', (context) => {
+        const last = context.messages.at(-1)!;
+        if (last.role === 'toolResult') return say(textOf(last.content));
+        return callTools([['book_room', booking]]);
+      }),
+    );
+    const agentOptions = (ctx: restate.ActorContext) => ({
+      models,
+      agent: { model: { provider: 'assistant', modelId: 'assistant' } },
+      tools: [piBookRoomTool(ctx)],
+    });
+    const calls: Call[] = [];
+    const actor = actorOf(
+      assistant,
+      async (call) => {
+        calls.push(call);
+        return confirmation;
+      },
+      'alice',
+    );
+    const answer = await actor.run('inv1', (ctx) => piAsk(ctx, agentOptions(ctx), 'Book room A on 2026-12-18 at 14:00'))
+      .result;
+    expect(answer).toBe(confirmation);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.service).toBe('bookings');
+    expect(calls[0]?.key).toBe('office');
+    expect(calls[0]?.method).toBe('book');
+    expect(calls[0]?.idempotencyKey).toMatch(/^alice:/);
+    const rows = await actor.run('read', async (ctx) => formatPiHistory(await piMessages(ctx, agentOptions(ctx))))
+      .result;
+    expect(rows).toEqual([
+      { role: 'user', text: 'Book room A on 2026-12-18 at 14:00' },
+      { role: 'tool call', text: 'book_room' },
+      { role: 'assistant', text: confirmation },
+    ]);
+  });
+
+  it('LangGraph: book_room calls bookings with key and toolCall.id, and history reads in a view', async () => {
+    const tools = [langgraphBookRoomTool()];
+    const modelWithTools = new BookingModel({}).bindTools(tools);
+    const agent = new StateGraph(MessagesAnnotation)
+      .addNode('model', async (state) => ({ messages: [await modelWithTools.invoke(state.messages)] }))
+      .addNode('tools', new ToolNode(tools))
+      .addEdge('__start__', 'model')
+      .addConditionalEdges('model', toolsCondition)
+      .addEdge('tools', 'model')
+      .compile({ checkpointer: new SqlCheckpointSaver() });
+    const calls: Call[] = [];
+    const actor = actorOf(
+      assistant,
+      async (call) => {
+        calls.push(call);
+        return confirmation;
+      },
+      'alice',
+    );
+    const answer = await actor.run('inv1', (ctx) => ask(ctx, agent, 'Book room A on 2026-12-18 at 14:00')).result;
+    expect(answer).toBe(confirmation);
+    expect(calls).toEqual([
+      { service: 'bookings', method: 'book', key: 'office', parameter: booking, idempotencyKey: 'alice:call_book_1' },
+    ]);
+    expect(await actor.read(history)).toEqual([
+      { role: 'user', text: 'Book room A on 2026-12-18 at 14:00' },
+      { role: 'tool call', text: 'book_room' },
+      { role: 'assistant', text: confirmation },
+    ]);
+  });
+
+  it('OpenCode: bookRoomPlugin exposes only book_room, keys by invocation and effect fields, and formats history', async () => {
+    ocScript.requests.length = 0;
+    ocScript.response = 'streams';
+    ocScript.lead = undefined;
+    ocScript.reply = ({ prompt }) => {
+      const last = prompt.at(-1)!;
+      if (last.role === 'tool') return { text: confirmation };
+      return { call: { id: 'call_oc_1', name: 'book_room', input: booking } };
+    };
+    const agentOptions: OpenCodeOptions = {
+      config: { default_agent: 'build' },
+      model: OC_MODEL,
+      agent: 'build',
+      fetch: scriptedFetch,
+      plugins: (ctx) => [scriptedPlugin, opencodeBookRoomPlugin(ctx)],
+    };
+    const calls: Call[] = [];
+    const actor = actorOf(
+      assistant,
+      async (call) => {
+        calls.push(call);
+        return confirmation;
+      },
+      'alice',
+    );
+    const answer = await actor.run('inv1', (ctx) => ocAsk(ctx, agentOptions, 'Book room A on 2026-12-18 at 14:00'))
+      .result;
+    expect(answer).toBe(confirmation);
+    expect(ocScript.requests[0]?.tools).toContain('book_room');
+    expect(ocScript.requests[0]?.tools).not.toContain('bash');
+    expect(ocScript.requests[0]?.tools).not.toContain('read');
+    expect(calls).toEqual([
+      {
+        service: 'bookings',
+        method: 'book',
+        key: 'office',
+        parameter: booking,
+        idempotencyKey: 'inv1:book_room:Room A:2026-12-18:14:00',
+      },
+    ]);
+    const stored = await actor.run('read', (ctx) => ocMessages(ctx, agentOptions)).result;
+    expect(opencodeHistoryRows(stored)).toEqual([
+      { role: 'user', text: 'Book room A on 2026-12-18 at 14:00' },
+      { role: 'tool call', text: 'book_room' },
+      { role: 'assistant', text: confirmation },
     ]);
   }, 30_000);
 });

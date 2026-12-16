@@ -9,28 +9,28 @@ Each one is a file you run with Node (24 or later), from here, after
 | ------------------------------------ | ----------------------------------------------------------------------------------------- |
 | [`notes.ts`](basic/notes.ts)         | SQL in an actor, with `ctx.db`                                                            |
 | [`orders.ts`](basic/orders.ts)       | Orders with spans, calls and a send: the program of the README's pictures of Restate's UI |
-| [`pi.ts`](basic/pi.ts)               | pi-durable on an actor, with a tool that moves money in another actor (`OPENAI_API_KEY`)  |
+| [`pi.ts`](basic/pi.ts)               | pi-durable on an actor, with a tool that books rooms in another actor (`OPENAI_API_KEY`)  |
 | [`langgraph.ts`](basic/langgraph.ts) | The same on LangGraph, its checkpoints in the key's database (`OPENAI_API_KEY`)           |
 | [`opencode.ts`](basic/opencode.ts)   | The same on OpenCode, its state in the key's `opencode` database (`OPENAI_API_KEY`)       |
 
 The framework examples use each framework's own API, with
 [`@restatedev/agents`](../agents/README.md) for its storage and for what a
-turn needs to survive a crash and to stop. Each has a `chat` handler that
-answers a message once per invocation, and a `history` that reads the
-framework's own history back: pi's a handler, which gives the user's and the
-assistant's messages with their text, and each tool the assistant called
-(pi's system prompt and the tools' results are left out); LangGraph's a
-view, which gives the same rows (the tools' results are left out), and
-does not wait for a running turn; OpenCode's a handler, which gives the same
-rows from OpenCode's messages. The tool moves money through another
-actor, `books`, whose view `moves` lists the moves it recorded, one
-per transfer however often the turn was retried. In pi and LangGraph, `ask`
-keeps each model request alive, and the tools await `ctx.rpc` directly outside
-`ctx.working` so the invocation may suspend while `books` runs (OpenCode keeps
-each model step and tool run alive, holding the process). A cancelled invocation
-stops its turn: the model request or the tool's call in flight is aborted at
-once, what the framework stores as it stops is stored, and the next message is
-answered with one model request.
+turn needs to survive a crash and to stop. Each defines an `assistant` actor
+with a `chat` handler that answers a message once per invocation, and a
+`history` that reads the framework's own history back: pi's a handler, which
+gives the user's and the assistant's messages with their text, and each tool
+the assistant called (pi's system prompt and the tools' results are left out);
+LangGraph's a view, which gives the same rows (the tools' results are left
+out), and does not wait for a running turn; OpenCode's a handler, which gives
+the same rows from OpenCode's messages. The `book_room` tool books rooms
+through another actor, `bookings`, whose view `list` lists the bookings it
+recorded, one per booking however often the turn was retried. In pi and
+LangGraph, `ask` keeps each model request alive, and the tools await `ctx.rpc`
+directly outside `ctx.working` so the invocation may suspend while `bookings`
+runs (OpenCode keeps each model step and tool run alive, holding the process).
+A cancelled invocation stops its turn: the model request or the tool's call in
+flight is aborted at once, what the framework stores as it stops is stored, and
+the next message is answered with one model request.
 
 ## Run an example
 

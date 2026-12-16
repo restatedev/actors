@@ -1,84 +1,101 @@
 /**
- * pi-durable on an actor: a teller agent whose pi storage is the key's
- * database, with a `transfer` tool that moves money through another actor,
- * `books`. A retry resumes the turn and runs a cut-off tool call again
- * under the same call id. A cancellation stops the turn. How: packages/agents/src/pi/index.ts.
+ * A pi-durable agent running on a Restate actor.
+ * Each user key gets its own SQLite database for conversation state, and the
+ * `book_room` tool calls a separate `bookings` actor with an idempotency key so
+ * each booking is recorded once even if a turn is retried.
  *
- *   OPENAI_API_KEY=… node basic/pi.ts       # pi's OpenAI provider reads its key from this process's environment
- *   # Restate, in another terminal, from its image: docs/start/first-actor.md, "Run it"
+ *   OPENAI_API_KEY=... node basic/pi.ts
+ *   # Start Restate in another terminal: see docs/start/first-actor.md ("Run it")
  *   npx @restatedev/restate -y deployments register http://host.docker.internal:9080
- *   curl localhost:8080/pi_teller/alice/chat --json '"Please move 5 from account 1 to account 2"'
- *   curl localhost:8080/pi_teller/alice/history    # waits while a turn of alice runs: a handler, as chat is
- *   curl localhost:8080/books/main/moves           # the transfer, recorded once however often the turn was retried
+ *   curl localhost:8080/assistant/alice/chat --json '"Book Room A on 2026-12-18 at 14:00"'
+ *     # => "Booked Room A on 2026-12-18 at 14:00."
+ *   curl localhost:8080/assistant/alice/history
+ *     # => [{"role":"user","text":"..."},{"role":"tool call","text":"book_room"},{"role":"assistant","text":"..."}]
+ *   curl localhost:8080/bookings/office/list
+ *     # => [{"id":"inv_...","room":"Room A","date":"2026-12-18","time":"14:00"}]
  */
 import * as restate from '@restatedev/actors';
-import { contentText } from '@earendil-works/pi-ai';
+import { ask, messages } from '@restatedev/agents/pi';
+import { contentText, type Message } from '@earendil-works/pi-ai';
 import { createModels } from '@earendil-works/pi-ai/models';
 import { openaiProvider } from '@earendil-works/pi-ai/providers/openai';
 import { defineTool } from '@earendil-works/pi-durable';
-import { int, obj } from '@earendil-works/pi-schema';
-import { ask, messages } from '@restatedev/agents/pi';
+import { obj, str } from '@earendil-works/pi-schema';
 
-const books = restate.actor({
-  name: 'books',
-  schema: ['CREATE TABLE moves (id TEXT PRIMARY KEY, from_account INTEGER, to_account INTEGER, amount INTEGER)'],
+const assistant = restate.actor({
+  name: 'assistant',
   handlers: {
-    transfer: async (ctx, move: { from: number; to: number; amount: number }) => {
-      // The request id is the same on every attempt, so a retry finds this row.
-      await ctx.db.execute('INSERT OR IGNORE INTO moves VALUES (?, ?, ?, ?)', [
-        ctx.invocation.id,
-        move.from,
-        move.to,
-        move.amount,
-      ]);
-      return `moved ${move.amount} from account ${move.from} to account ${move.to}`;
-    },
-  },
-  views: {
-    // Reads only, beside the handlers: the moves recorded, one per invocation of `transfer`.
-    moves: (ctx) => ctx.db.query('SELECT id, from_account, to_account, amount FROM moves ORDER BY rowid'),
+    chat: (ctx, message: string) => ask(ctx, agentOptions(ctx), message),
+    // A handler, not a view: pi runs migrations when opening storage, which a view's read-only database refuses.
+    history: async (ctx) => formatHistory(await messages(ctx, agentOptions(ctx))),
   },
 });
-
-/** The teller's tool: moves money through `books`. */
-const transfer = (ctx: restate.ActorContext) =>
-  defineTool({
-    name: 'transfer',
-    description: 'Move an amount of money from one account to another.',
-    parameters: obj({ from: int(), to: int(), amount: int({ minimum: 1 }) }),
-    replay: 'safe',
-    execute: async (move, { callId }) => {
-      // The actor's key and the call id: the same in every invocation that runs or resumes this call.
-      const idempotencyKey = `${ctx.key}:${callId}`;
-      // Awaited outside `ctx.working`: Restate may suspend the invocation here instead of holding a process.
-      const moved = await ctx.rpc(books, 'main', { idempotencyKey }).transfer(move);
-      return { output: [{ type: 'text', text: moved }] };
-    },
-  });
 
 const models = createModels();
 models.setProvider(openaiProvider());
 const model = { provider: 'openai', modelId: 'gpt-6-sol' };
-const pi = (ctx: restate.ActorContext) => ({ models, agent: { model }, tools: [transfer(ctx)] });
+const agentOptions = (ctx: restate.ActorContext) => ({ models, agent: { model }, tools: [bookRoomTool(ctx)] });
 
-const teller = restate.actor({
-  name: 'pi_teller',
+function bookRoomTool(ctx: restate.ActorContext) {
+  return defineTool({
+    name: 'book_room',
+    description: 'Book a meeting room for a date and time.',
+    parameters: obj({ room: str(), date: str(), time: str() }),
+    replay: 'safe',
+    execute: async (booking, { callId }) => {
+      // ctx.key and callId stay the same on every retry and resumed turn, so bookings records each call once.
+      const idempotencyKey = `${ctx.key}:${callId}`;
+      const confirmation = await ctx.rpc(bookings, 'office', { idempotencyKey }).book(booking);
+      return { output: [{ type: 'text', text: confirmation }] };
+    },
+  });
+}
+
+type HistoryRow = { role: 'user' | 'assistant' | 'tool call'; text: string };
+
+function formatHistory(conversation: readonly Message[]): HistoryRow[] {
+  const rows: HistoryRow[] = [];
+  for (const message of conversation) {
+    if (message.role === 'user') {
+      rows.push({ role: 'user', text: contentText(message.content, '') });
+      continue;
+    }
+    if (message.role !== 'assistant') continue;
+    for (const part of message.content) {
+      if (part.type === 'text' && part.text !== '') {
+        rows.push({ role: 'assistant', text: part.text });
+      } else if (part.type === 'toolCall') {
+        rows.push({ role: 'tool call', text: part.name });
+      }
+    }
+  }
+  return rows;
+}
+
+interface Booking {
+  room: string;
+  date: string;
+  time: string;
+}
+
+const bookings = restate.actor({
+  name: 'bookings',
+  schema: ['CREATE TABLE bookings (id TEXT PRIMARY KEY, room TEXT NOT NULL, date TEXT NOT NULL, time TEXT NOT NULL)'],
   handlers: {
-    // The message is submitted under the request id: a retry finds it and waits for its run.
-    chat: (ctx, message: string) => ask(ctx, pi(ctx), message),
-    // A handler, not a view: pi-durable migrates its tables as it opens, which a view's database refuses. The user's
-    // and the assistant's messages with their text, and each tool the assistant called; pi's system prompt and the
-    // tools' results are left out.
-    history: async (ctx) =>
-      (await messages(ctx, pi(ctx))).flatMap((m) => {
-        if (m.role === 'user') return [{ role: 'user', text: contentText(m.content, '') }];
-        if (m.role !== 'assistant') return [];
-        return m.content.flatMap((c) => {
-          if (c.type === 'text' && c.text !== '') return [{ role: 'assistant', text: c.text }];
-          return c.type === 'toolCall' ? [{ role: 'tool call', text: c.name }] : [];
-        });
-      }),
+    book: async (ctx, booking: Booking) => {
+      // ctx.invocation.id stays the same across retries, so a duplicate attempt writes nothing new.
+      await ctx.db.execute('INSERT OR IGNORE INTO bookings (id, room, date, time) VALUES (?, ?, ?, ?)', [
+        ctx.invocation.id,
+        booking.room,
+        booking.date,
+        booking.time,
+      ]);
+      return `Booked ${booking.room} on ${booking.date} at ${booking.time}.`;
+    },
+  },
+  views: {
+    list: (ctx) => ctx.db.query('SELECT id, room, date, time FROM bookings ORDER BY rowid'),
   },
 });
 
-await restate.serve(teller, books);
+await restate.serve(assistant, bookings);

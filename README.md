@@ -178,9 +178,9 @@ In [`basic/pi.ts`](packages/examples/basic/pi.ts), pass pi's `models`, `agent`, 
 
 ```ts
 const model = { provider: 'openai', modelId: 'gpt-6-sol' };
-const pi = (ctx: restate.ActorContext) => ({ models, agent: { model }, tools: [transfer(ctx)] });
+const agentOptions = (ctx: restate.ActorContext) => ({ models, agent: { model }, tools: [bookRoomTool(ctx)] });
 
-chat: (ctx, message: string) => ask(ctx, pi(ctx), message),
+chat: (ctx, message: string) => ask(ctx, agentOptions(ctx), message),
 ```
 
 In Restate's UI, each model request and tool call of a turn is a span of its own, beside pi's commits. Here a
