@@ -1,8 +1,7 @@
 # Turns
 
 A turn is one call to `ask`: it stores the user's message, runs the agent framework until the model answers, and
-returns the answer's text. Across attempts and frameworks, a turn ends in one of four ways: answered, retried after an
-attempt dies, cancelled, or failed by the model.
+returns the answer's text. A turn ends answered, cut off by the attempt's end, cancelled, or failed by the model.
 
 ## What a turn is
 
