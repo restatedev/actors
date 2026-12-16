@@ -154,6 +154,8 @@ const notes = restate.actor({
 - Discovery carries the schema as JSON Schema. Restate's admin API lists it as the handler's `input_json_schema`.
 - With `restate.serde.json` or no `input`, the parameter is untyped: annotate it, as `add: async (ctx, text: string)`
   does above.
+- A typed client (`ctx.rpc`, `ctx.send`) takes the type the schema produces, so a field with a default is required of
+  a caller.
 
 ## Next
 

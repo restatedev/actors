@@ -86,6 +86,7 @@ handlers: {
   chat: {
     input: restate.serde.schema(Message),
     handler: async (ctx, message) => {
+      // Under the invocation id, the same on every attempt: a retry finds the row, and a view sees it at once.
       await ctx.db.execute('INSERT OR IGNORE INTO turns (id, message) VALUES (?, ?)', [ctx.invocation.id, message]);
       const answer = await ask(ctx, pi(ctx), message);
       await ctx.db.execute('UPDATE turns SET answer = ? WHERE id = ?', [answer, ctx.invocation.id]);
