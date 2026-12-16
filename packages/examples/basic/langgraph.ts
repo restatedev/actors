@@ -16,7 +16,6 @@
  */
 import * as restate from '@restatedev/actors';
 import { langgraph } from '@restatedev/agents/langgraph';
-import { AIMessage, type BaseMessage, HumanMessage } from '@langchain/core/messages';
 import { tool } from '@langchain/core/tools';
 import { MessagesAnnotation, StateGraph } from '@langchain/langgraph';
 import { ToolNode, toolsCondition } from '@langchain/langgraph/prebuilt';
@@ -77,33 +76,13 @@ const agent = langgraph(
     .addEdge('tools', 'model'),
 );
 
-type HistoryRow = { role: 'user' | 'assistant' | 'tool call'; text: string };
-
-function formatHistory(thread: readonly BaseMessage[]): HistoryRow[] {
-  const rows: HistoryRow[] = [];
-  for (const message of thread) {
-    if (HumanMessage.isInstance(message)) {
-      rows.push({ role: 'user', text: message.text });
-      continue;
-    }
-    if (!AIMessage.isInstance(message)) continue;
-    if (message.text !== '') {
-      rows.push({ role: 'assistant', text: message.text });
-    }
-    for (const call of message.tool_calls ?? []) {
-      rows.push({ role: 'tool call', text: call.name });
-    }
-  }
-  return rows;
-}
-
 const assistant = restate.actor({
   name: 'assistant',
   handlers: {
     chat: (ctx, message: string) => agent.ask(ctx, message),
   },
   views: {
-    history: async (ctx) => formatHistory(await agent.messages(ctx)),
+    history: (ctx) => agent.transcript(ctx),
   },
 });
 

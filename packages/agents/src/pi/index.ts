@@ -21,6 +21,9 @@ import * as restate from '@restatedev/actors';
 import { runWithContext, unwrapContext } from '@restatedev/actors/internal';
 import { DEFAULT_PREFIX, hasStorageTables, openStorage } from './storage.ts';
 import { createTelemetry } from './telemetry.ts';
+import type { TranscriptEntry } from '../transcript.ts';
+
+export type { TranscriptEntry };
 
 const EMPTY_MODELS = createModels();
 
@@ -181,6 +184,8 @@ export interface PiSession extends AsyncDisposable {
   ask(message: UserInput, options?: AskOptions): Promise<string>;
   /** Read the root conversation's messages (`[]` before its first turn). */
   messages(): Promise<readonly Message[]>;
+  /** Read the root conversation as plain `{ role, text }` transcript rows (`[]` before its first turn). */
+  transcript(): Promise<TranscriptEntry[]>;
   /** Close the Harness cleanly, aborting the root conversation on cancellation and leaving it resumable on attempt end. */
   close(): Promise<void>;
   [Symbol.asyncDispose](): Promise<void>;
@@ -194,6 +199,8 @@ export interface PiAgent {
   open(ctx: restate.ActorContext): Promise<PiSession>;
   /** Read the root conversation's messages (`[]` before its first turn) without resuming any work. */
   messages(ctx: restate.ActorContext): Promise<readonly Message[]>;
+  /** Read the root conversation as plain `{ role, text }` transcript rows (`[]` before its first turn). */
+  transcript(ctx: restate.ActorContext): Promise<TranscriptEntry[]>;
 }
 
 async function runTurn(
@@ -222,6 +229,25 @@ async function runTurn(
   return contentText(reply.content, '');
 }
 
+function toTranscript(conversation: readonly Message[]): TranscriptEntry[] {
+  const rows: TranscriptEntry[] = [];
+  for (const message of conversation) {
+    if (message.role === 'user') {
+      rows.push({ role: 'user', text: contentText(message.content, '') });
+      continue;
+    }
+    if (message.role !== 'assistant') continue;
+    for (const part of message.content) {
+      if (part.type === 'text' && part.text !== '') {
+        rows.push({ role: 'assistant', text: part.text });
+      } else if (part.type === 'toolCall') {
+        rows.push({ role: 'tool call', text: part.name });
+      }
+    }
+  }
+  return rows;
+}
+
 /** Read the root conversation's messages (`[]` before its first turn) without resuming any work. */
 export async function messages(ctx: restate.ActorContext, options?: { prefix?: string }): Promise<readonly Message[]> {
   const prefix = options?.prefix ?? DEFAULT_PREFIX;
@@ -237,6 +263,11 @@ export async function messages(ctx: restate.ActorContext, options?: { prefix?: s
   } finally {
     await harness.close(BACKGROUND_CONTEXT).catch(() => undefined);
   }
+}
+
+/** Read the root conversation as plain `{ role, text }` transcript rows (`[]` before its first turn). */
+export async function transcript(ctx: restate.ActorContext, options?: { prefix?: string }): Promise<TranscriptEntry[]> {
+  return toTranscript(await messages(ctx, options));
 }
 
 /** Configure a pi-durable agent once at module scope for use in Restate actor handlers. */
@@ -314,15 +345,18 @@ export function pi<Tool extends ToolRegistration = ToolRegistration>(options: Pi
       }
     };
 
+    const messagesInSession = async (): Promise<readonly Message[]> => {
+      const root = await harness.conversation(ROOT_CONVERSATION_ID, context);
+      return root ? (await root.context(context)).messages : [];
+    };
+
     return {
       harness,
       context,
       root: () => harness.root(context, { agent: resolvedAgent }),
       ask: askInSession,
-      messages: async () => {
-        const root = await harness.conversation(ROOT_CONVERSATION_ID, context);
-        return root ? (await root.context(context)).messages : [];
-      },
+      messages: messagesInSession,
+      transcript: async () => toTranscript(await messagesInSession()),
       close,
       [Symbol.asyncDispose]: close,
     };
@@ -345,5 +379,6 @@ export function pi<Tool extends ToolRegistration = ToolRegistration>(options: Pi
       }
     },
     messages: (ctx) => messages(ctx, { prefix }),
+    transcript: (ctx) => transcript(ctx, { prefix }),
   };
 }

@@ -65,39 +65,39 @@ assumes of Restate, the frameworks and you is specified in
 
 Example: [`basic/pi.ts`](../examples/basic/pi.ts).
 
-`@restatedev/agents/pi` exports two functions: `pi` and `messages` (plus the `PiOptions`, `PiAgent`, `PiSession`, `PiAgentConfig`, `ModelSpec`, and `AskOptions` types). Tools defined at module scope read the active invocation's context directly through `restate.ctx`.
+`@restatedev/agents/pi` exports three functions: `pi`, `messages`, and `transcript` (plus the `PiOptions`, `PiAgent`, `PiSession`, `PiAgentConfig`, `ModelSpec`, `TranscriptEntry`, and `AskOptions` types). Tools defined at module scope read the active invocation's context directly through `restate.ctx`.
 
 ```ts
 const agent = pi({ model: 'openai/gpt-6-sol', tools: [bookRoomTool] });
 
 handlers: {
   chat: (ctx, message: string) => agent.ask(ctx, message),
-  history: (ctx) => agent.messages(ctx),
+  history: (ctx) => agent.transcript(ctx),
 },
 ```
 
-- `pi(options)`: configures a pi-durable agent once at module scope, returning `{ ask, open, messages }`. `options` accepts `model` (`'provider/modelId'` such as `'anthropic/claude-opus-4-7'` or `{ provider, modelId }`), `instructions`, `tools` (static or `(ctx) => [...]`, installed as the extension `tools`), `extensions` (static or `(ctx) => [...]`), `agent` (full pi-durable `AgentChange`), `prefix` (`'restate_pi_'` by default), and pi's `Harness.open` options (excluding `registry` and `readOnly`). `models` is optional and defaults to pi-ai's built-in provider registry (`builtinModels()`). Defaults `restartLimit: Infinity` and `afterFailedRun: 'continue'` unless `options.settings` overrides them, keeps each model request alive in `ctx.working`, guards tools against cancellation, and records `model <provider>/<model>` and `tool <name>` spans (composing with any caller-supplied `telemetry`).
+- `pi(options)`: configures a pi-durable agent once at module scope, returning `{ ask, open, messages, transcript }`. `options` accepts `model` (`'provider/modelId'` such as `'anthropic/claude-opus-4-7'` or `{ provider, modelId }`), `instructions`, `tools` (static or `(ctx) => [...]`, installed as the extension `tools`), `extensions` (static or `(ctx) => [...]`), `agent` (full pi-durable `AgentChange`), `prefix` (`'restate_pi_'` by default), and pi's `Harness.open` options (excluding `registry` and `readOnly`). `models` is optional and defaults to pi-ai's built-in provider registry (`builtinModels()`). Defaults `restartLimit: Infinity` and `afterFailedRun: 'continue'` unless `options.settings` overrides them, keeps each model request alive in `ctx.working`, guards tools against cancellation, and records `model <provider>/<model>` and `tool <name>` spans (composing with any caller-supplied `telemetry`).
 - `agent.ask(ctx, message, { requestId? }?)`: runs one retry-safe turn on pi's root conversation (`message` is any pi `UserInput`, `requestId` defaults to `ctx.invocation.id`). On a cancellation `ask` calls `Conversation.abort()` so pi stores its abort and the turn ends cancelled; at an attempt's end it closes the Harness without aborting the conversation so the next attempt resumes it. A turn pi ends unanswered rejects with a `TerminalError` naming pi's reason only (`unanswered: <reason>`).
-- `await using session = await agent.open(ctx)`: opens a scoped, Restate-wired `PiSession` (`harness`, `context`, `root()`, `ask()`, `messages()`, `close()`) with keep-alive, spans, tool guards, and cancellation/attempt-end cleanup active — for multi-turn handlers or direct `Harness`/`Conversation` operations like `root.configure()`, `root.compact()`, `root.reset()`, or `root.fork()`.
-- `agent.messages(ctx)` / `messages(ctx, { prefix? }?)`: reads the root conversation's messages (`[]` before its first turn, without writing on an empty key) through a read-only Harness (`readOnly: true`) and closes it. Read in a handler, not a view: once pi's tables exist, `SqliteStorage.open` runs its migrations transaction on open, which a view's read-only database refuses.
+- `await using session = await agent.open(ctx)`: opens a scoped, Restate-wired `PiSession` (`harness`, `context`, `root()`, `ask()`, `messages()`, `transcript()`, `close()`) with keep-alive, spans, tool guards, and cancellation/attempt-end cleanup active — for multi-turn handlers or direct `Harness`/`Conversation` operations like `root.configure()`, `root.compact()`, `root.reset()`, or `root.fork()`.
+- `agent.messages(ctx)` / `agent.transcript(ctx)` (and standalone `messages` / `transcript`): read the root conversation's native `Message[]` or plain `{ role, text }` transcript rows (`[]` before its first turn, without writing on an empty key) through a read-only Harness (`readOnly: true`) and close it. Read in a handler, not a view: once pi's tables exist, `SqliteStorage.open` runs its migrations transaction on open, which a view's read-only database refuses.
 
 ## LangGraph
 
 Example: [`basic/langgraph.ts`](../examples/basic/langgraph.ts).
 
-`@restatedev/agents/langgraph` exports three values: `langgraph`, `messages`, and `SqlCheckpointSaver` (plus `LangGraphOptions`, `LangGraphAgent`, `LangGraphSession`, `AskOptions`, `OpenOptions`, `CompiledGraphLike`, and `CompilableGraph` types). Tools and nodes defined at module scope read the active invocation's context directly through `restate.ctx`.
+`@restatedev/agents/langgraph` exports four values: `langgraph`, `messages`, `transcript`, and `SqlCheckpointSaver` (plus `LangGraphOptions`, `LangGraphAgent`, `LangGraphSession`, `TranscriptEntry`, `AskOptions`, `OpenOptions`, `CompiledGraphLike`, and `CompilableGraph` types). Tools and nodes defined at module scope read the active invocation's context directly through `restate.ctx`.
 
 ```ts
 const agent = langgraph(graph);
 
 handlers: { chat: (ctx, message: string) => agent.ask(ctx, message) },
-views:    { history: (ctx) => agent.messages(ctx) },
+views:    { history: (ctx) => agent.transcript(ctx) },
 ```
 
-- `langgraph(graphOrApp, { thread?, serde? }?)`: configures a LangGraph agent once at module scope, returning `{ app, ask, open, messages, deleteThread }`. If `graphOrApp` is an uncompiled graph (e.g. a `StateGraph`), `langgraph` compiles it with `new SqlCheckpointSaver(undefined, serde)`; if it is already compiled (e.g. `createReactAgent({ llm, tools, checkpointer: new SqlCheckpointSaver() })`), it wraps it directly.
+- `langgraph(graphOrApp, { thread?, serde? }?)`: configures a LangGraph agent once at module scope, returning `{ app, ask, open, messages, transcript, deleteThread }`. If `graphOrApp` is an uncompiled graph (e.g. a `StateGraph`), `langgraph` compiles it with `new SqlCheckpointSaver(undefined, serde)`; if it is already compiled (e.g. `createReactAgent({ llm, tools, checkpointer: new SqlCheckpointSaver() })`), it wraps it directly.
 - `agent.ask(ctx, message, { requestId?, thread?, config? }?)`: runs one retry-safe turn, keeping each model request alive in `ctx.working` and recording node, model, and tool spans. `requestId` defaults to `ctx.invocation.id` and `thread` to `options.thread ?? 'main'`. On a retry, `ask` finds its message by id, resumes a cut-off last message (`invoke(null, …)`), or returns the stored answer without running. A new message goes in after an error answer to each tool call a cut-off turn left open. LangGraph's `GraphRecursionError`, `InvalidUpdateError`, `EmptyInputError`, LangChain's `ContextOverflowError`, and any model request refusal carrying an HTTP 4xx status other than 408, 409, 425 and 429 (on itself or along its `cause` chain) are rethrown as a `TerminalError` naming the error or status only.
 - `await using session = agent.open(ctx, { thread?, signal?, config? }?)`: opens a scoped, Restate-wired `LangGraphSession` (`app`, `config`, `ask`, `invoke`, `getState`, `close`) with `durability: 'sync'`, `ctx` attached under a private symbol key (never persisted in checkpoints or metadata), `signal` (default `ctx.invocation.cancelSignal`), and step spans that close cleanly when the block exits.
-- `agent.messages(ctx, thread?)` / `messages(ctxOrDb, thread?)`: reads the thread's latest checkpoint directly from the database in a handler or a view, returning its messages (`[]` for a thread never written) without writing or compiling a graph.
+- `agent.messages(ctx, thread?)` / `agent.transcript(ctx, thread?)` (and standalone `messages` / `transcript`): read the thread's latest checkpoint directly from the database in a handler or a view, returning native `BaseMessage[]` or plain `{ role, text }` transcript rows (`[]` for a thread never written) without writing or compiling a graph.
 - `agent.deleteThread(ctx, thread?)`: drops all stored checkpoints and pending writes for a thread.
 - `new SqlCheckpointSaver(db?, serde?)`: LangGraph checkpointer backed by `ctx.db` (tables `langgraph_checkpoints` and `langgraph_writes`), exported for prebuilt constructors like `createReactAgent` or direct checkpointer calls.
 
@@ -114,7 +114,7 @@ A tool that awaits a plain `ctx.rpc` outside `ctx.working` lets the invocation s
 
 Example: [`basic/opencode.ts`](../examples/basic/opencode.ts). Guide: [`docs/integrations/opencode.md`](../../docs/integrations/opencode.md).
 
-`@restatedev/agents/opencode` exports two functions (`opencode`, `messages`) and five types (`OpenCodeOptions`, `OpenCodeAgent`, `OpenCodeSession`, `AskOptions`, `OpenCodeMessage`).
+`@restatedev/agents/opencode` exports three functions (`opencode`, `messages`, `transcript`) and six types (`OpenCodeOptions`, `OpenCodeAgent`, `OpenCodeSession`, `AskOptions`, `OpenCodeMessage`, `TranscriptEntry`).
 
 ```ts
 const agent = opencode({

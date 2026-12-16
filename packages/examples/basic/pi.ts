@@ -16,7 +16,6 @@
  */
 import * as restate from '@restatedev/actors';
 import { pi } from '@restatedev/agents/pi';
-import { contentText, type Message } from '@earendil-works/pi-ai';
 import { defineTool } from '@earendil-works/pi-durable';
 import { obj, str } from '@earendil-works/pi-schema';
 
@@ -64,33 +63,12 @@ const agent = pi({
   tools: [bookRoomTool],
 });
 
-type HistoryRow = { role: 'user' | 'assistant' | 'tool call'; text: string };
-
-function formatHistory(conversation: readonly Message[]): HistoryRow[] {
-  const rows: HistoryRow[] = [];
-  for (const message of conversation) {
-    if (message.role === 'user') {
-      rows.push({ role: 'user', text: contentText(message.content, '') });
-      continue;
-    }
-    if (message.role !== 'assistant') continue;
-    for (const part of message.content) {
-      if (part.type === 'text' && part.text !== '') {
-        rows.push({ role: 'assistant', text: part.text });
-      } else if (part.type === 'toolCall') {
-        rows.push({ role: 'tool call', text: part.name });
-      }
-    }
-  }
-  return rows;
-}
-
 const assistant = restate.actor({
   name: 'assistant',
   handlers: {
     chat: (ctx, message: string) => agent.ask(ctx, message),
     // A handler, not a view: pi runs migrations when opening storage, which a view's read-only database refuses.
-    history: async (ctx) => formatHistory(await agent.messages(ctx)),
+    history: (ctx) => agent.transcript(ctx),
   },
 });
 

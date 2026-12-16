@@ -140,27 +140,19 @@ OpenCode hosts against the same database.
 
 ## History
 
-Read the session's messages in a handler with `agent.messages` (or standalone `messages(ctx)`):
+Read the session as plain `{ role, text }` transcript rows with `agent.transcript(ctx)` (or read raw OpenCode
+`OpenCodeMessage[]` with `agent.messages(ctx)` / standalone `messages(ctx)`):
 
 <!-- from: packages/examples/docs/opencode-teller.ts#history -->
 
 ```ts
-history: async (ctx) =>
-  (await agent.messages(ctx)).flatMap((m) => {
-    if (m.type === 'user') return [{ role: 'user', text: m.text }];
-    if (m.type !== 'assistant') return [];
-    const text = m.content.flatMap((part) => (part.type === 'text' ? [part.text] : [])).join('');
-    const rows = m.content.flatMap((part) =>
-      part.type === 'tool' ? [{ role: 'tool call', text: part.name }] : [],
-    );
-    if (text !== '') rows.unshift({ role: 'assistant', text });
-    return rows;
-  }),
+history: (ctx) => agent.transcript(ctx),
 ```
 
-`agent.messages(ctx)` returns the session's stored `OpenCodeMessage[]` (`SessionMessage.Info[]`) in ascending order, or
-`[]` on a key that has never chatted (without booting OpenCode or writing anything). Once OpenCode's tables exist, it
-boots OpenCode without calling `SessionRestart.sweep()`, so reading history never resumes or modifies a cut-off turn.
+`agent.messages(ctx)` returns the session's stored `OpenCodeMessage[]` (`SessionMessage.Info[]`) in ascending order, and
+`agent.transcript(ctx)` formats them into `{ role, text }` rows (`[]` on a key that has never chatted, without booting
+OpenCode or writing anything). Once OpenCode's tables exist, they boot OpenCode without calling `SessionRestart.sweep()`,
+so reading history never resumes or modifies a cut-off turn.
 
 Define `history` as a **handler**, not a view: once OpenCode's tables exist, booting OpenCode runs its SQLite migrations
 on the `opencode` database, and a view's read-only database refuses writes.
