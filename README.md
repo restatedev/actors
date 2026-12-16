@@ -1,9 +1,5 @@
 # Actors on Restate
 
-> [!NOTE]
-> **Developer preview.** Actors are new, and their API can still change from one release to the next. Try them,
-> build with them, and [tell us what you find](https://github.com/restatedev/actors/issues).
-
 ![An actor: calls to a key wait in a queue in front of it while one handler at a time holds the key and reads and writes that key's SQL database](docs/images/actor.svg)
 
 An _actor_ runs your code on [Restate](https://restate.dev) with a queue in front of it and a database inside
@@ -30,6 +26,10 @@ This repository has two libraries:
 
 Actors run on Restate's explicit recovery protocol, so they need the
 `ghcr.io/restatedev/restate:1.8.2-actors` image. See [Getting started](#getting-started) to run it.
+
+> [!NOTE]
+> **Developer preview.** Actors are new, and their API can still change from one release to the next. Try them,
+> build with them, and [tell us what you find](https://github.com/restatedev/actors/issues).
 
 ## An actor
 
