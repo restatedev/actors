@@ -35,7 +35,7 @@ import * as restate from '@restatedev/actors';
 const greeter = restate.actor({
   name: 'greeter',
   handlers: {
-    greet: async (ctx) => `Hello, ${ctx.key}!`,
+    greet: async (ctx, greeting: string) => `${greeting}, ${ctx.key}!`,
   },
 });
 
@@ -43,9 +43,13 @@ await restate.serve(greeter);
 ```
 
 `restate.serve` listens on port 9080 (or `PORT`) and serves actors beside regular Restate services, virtual objects, and
-workflows. You call the actor through Restate, by key: `curl localhost:8080/greeter/alice/greet` answers
-`"Hello, alice!"`. `ctx.key` is the key the request was sent to, and `greeter/bob` is another instance of the same
-actor.
+workflows. You call the actor through Restate, by key:
+
+```sh
+curl localhost:8080/greeter/alice/greet --json '"Hello"'      # "Hello, alice!"
+```
+
+`ctx.key` is the key the request was sent to, and `greeter/bob` is another instance of the same actor.
 
 Every key also has a database, `ctx.db`. An actor that uses it lists the statements that create its tables in `schema`.
 This one keeps notes per user ([`basic/notes.ts`](packages/examples/basic/notes.ts)):
