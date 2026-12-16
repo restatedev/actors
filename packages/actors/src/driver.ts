@@ -358,7 +358,7 @@ export class AttemptDriver {
     // After `ended` is set, so nothing the stopping work does is stored. `cancelSignal`
     // fires before `abortSignal`, so listeners see the end first (S-12).
     this.stop.end(reason);
-    this.aborter.abort(reason);
+    this.stop.inAttempt(() => this.aborter.abort(reason));
   }
 
   /** Unconditionally release native/timer resources held by this driver. */

@@ -508,6 +508,40 @@ test('restate.ctx resolves to the active handler context across awaits and concu
   );
 });
 
+test("[S-45] a listener of cancelSignal sees restate.ctx as its attempt's, also when the cancellation comes from outside the handler", async () => {
+  const started = Promise.withResolvers<void>();
+  const listening = restate.actor({
+    name: 'listening',
+    handlers: {
+      wait: async (ctx) => {
+        const heard = new Promise<string>((resolve) =>
+          ctx.invocation.cancelSignal.addEventListener('abort', () =>
+            resolve(`${restate.ctx.key}:${restate.ctx.invocation.id}`),
+          ),
+        );
+        started.resolve();
+        return heard;
+      },
+    },
+  });
+  const host = fakeHost({ map: new Map(), service: 'listening', key: 'alice', id: 'inv-a' });
+  const answer = invoke(listening, 'wait', host);
+  await started.promise;
+  host.stop.cancel();
+  assert.equal(await answer, 'alice:inv-a');
+});
+
+test('[S-46] restate.ctx throws a TerminalError in a view, and a plain Error outside a handler', async () => {
+  const peeking = restate.actor({ name: 'peeking', views: { key: async () => restate.ctx.key } });
+  const failure = await invoke(peeking, 'key', fakeHost({ map: new Map(), service: 'peeking' })).catch((e) => e);
+  assert.ok(failure instanceof restate.TerminalError);
+  assert.match(failure.message, /not a view/);
+  assert.throws(
+    () => restate.ctx.key,
+    (error) => error instanceof Error && !(error instanceof restate.TerminalError),
+  );
+});
+
 test('runWithContext and unwrapContext handle ambient restate.ctx without recursion', async () => {
   assert.throws(() => runWithContext(restate.ctx, () => restate.ctx.key), /only available inside an actor handler/);
   assert.throws(() => unwrapContext(restate.ctx), /only available inside an actor handler/);

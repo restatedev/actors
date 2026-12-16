@@ -1,3 +1,4 @@
+import { BaseCallbackHandler } from '@langchain/core/callbacks/base';
 import { CallbackManager } from '@langchain/core/callbacks/manager';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { ContextOverflowError } from '@langchain/core/errors';
@@ -238,6 +239,38 @@ describe('compiled-once graph: concurrency, context isolation and metadata', () 
       expect(Object.keys(meta).toSorted()).toEqual(['parents', 'source', 'step']);
     }
   });
+
+  it.each([
+    [false, 'the invocation whose callback is queued before it', ['alice', 'alice']],
+    [true, 'its own invocation', ['alice', 'bob']],
+  ] as const)(
+    '[A-24] a LangChain callback handler with awaitHandlers %s sees the restate.ctx of %s',
+    async (awaitHandlers, _whose, expected) => {
+      const keys: string[] = [];
+      const holding = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      class Watcher extends BaseCallbackHandler {
+        name = 'watcher';
+        override awaitHandlers = awaitHandlers;
+        override async handleChatModelStart() {
+          keys.push(restate.ctx.key);
+          if (keys.length === 1) {
+            holding.resolve();
+            await release.promise;
+          }
+        }
+      }
+      const agent = graphAgent(new Teller({ callbacks: [new Watcher()] }));
+      const alice = actorOf(bank, async () => undefined, 'alice').run('inv-a', (ctx) => agent.ask(ctx, 'Hello'));
+      await holding.promise;
+      // Bob's turn ends without waiting for a callback in the background queue.
+      await actorOf(bank, async () => undefined, 'bob').run('inv-b', (ctx) => agent.ask(ctx, 'Hello')).result;
+      release.resolve();
+      await alice.result;
+      await until(() => keys.length === 2, "bob's callback");
+      expect(keys).toEqual(expected);
+    },
+  );
 
   it('throws a clear error when restate.ctx or SqlCheckpointSaver is used outside a handler', async () => {
     expect(() => restate.ctx.key).toThrow(/only available inside an actor handler/);

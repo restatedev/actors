@@ -384,10 +384,18 @@ const sem = restate.actor({
     },
     /** Takes a number. */
     number: async (_ctx: restate.ActorContext, n: number) => n,
+    /** Whose key and invocation `restate.ctx` names, before and after a gate the test holds. */
+    ambient: async (ctx: restate.ActorContext) => {
+      const before = `${restate.ctx.key}/${restate.ctx.invocation.id}`;
+      ready.add(ctx.key);
+      await ctx.working(() => gate(`ambient/${ctx.key}`));
+      return [before, `${restate.ctx.key}/${restate.ctx.invocation.id}`];
+    },
   },
   views: {
     rows: async (ctx: restate.ViewContext) => (await ctx.db.values('SELECT v FROM t')).map((r) => r[0]),
     writes: async (ctx: restate.ViewContext) => ctx.db.query("INSERT INTO t VALUES ('view') RETURNING v"),
+    ambientKey: async () => restate.ctx.key,
     heldView: async (ctx: restate.ViewContext, fail: boolean) => {
       const rpc = await said(() => slow(ctx));
       const count = (await ctx.db.values('SELECT count(*) FROM t'))[0]![0] as number;
@@ -464,6 +472,19 @@ describe.skipIf(skip)('the semantics of an actor handler, against a Restate serv
       expect(written.status).toBe(500);
       expect(written.text).toMatch(/query_only|readonly|read-only/i);
       expect(await rows('v-new')).toEqual([]);
+    });
+  });
+
+  describe('restate.ctx', () => {
+    it('[S-46] restate.ctx in a view fails it once with a TerminalError its caller gets; a handler of the key beside it sees its own context', async () => {
+      const handler = await send('Sem/v-ctx/ambient');
+      await until('the handler at its gate', () => ready.has('v-ctx'));
+      const view = await call('Sem/v-ctx/ambientKey');
+      open('ambient/v-ctx');
+      expect(view.status).toBe(500);
+      expect(view.text).toContain('restate.ctx is only available inside an actor handler, not a view');
+      expect(await outcomes(await idOf('v-ctx', 'ambientKey'))).toHaveLength(1);
+      expect(await attach(handler)).toMatchObject({ status: 200, body: [`v-ctx/${handler}`, `v-ctx/${handler}`] });
     });
   });
 

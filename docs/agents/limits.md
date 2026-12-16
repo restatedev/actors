@@ -90,6 +90,10 @@ for the limits that have one.
   human messages, a graph that appends a `HumanMessage` mid-run and crashes after it will not resume on retry; `ask`
   returns the last message before that node's `HumanMessage` (or the request itself if nothing came between). Today:
   use another message type in graph nodes, or resume such runs directly with `invoke(null, config)`.
+- **A callback handler in LangChain's background queue can see another invocation's `restate.ctx`** (A-24). Unless a
+  handler sets `awaitHandlers = true`, LangChain runs its callbacks one at a time in a process-wide queue, each in the
+  async context of the callback before it. Tools and graph nodes are not affected. Today: set `awaitHandlers = true`
+  on a callback handler that reads `restate.ctx`.
 - **Two concurrent `ask` calls on one thread run in parallel** (T-3). `ask` does not queue calls inside an attempt: two
   concurrent calls read the same checkpoint and run the graph twice, just like two concurrent `invoke` calls on any
   host. Today: `await` each `ask` before starting the next.

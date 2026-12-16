@@ -31,6 +31,9 @@ const reading = new Set<string>();
 /** What attempt 1 of `tidies` found in its storage after its writes, by invocation. */
 const tidied = new Map<string, unknown>();
 
+/** Whose key and invocation `restate.ctx` named in a listener of `listens`, by `<invocation id>/<signal>`. */
+const heard = new Map<string, string>();
+
 const inbox = restate.actor({
   name: 'Inbox',
   schema: ['CREATE TABLE acts (idx INTEGER, step TEXT, attempt INTEGER)'],
@@ -89,6 +92,25 @@ const inbox = restate.actor({
       await ctx.working(() => new Promise((resolve) => stop.addEventListener('abort', resolve)));
       await ctx.invocationOf(target).signal('item').resolve('after the cancellation');
       return 'sent';
+    },
+    /** Notes, in a listener of each of its signals, whose context `restate.ctx` is; waits until it is cancelled. */
+    listens: async (ctx: restate.ActorContext) => {
+      const { id, cancelSignal, abortSignal } = ctx.invocation;
+      for (const [name, aborts] of Object.entries({ cancelSignal, abortSignal })) {
+        aborts.addEventListener('abort', () =>
+          heard.set(`${id}/${name}`, `${restate.ctx.key}/${restate.ctx.invocation.id}`),
+        );
+      }
+      reading.add(id);
+      await ctx.working(() => new Promise((resolve) => cancelSignal.addEventListener('abort', resolve)));
+      return 'cancelled';
+    },
+    /** Runs a statement every few milliseconds until a gate the test holds opens. */
+    busy: async (ctx: restate.ActorContext) => {
+      const statements = setInterval(() => void ctx.db.query('SELECT 1'), 5);
+      reading.add(ctx.invocation.id);
+      await ctx.working(() => gate(`busy/${ctx.invocation.id}`));
+      clearInterval(statements);
     },
     /** What its own invocation's storage holds under `seen`. */
     peek: async (ctx: restate.ActorContext) => ctx.invocation.storage.get('seen'),
@@ -230,6 +252,20 @@ describe.skipIf(skip)("a handler's ctx.invocation, against a Restate server", ()
     const target = await send('Inbox/r4/reads', 2);
     expect((await call('Inbox/s4/sendsOnEachAttempt', target)).status).toBe(200);
     expect((await attach(target)).body).toEqual(['from attempt 1', 'from attempt 2']);
+  });
+
+  it("[S-45] the listeners of cancelSignal and abortSignal see restate.ctx as their own invocation's, while another key's handler is busy", async () => {
+    const busy = await send('Inbox/l1/busy');
+    gates.push(`busy/${busy}`);
+    await until('the busy handler', () => reading.has(busy));
+    const id = await send('Inbox/l2/listens');
+    await until('the handler listening', () => reading.has(id));
+    await admin(id, 'cancel');
+    expect((await attach(id)).body).toBe('cancelled');
+    await until('the abortSignal listener', () => heard.has(`${id}/abortSignal`));
+    expect([heard.get(`${id}/cancelSignal`), heard.get(`${id}/abortSignal`)]).toEqual([`l2/${id}`, `l2/${id}`]);
+    open(`busy/${busy}`);
+    expect((await attach(busy)).status).toBe(200);
   });
 
   it('[S-20][S-43] a cancellation of the sender neither refuses nor fails its send', async () => {

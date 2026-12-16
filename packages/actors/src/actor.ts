@@ -473,7 +473,7 @@ function activeActorContext(): ActorContext {
     throw new Error('restate.ctx is only available inside an actor handler');
   }
   if (store === 'view') {
-    throw new Error('restate.ctx is only available inside an actor handler, not a view');
+    throw new restate.TerminalError('restate.ctx is only available inside an actor handler, not a view');
   }
   return store;
 }
@@ -481,7 +481,7 @@ function activeActorContext(): ActorContext {
 /**
  * The current actor handler's {@link ActorContext}, backed by `AsyncLocalStorage`.
  * Use inside module-scope helpers or agent tools without threading `ctx` through every call.
- * Throws if accessed outside an actor handler or inside a view.
+ * Throws if accessed outside an actor handler; inside a view it throws a `TerminalError`, which fails the view once.
  */
 export const ctx: ActorContext = Object.freeze({
   get key() {
@@ -520,9 +520,11 @@ function attempt(entry: HandlerEntry, host: AttemptHost, input: unknown, run: Re
   session.openNow();
   if (entry.query) return withAttempt(() => runQuery(session, input), session, host.stop);
   const context = view ? contextOf(host, session.db, { view: true, serde }) : contextOf(host, session.db, { serde });
-  return runWithContext(view ? 'view' : (context as ActorContext), () =>
-    withAttempt(async () => fn(context as never, input), session, host.stop),
-  );
+  return runWithContext(view ? 'view' : (context as ActorContext), () => {
+    // The driver fires the signals from its own ticks: their listeners run in the attempt's context instead.
+    host.stop.inAttempt = AsyncLocalStorage.snapshot();
+    return withAttempt(async () => fn(context as never, input), session, host.stop);
+  });
 }
 
 /**

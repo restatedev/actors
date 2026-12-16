@@ -208,7 +208,9 @@ a running turn and sees the checkpoint committed when the view started ([views](
 ## Tools
 
 - **Actor context:** a tool or node defined at module scope reads its invocation's `ActorContext` directly through
-  `restate.ctx`.
+  `restate.ctx`. A LangChain callback handler is different: unless it sets `awaitHandlers = true`, LangChain runs it in
+  a process-wide background queue, where `restate.ctx` can be another invocation's context. A callback handler that
+  reads `restate.ctx` sets `awaitHandlers = true`.
 - **Keep-alive and suspension:** `agent.ask` and `agent.open` keep each model request alive in `ctx.working`, not the
   tool body. Wrap slow local tool work (`fetch`, computation, timers) in `ctx.working` so Restate does not restart the
   attempt at the inactivity timeout; await a plain `ctx.rpc` outside `ctx.working` so the invocation can suspend while
