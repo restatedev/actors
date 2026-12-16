@@ -1,6 +1,6 @@
 {
   "name": "@restatedev/actors",
-  "version": "0.16.0",
+  "version": "0.16.1",
   "description": "Actors on Restate: a SQL database per key, kept in the actor's state (ctx.db)",
   "license": "MIT",
   "repository": {
