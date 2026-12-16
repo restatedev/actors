@@ -16,7 +16,7 @@ import { tool } from '@langchain/core/tools';
 import { MessagesAnnotation, StateGraph } from '@langchain/langgraph';
 import { ToolNode, toolsCondition } from '@langchain/langgraph/prebuilt';
 import { z } from 'zod';
-import { ask, actorContext, SqlCheckpointSaver } from '@restatedev/agents/langgraph';
+import { actorContext, langgraph } from '@restatedev/agents/langgraph';
 import {
   admin,
   attach,
@@ -121,19 +121,20 @@ const graphTools = [
 ];
 
 const model = new Scripted({}).bindTools(graphTools);
-const app = new StateGraph(MessagesAnnotation)
-  .addNode('model', async ({ messages }) => ({ messages: [await model.invoke(messages)] }))
-  .addNode('tools', new ToolNode(graphTools))
-  .addEdge('__start__', 'model')
-  .addConditionalEdges('model', toolsCondition)
-  .addEdge('tools', 'model')
-  .compile({ checkpointer: new SqlCheckpointSaver() });
+const agent = langgraph(
+  new StateGraph(MessagesAnnotation)
+    .addNode('model', async ({ messages }) => ({ messages: [await model.invoke(messages)] }))
+    .addNode('tools', new ToolNode(graphTools))
+    .addEdge('__start__', 'model')
+    .addConditionalEdges('model', toolsCondition)
+    .addEdge('tools', 'model'),
+);
 
 const spans = restate.actor({
   name: 'GraphSpans',
   schema: ['CREATE TABLE notes (sku TEXT NOT NULL)'],
   handlers: {
-    chat: async (ctx: restate.ActorContext, message: string) => ask(ctx, app, message),
+    chat: async (ctx: restate.ActorContext, message: string) => agent.ask(ctx, message),
   },
 });
 

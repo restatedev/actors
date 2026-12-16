@@ -16,7 +16,7 @@ import { createReactAgent } from '@langchain/langgraph/prebuilt';
 import { ChatOpenAI } from '@langchain/openai';
 import { z } from 'zod';
 import { actorContext as piActorContext, pi } from '@restatedev/agents/pi';
-import { ask as langGraphAsk, actorContext, SqlCheckpointSaver } from '@restatedev/agents/langgraph';
+import { actorContext, langgraph, SqlCheckpointSaver } from '@restatedev/agents/langgraph';
 import { ask as openCodeAsk, type OpenCodeOptions } from '@restatedev/agents/opencode';
 import type { Plugin } from '@opencode/plugin';
 
@@ -98,7 +98,9 @@ const piAgent = pi({
 });
 
 const llm = new ChatOpenAI({ model: 'gpt-6-sol', useResponsesApi: true });
-const langGraphApp = createReactAgent({ llm, tools: [langGraphReadPage], checkpointer: new SqlCheckpointSaver() });
+const langGraphAgent = langgraph(
+  createReactAgent({ llm, tools: [langGraphReadPage], checkpointer: new SqlCheckpointSaver() }),
+);
 
 const piReader = restate.actor({
   name: 'pi_reader',
@@ -106,7 +108,7 @@ const piReader = restate.actor({
 });
 const langGraphReader = restate.actor({
   name: 'langgraph_reader',
-  handlers: { chat: (ctx, message: string) => langGraphAsk(ctx, langGraphApp, message) },
+  handlers: { chat: (ctx, message: string) => langGraphAgent.ask(ctx, message) },
 });
 const openCodeOptions: OpenCodeOptions = {
   config: {

@@ -14,7 +14,7 @@ import { MessagesAnnotation, StateGraph } from '@langchain/langgraph';
 import { ToolNode, toolsCondition } from '@langchain/langgraph/prebuilt';
 import { z } from 'zod';
 import { serveIfMain } from '@restatedev/actors/test/faults';
-import { ask, messages, actorContext, SqlCheckpointSaver } from '@restatedev/agents/langgraph';
+import { actorContext, langgraph } from '@restatedev/agents/langgraph';
 import {
   asked,
   attempted,
@@ -130,15 +130,16 @@ const nap = tool(
 );
 
 const tools = [nap];
-const app = new StateGraph(MessagesAnnotation)
-  .addNode('model', async ({ messages: thread }, config) => ({
-    messages: [await runs.get(actorContext(config))!.model.bindTools(tools).invoke(thread)],
-  }))
-  .addNode('tools', new ToolNode(tools))
-  .addEdge('__start__', 'model')
-  .addConditionalEdges('model', toolsCondition)
-  .addEdge('tools', 'model')
-  .compile({ checkpointer: new SqlCheckpointSaver() });
+const agent = langgraph(
+  new StateGraph(MessagesAnnotation)
+    .addNode('model', async ({ messages: thread }, config) => ({
+      messages: [await runs.get(actorContext(config))!.model.bindTools(tools).invoke(thread)],
+    }))
+    .addNode('tools', new ToolNode(tools))
+    .addEdge('__start__', 'model')
+    .addConditionalEdges('model', toolsCondition)
+    .addEdge('tools', 'model'),
+);
 
 export async function answer(
   ctx: restate.ActorContext,
@@ -178,10 +179,10 @@ export async function answer(
     heeds,
     how: { suspends, aroundSeconds },
   });
-  const reply = await ask(ctx, app, message, { requestId });
+  const reply = await agent.ask(ctx, message, { requestId });
   if (holds) await holdAfterAsk(ctx);
   if (again === undefined) return reply;
-  return ask(ctx, app, again, { requestId: againId });
+  return agent.ask(ctx, again, { requestId: againId });
 }
 
 const roles: Record<string, string> = { human: 'user', ai: 'assistant', tool: 'tool' };
@@ -194,7 +195,7 @@ export async function chat(ctx: restate.ActorContext, input: string | Turn) {
 }
 
 export const history = async (ctx: restate.ViewContext) =>
-  (await messages(ctx.db)).map((m) => ({ role: roles[m.getType()] ?? m.getType(), text: m.text }));
+  (await agent.messages(ctx)).map((m) => ({ role: roles[m.getType()] ?? m.getType(), text: m.text }));
 
 export const slowLangGraph = restate.actor({
   name: 'SlowLangGraph',

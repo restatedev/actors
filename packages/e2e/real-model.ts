@@ -50,12 +50,7 @@ import { ToolNode, toolsCondition } from '@langchain/langgraph/prebuilt';
 import { ChatOpenAI } from '@langchain/openai';
 import { z } from 'zod';
 import { actorContext as piActorContext, pi } from '@restatedev/agents/pi';
-import {
-  ask as langgraphAsk,
-  messages as langgraphMessages,
-  actorContext,
-  SqlCheckpointSaver,
-} from '@restatedev/agents/langgraph';
+import { actorContext, langgraph } from '@restatedev/agents/langgraph';
 import { ask as opencodeAsk, messages as opencodeMessages, type OpenCodeOptions } from '@restatedev/agents/opencode';
 import type { Plugin } from '@opencode/plugin';
 import { spawnServer } from './restate-server.ts';
@@ -179,20 +174,21 @@ const napTool = tool(
 );
 const langgraphTools = [napTool];
 const modelWithNap = model.bindTools(langgraphTools);
-const langgraphApp = new StateGraph(MessagesAnnotation)
-  .addNode('model', async ({ messages }) => ({ messages: [await modelWithNap.invoke(messages)] }))
-  .addNode('tools', new ToolNode(langgraphTools))
-  .addEdge('__start__', 'model')
-  .addConditionalEdges('model', toolsCondition)
-  .addEdge('tools', 'model')
-  .compile({ checkpointer: new SqlCheckpointSaver() });
+const langgraphAgent = langgraph(
+  new StateGraph(MessagesAnnotation)
+    .addNode('model', async ({ messages }) => ({ messages: [await modelWithNap.invoke(messages)] }))
+    .addNode('tools', new ToolNode(langgraphTools))
+    .addEdge('__start__', 'model')
+    .addConditionalEdges('model', toolsCondition)
+    .addEdge('tools', 'model'),
+);
 const realLangGraph = restate.actor({
   name: 'RealLangGraph',
   handlers: {
-    chat: (ctx, message: string) => langgraphAsk(ctx, langgraphApp, message),
+    chat: (ctx, message: string) => langgraphAgent.ask(ctx, message),
   },
   views: {
-    history: async (ctx) => (await langgraphMessages(ctx.db)).map((m) => ({ role: m.getType(), text: m.text })),
+    history: async (ctx) => (await langgraphAgent.messages(ctx)).map((m) => ({ role: m.getType(), text: m.text })),
   },
 });
 

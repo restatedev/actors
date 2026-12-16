@@ -13,7 +13,7 @@ chat: (ctx, message: string) => agent.ask(ctx, message),
 <!-- from: packages/examples/docs/langgraph-teller.ts#chat -->
 
 ```ts
-chat: (ctx, message: string) => ask(ctx, app, message),
+chat: (ctx, message: string) => agent.ask(ctx, message),
 ```
 
 <!-- from: packages/examples/docs/opencode-teller.ts#chat -->
@@ -38,7 +38,7 @@ flowchart TD
 - **Your handler:** a handler on a `restate.actor`. It decides what a turn is asked, which tools the agent has, what
   the caller receives, and who may call it.
 - **The integration:** `pi`, `actorContext`, and `messages` from `@restatedev/agents/pi`;
-  `SqlCheckpointSaver`, `ask`, `messages`, `runConfig`, and `actorContext` from `@restatedev/agents/langgraph`; and
+  `langgraph`, `actorContext`, `messages`, and `SqlCheckpointSaver` from `@restatedev/agents/langgraph`; and
   `ask` and `messages` from `@restatedev/agents/opencode`. Each connects its framework to the key's database and
   provides retry-safe turns under a request id (default `ctx.invocation.id`), history reads, keep-alive, cancellation
   handling, and UI spans.

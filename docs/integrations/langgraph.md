@@ -1,6 +1,6 @@
 # LangGraph
 
-Run a LangGraph app on an actor with `SqlCheckpointSaver`, `ask`, `messages`, `runConfig`, and `actorContext`. The code
+Run a LangGraph app on an actor with `langgraph`, `actorContext`, and `messages`. The code
 on this page comes from
 [`packages/examples/docs/langgraph-teller.ts`](../../packages/examples/docs/langgraph-teller.ts), whose top comment
 lists the commands to run it. Once it runs and is registered:
@@ -64,46 +64,48 @@ const transfer = tool(
 );
 ```
 
-Compile the graph once with `new SqlCheckpointSaver()`:
+Wrap the graph once with `langgraph(graph)` (which compiles an uncompiled `StateGraph` with `new SqlCheckpointSaver()`,
+or wraps an already-compiled app such as `createReactAgent({ llm, tools, checkpointer: new SqlCheckpointSaver() })`):
 
 <!-- from: packages/examples/docs/langgraph-teller.ts#app -->
 
 ```ts
 const tools = [transfer];
 const modelWithTools = model.bindTools(tools);
-const app = new StateGraph(MessagesAnnotation)
+const graph = new StateGraph(MessagesAnnotation)
   .addNode('model', async ({ messages: thread }) => ({ messages: [await modelWithTools.invoke(thread)] }))
   .addNode('tools', new ToolNode(tools))
   .addEdge('__start__', 'model')
   .addConditionalEdges('model', toolsCondition)
-  .addEdge('tools', 'model')
-  .compile({ checkpointer: new SqlCheckpointSaver() });
+  .addEdge('tools', 'model');
+
+const agent = langgraph(graph);
 ```
 
-- A single compiled `app` serves all concurrent invocations across all keys. At run time, `ask` (and `runConfig`)
+- A single `agent` serves all concurrent invocations across all keys. At run time, `agent.ask` (and `agent.open`)
   passes `ctx` through LangGraph's run config so `SqlCheckpointSaver` reads and writes that invocation's `ctx.db` and
   `actorContext(config)` returns that invocation's `ctx` in any tool, node, or subgraph (throwing if `config.signal`
   has aborted). Nothing from `ctx` is persisted in checkpoint data or metadata.
 - Checkpoints live in `ctx.db` in the tables `langgraph_checkpoints` and `langgraph_writes`, created on first write in
   a handler. Every checkpoint is kept, each with the full graph state at that step; call
-  `new SqlCheckpointSaver(ctx.db).deleteThread(threadId)` to drop a thread when it is no longer needed
+  `agent.deleteThread(ctx, threadId?)` to drop a thread when it is no longer needed
   ([limits](../agents/limits.md#langgraph)).
 
 ## A turn
 
-Run a turn in a handler with `ask`:
+Run a turn in a handler with `agent.ask`:
 
 <!-- from: packages/examples/docs/langgraph-teller.ts#chat -->
 
 ```ts
-chat: (ctx, message: string) => ask(ctx, app, message),
+chat: (ctx, message: string) => agent.ask(ctx, message),
 ```
 
-`ask(ctx, app, message, options?)` invokes the graph with `runConfig(ctx, { thread })` (`durability: 'sync'`, the
-invocation context, `ctx.invocation.cancelSignal`, and step spans that keep each model request alive in `ctx.working`). It
-sets the `HumanMessage` id to the request id and returns the text of the run's final message. On retry, `ask` locates
-that `HumanMessage` in the thread: if the run finished, it returns the stored answer without invoking the graph; if the
-run was cut off, it resumes from the last committed checkpoint.
+`agent.ask(ctx, message, options?)` opens a scoped session (`durability: 'sync'`, the invocation context,
+`ctx.invocation.cancelSignal`, and step spans that keep each model request alive in `ctx.working`), runs the graph, and
+cleans up spans on exit. It sets the `HumanMessage` id to the request id and returns the text of the run's final
+message. On retry, `ask` locates that `HumanMessage` in the thread: if the run finished, it returns the stored answer
+without invoking the graph; if the run was cut off, it resumes from the last committed checkpoint.
 
 - **UI spans:** on the invocation's timeline in Restate's UI, each node execution appears as `node <name>`
   (`node model`, `node tools`), each model request as `model <provider>/<model name>` (`model openai/gpt-6-sol`, using
@@ -121,9 +123,10 @@ runs two tools at once, and makes a last request:
 
 ### The request id
 
-`ask(ctx, app, message, { requestId, thread })` assigns `requestId` (default `ctx.invocation.id`) to the `HumanMessage`
-on `thread` (default `'main'`). Because `ctx.invocation.id` stays constant across attempts, a retry finds the message
-stored by the earlier attempt instead of inserting a duplicate.
+`agent.ask(ctx, message, { requestId, thread, config })` assigns `requestId` (default `ctx.invocation.id`) to the
+`HumanMessage` on `thread` (default `'main'`, or the default set on `langgraph(graph, { thread })`). Because
+`ctx.invocation.id` stays constant across attempts, a retry finds the message stored by the earlier attempt instead of
+inserting a duplicate.
 
 One id identifies one turn within an attempt, the retry across attempts, and the same answer across invocations
 ([turns](../agents/turns.md#what-a-turn-is)). In LangGraph:
@@ -143,7 +146,7 @@ Pass a caller-supplied id with the message to deduplicate across invocations:
 ```ts
 // The caller's own id (an order number): asked again under it, by a retry or by another invocation, the message
 // gets the answer of its first run, and makes no second turn.
-chatWithId: (ctx, { id, message }: { id: string; message: string }) => ask(ctx, app, message, { requestId: id }),
+chatWithId: (ctx, { id, message }: { id: string; message: string }) => agent.ask(ctx, message, { requestId: id }),
 ```
 
 Sending the same request twice returns the same text both times, and the second invocation makes no model request and
@@ -162,8 +165,8 @@ To run two turns in one invocation, give the second `ask` its own deterministic 
 ```ts
 // Two turns in one invocation: the second `ask` has an id of its own, the same on every attempt.
 confirm: async (ctx, message: string) => {
-  const answer = await ask(ctx, app, message);
-  const check = await ask(ctx, app, 'In one line: which accounts and amounts did you just move?', {
+  const answer = await agent.ask(ctx, message);
+  const check = await agent.ask(ctx, 'In one line: which accounts and amounts did you just move?', {
     requestId: `${ctx.invocation.id}:check`,
   });
   return { answer, check };
@@ -187,7 +190,7 @@ Read the thread's messages in a view or handler with `messages`:
 
 ```ts
 history: async (ctx) =>
-  (await messages(ctx.db)).flatMap((m) => {
+  (await agent.messages(ctx)).flatMap((m) => {
     if (HumanMessage.isInstance(m)) return [{ role: 'user', text: m.text }];
     // The tools' results are left out.
     if (!AIMessage.isInstance(m)) return [];
@@ -198,17 +201,17 @@ history: async (ctx) =>
   }),
 ```
 
-`messages(ctx.db, thread?)` reads the thread's latest checkpoint directly from the database without compiling a graph
-and returns its `messages` channel (`[]` for an unwritten thread). Because it writes nothing, it works in both handlers
-and views; in a view, it runs immediately beside a running turn and sees the checkpoint committed when the view started
-([views](../actors/views.md#what-a-view-sees)).
+`agent.messages(ctx, thread?)` (or standalone `messages(ctx, thread?)`, which also accepts `ctx.db`) reads the thread's
+latest checkpoint directly from the database without compiling a graph and returns its `messages` channel (`[]` for an
+unwritten thread). Because it writes nothing, it works in both handlers and views; in a view, it runs immediately beside
+a running turn and sees the checkpoint committed when the view started ([views](../actors/views.md#what-a-view-sees)).
 
 ## Tools
 
 - **Actor context:** a tool defined at module scope retrieves its invocation's `ActorContext` via
   `actorContext(config)` from the second argument LangGraph passes to every tool and node.
-- **Keep-alive and suspension:** `ask` and `runConfig` keep each model request alive in `ctx.working`, not the tool
-  body. Wrap slow local tool work (`fetch`, computation, timers) in `ctx.working` so Restate does not restart the
+- **Keep-alive and suspension:** `agent.ask` and `agent.open` keep each model request alive in `ctx.working`, not the
+  tool body. Wrap slow local tool work (`fetch`, computation, timers) in `ctx.working` so Restate does not restart the
   attempt at the inactivity timeout; await a plain `ctx.rpc` outside `ctx.working` so the invocation can suspend while
   the callee runs ([tools](../agents/tools.md)).
 - **Abort signal:** `ctx.invocation.cancelSignal` is forwarded to the tool as `config.signal`.
@@ -253,43 +256,43 @@ See [turns](../agents/turns.md) for a comparison with pi and OpenCode.
 
 ## Exports
 
-| Name                                               | What it is                                                                                                                     |
-| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| `SqlCheckpointSaver(db?, serde?)`                  | LangGraph checkpointer reading `ctx.db` from the run config (or an explicit `db` for direct calls/delete).                     |
-| `ask(ctx, app, message, { requestId?, thread? }?)` | One retry-safe turn on `app`, keeping model requests alive, with spans and terminal errors.                                    |
-| `messages(db, thread?)`                            | The thread's stored messages in a handler or a view; `[]` for a thread never written.                                          |
-| `runConfig(ctx, { thread?, signal? }?)`            | Run config for a compiled graph: thread, actor context, `durability: 'sync'`, signal (default `cancelSignal`), and step spans. |
-| `actorContext(config)`                             | The current invocation's `ActorContext`, read from a tool's or node's run config.                                              |
+| Name                              | What it is                                                                                                                                                            |
+| --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `langgraph(graphOrApp, options?)` | Configure a LangGraph agent once at module scope (auto-compiles uncompiled graphs with `SqlCheckpointSaver`), returning `{ app, ask, open, messages, deleteThread }`. |
+| `actorContext(config)`            | The current invocation's `ActorContext`, read from a tool's or node's run config.                                                                                     |
+| `messages(ctxOrDb, thread?)`      | The thread's stored messages in a handler or a view; `[]` for a thread never written.                                                                                 |
+| `SqlCheckpointSaver(db?, serde?)` | LangGraph checkpointer reading `ctx.db` from the run config (for prebuilt constructors like `createReactAgent` or direct database calls).                             |
 
 ## Your own invoke
 
-For a run that `ask` does not make (such as one with a custom `recursionLimit` or `stream`), build the config from
-`runConfig(ctx)` so model requests stay alive in `ctx.working` and `signal` defaults to
-`ctx.invocation.cancelSignal`:
+For extra LangGraph config on a standard turn (such as `recursionLimit` or `context`), pass `config` to
+`agent.ask(ctx, message, { config: { recursionLimit: 6 } })`. For a custom `invoke` or `stream` run, open a scoped
+session with `await using session = agent.open(ctx, { thread?, signal?, config? })` so model requests stay alive in
+`ctx.working`, `signal` defaults to `ctx.invocation.cancelSignal`, and step spans close cleanly when the block exits:
 
 <!-- from: packages/examples/docs/langgraph-teller.ts#invoke -->
 
 ```ts
 chatInSixSteps: async (ctx, message: string) => {
-  const config = { ...runConfig(ctx), recursionLimit: 6 };
-  const state = await app.getState(config);
+  await using session = agent.open(ctx, { config: { recursionLimit: 6 } });
+  const state = await session.getState();
   const said: BaseMessage[] = state.values.messages ?? [];
   const found = said.some((m) => m.id === ctx.invocation.id);
   // A retry of a run that finished: its answer.
   if (found && state.tasks.length === 0) return said.at(-1)!.text;
   // A retry of a run cut off resumes it (null); a new message has the invocation id as its id.
   const input = found ? null : { messages: [new HumanMessage({ id: ctx.invocation.id, content: message })] };
-  const result = await app.invoke(input, config);
+  const result = await session.invoke(input);
   return result.messages.at(-1)!.text;
 },
 ```
 
-`runConfig(ctx)` sets the thread, attaches `ctx` for `SqlCheckpointSaver` and `actorContext(config)`, sets
-`durability: 'sync'` so each step commits before the next starts, forwards `ctx.invocation.cancelSignal` (or an
-explicit `signal`), and installs the step spans callback. Assign the request id to the `HumanMessage` and pass `null`
-when resuming on retry so you do not start a second run. Unlike `ask`, this snippet does not close open tool calls left
-by an earlier cancelled or killed turn; your own `invoke` must prepend an error `ToolMessage` for each open call ahead
-of the new message, as `ask` does.
+`agent.open(ctx)` builds `session.config` (thread, `ctx` for `SqlCheckpointSaver` and `actorContext(config)`,
+`durability: 'sync'`, `signal`, and step spans), exposes `session.invoke`, `session.getState`, `session.ask`, and
+`session.app` (for `session.app.stream(input, session.config)`), and disposes the span handler automatically via
+`await using`. Assign the request id to the `HumanMessage` and pass `null` when resuming on retry so you do not start a
+second run. Unlike `ask`, this snippet does not close open tool calls left by an earlier cancelled or killed turn; your
+own `invoke` must prepend an error `ToolMessage` for each open call ahead of the new message, as `ask` does.
 
 ## Exactly
 

@@ -821,14 +821,15 @@ crash) has no end in that attempt's record. Source:
 
 ### LangGraph
 
-**T-21.** `ask(ctx, app, message, options)` runs with
-`runConfig(ctx, { thread, signal: ctx.invocation.cancelSignal })`
-(`configurable: { thread_id, [CONTEXT]: ctx }`, `durability: 'sync'`, `signal`
-defaulting to `ctx.invocation.cancelSignal`,
-`callbacks: [SpanHandler]`; `thread` defaults to `'main'`; `requestId` defaults
-to `ctx.invocation.id`). `actorContext(config)` reads `ctx` from
-`config.configurable` in any tool, node, or subgraph, throwing if absent or if
-`config.signal` has aborted; the symbol key is invisible to checkpoint and
+**T-21.** `agent = langgraph(graphOrApp, options?)` compiles an uncompiled graph
+with `new SqlCheckpointSaver(undefined, options?.serde)` (or wraps an already
+compiled app). `agent.ask(ctx, message, options)` opens a scoped session via
+`agent.open(ctx, { thread, config })` (`configurable: { thread_id, [CONTEXT]: ctx }`,
+`durability: 'sync'`, `signal` defaulting to `ctx.invocation.cancelSignal`,
+`callbacks: [SpanHandler]`; `thread` defaults to `options?.thread ?? 'main'`;
+`requestId` defaults to `ctx.invocation.id`). `actorContext(config)` reads `ctx`
+from `config.configurable` in any tool, node, or subgraph, throwing if absent or
+if `config.signal` has aborted; the symbol key is invisible to checkpoint and
 metadata serialization. If `signal` is already aborted, `ask` throws
 `signal.reason` without reading state or invoking the graph. Otherwise `ask` reads
 the thread's state and looks for the human message whose id is the request id
@@ -839,7 +840,7 @@ followed it), it returns, without running, the text of the message before the
 next human message (or the thread's last). If none has the id, it invokes with
 the answers of T-26 followed by `HumanMessage({ id: requestId, content: message
 })`. It returns the text of the run's last message. Source:
-`packages/agents/src/langgraph/index.ts` `ask`, `runConfig`;
+`packages/agents/src/langgraph/index.ts` `langgraph`, `open`;
 `packages/agents/src/langgraph/checkpointer.ts` `actorContext`.
 
 **T-22.** A retry resumes the run from its last stored step (A-21, A-22): a
@@ -885,7 +886,7 @@ answers, in thread order. A retry of the same request adds none. LangGraph's
 Source: `packages/agents/src/langgraph/index.ts` `answersToOpenCalls`, `CUT_OFF`. Stated inexactly: see [section 7](#rules-this-document-states-inexactly).
 
 **T-40.** Each node's run, each model request and each tool call of a
-LangGraph turn run with `runConfig(ctx, { signal })` (which `ask` uses) is a
+LangGraph turn run through `langgraph()` (`ask` or `open`) is a
 span of the invocation (`ctx.span`), shown in Restate's UI; `SpanHandler` also
 opens a `ctx.working` call for each model request (`handleChatModelStart` /
 `handleLLMStart`) and releases it when that request ends, fails or aborts
@@ -897,12 +898,12 @@ callback and ended by its end or error callback, with the error's message
 bounded to 1000 characters when the step fails, or `aborted` when
 `cancelSignal` has aborted with `CancelledError` or the error is
 `CancelledError`. Nothing runs inside a span, so spans are side by side under
-any outer span, and tool actions and commits appear beside them. `ask` closes
-any still-open spans and releases any `ctx.working` holds in its `finally`
-block. With the handler, LangGraph makes the same requests, calls and
-commits as without it. A span open when the attempt ends (a suspension or
-crash) has no end in that attempt's record. Source:
-`packages/agents/src/langgraph/index.ts` `runConfig`, `SpanHandler`, `ABORTED`.
+any outer span, and tool actions and commits appear beside them. Disposing the
+session (which `ask` does automatically via `await using`) closes any still-open
+spans and releases any `ctx.working` holds. With the handler, LangGraph makes
+the same requests, calls and commits as without it. A span open when the attempt
+ends (a suspension or crash) has no end in that attempt's record. Source:
+`packages/agents/src/langgraph/index.ts` `langgraph`, `SpanHandler`, `ABORTED`.
 
 ### OpenCode
 
@@ -1162,12 +1163,12 @@ for the reply that called the tool (A-16). What the tool did before its
 tool's task, which `restartLimit: Infinity` does not limit (A-17). Source:
 `packages/agents/src/pi/index.ts` `withDefaultSettings`, `ask`.
 
-**U-4.** LangGraph: `runConfig` (which `ask` uses) keeps each model request
+**U-4.** LangGraph: `langgraph()` (`ask` and `open`) keeps each model request
 alive in `ctx.working` (through `SpanHandler`), and does not wrap tool bodies
 or nodes. A tool that simply awaits a `ctx.rpc` runs with keep-alive count 0
 and lets Restate suspend the invocation after the inactivity timeout; a tool
 with slow work of its own wraps that work in `ctx.working`. Source:
-`packages/agents/src/langgraph/index.ts` `ask`, `SpanHandler`.
+`packages/agents/src/langgraph/index.ts` `langgraph`, `SpanHandler`.
 
 **U-5.** LangGraph, when the call answers: the next attempt's `ask` resumes the
 run (T-21), the tools step runs again with the same tool call ids, the keyed

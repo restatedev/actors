@@ -23,7 +23,7 @@ import { tool } from '@langchain/core/tools';
 import { MessagesAnnotation, StateGraph } from '@langchain/langgraph';
 import { ToolNode, toolsCondition } from '@langchain/langgraph/prebuilt';
 import { z } from 'zod';
-import { ask as langgraphAsk, actorContext, SqlCheckpointSaver } from '@restatedev/agents/langgraph';
+import { actorContext, langgraph } from '@restatedev/agents/langgraph';
 import {
   admin,
   attach,
@@ -147,13 +147,14 @@ const langgraphTools = [
   ),
 ];
 const langgraphModel = new Scripted({}).bindTools(langgraphTools);
-const langgraphApp = new StateGraph(MessagesAnnotation)
-  .addNode('model', async ({ messages }) => ({ messages: [await langgraphModel.invoke(messages)] }))
-  .addNode('tools', new ToolNode(langgraphTools))
-  .addEdge('__start__', 'model')
-  .addConditionalEdges('model', toolsCondition)
-  .addEdge('tools', 'model')
-  .compile({ checkpointer: new SqlCheckpointSaver() });
+const langgraphAgent = langgraph(
+  new StateGraph(MessagesAnnotation)
+    .addNode('model', async ({ messages }) => ({ messages: [await langgraphModel.invoke(messages)] }))
+    .addNode('tools', new ToolNode(langgraphTools))
+    .addEdge('__start__', 'model')
+    .addConditionalEdges('model', toolsCondition)
+    .addEdge('tools', 'model'),
+);
 
 const logged = restate.actor({
   name: 'Logged',
@@ -211,7 +212,7 @@ const logged = restate.actor({
     /** A pi turn whose tool awaits the call the test answers: suspends, then answers. */
     chat: async (ctx: restate.ActorContext, message: string) => piAgent.ask(ctx, message),
     /** A LangGraph turn whose tool awaits the call the test answers: suspends, then answers. */
-    graph: async (ctx: restate.ActorContext, message: string) => langgraphAsk(ctx, langgraphApp, message),
+    graph: async (ctx: restate.ActorContext, message: string) => langgraphAgent.ask(ctx, message),
   },
 });
 

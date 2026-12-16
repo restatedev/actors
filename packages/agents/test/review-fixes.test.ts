@@ -6,7 +6,7 @@ import type { Session } from '@opencode/core/session';
 import type { SessionMessage } from '@opencode/core/session/message';
 import * as restate from '@restatedev/actors';
 import { database } from '@restatedev/actors/internal';
-import { ask as langgraphAsk, runConfig, SqlCheckpointSaver } from '@restatedev/agents/langgraph';
+import { langgraph, SqlCheckpointSaver } from '@restatedev/agents/langgraph';
 import { ask as opencodeAsk } from '@restatedev/agents/opencode';
 import { pi } from '@restatedev/agents/pi';
 import { SqlDatabase } from '../src/pi/storage.ts';
@@ -63,10 +63,11 @@ describe('LangGraph fixes (AG-1, M-AG1, M-AG2, M-AG3, L-AG1)', () => {
         return { messages: [new AIMessage('should not run')] };
       },
     };
+    const agent = langgraph(app);
     const gate = Promise.withResolvers<void>();
     const run = actor.run('inv1', async (ctx) => {
       await gate.promise;
-      return langgraphAsk(ctx, app, 'hi');
+      return agent.ask(ctx, 'hi');
     });
     run.cancel();
     gate.resolve();
@@ -75,7 +76,7 @@ describe('LangGraph fixes (AG-1, M-AG1, M-AG2, M-AG3, L-AG1)', () => {
     expect(invokeCalls).toBe(0);
   });
 
-  it('M-AG1: SpanHandler leaves spans open on attempt shutdown, ignores late callbacks after close, and closes on cancel for direct runConfig()', async () => {
+  it('M-AG1: SpanHandler leaves spans open on attempt shutdown, ignores late callbacks after close, and closes on cancel for direct open()', async () => {
     // 1. Attempt shutdown leaves open spans unended (not marked aborted).
     const actor1 = actorOf(lgObj, async () => undefined);
     const spans1: Span[] = [];
@@ -98,7 +99,7 @@ describe('LangGraph fixes (AG-1, M-AG1, M-AG2, M-AG3, L-AG1)', () => {
             return { messages: [] };
           },
         };
-        return langgraphAsk(ctx, app, 'hi');
+        return langgraph(app).ask(ctx, 'hi');
       },
       { spans: spans1 },
     );
@@ -108,16 +109,20 @@ describe('LangGraph fixes (AG-1, M-AG1, M-AG2, M-AG3, L-AG1)', () => {
     expect(spans1).toEqual([{ name: 'model test/m1' }]);
     expect(endOf(spans1[0]!)).toBeUndefined();
 
-    // 2. Direct runConfig() caller cancelling via signal ends open spans as 'aborted'.
+    // 2. Direct open() caller cancelling via signal ends open spans as 'aborted'.
     const actor2 = actorOf(lgObj, async () => undefined);
     const spans2: Span[] = [];
     const inDirect = Promise.withResolvers<void>();
+    const noopApp = {
+      getState: async () => ({ values: { messages: [] }, tasks: [] }) as never,
+      invoke: async () => ({ messages: [] }),
+    };
     const run2 = actor2.run(
       'inv2',
       async (ctx) => {
         const signal = ctx.invocation.cancelSignal;
-        const cfg = runConfig(ctx, { signal });
-        const cb = cfg.callbacks[0] as unknown as {
+        await using session = langgraph(noopApp).open(ctx, { signal });
+        const cb = session.config.callbacks[0] as unknown as {
           handleLLMStart: (...a: unknown[]) => void;
           close: () => void;
         };
@@ -214,29 +219,25 @@ describe('LangGraph fixes (AG-1, M-AG1, M-AG2, M-AG3, L-AG1)', () => {
     // 1. M-AG3: cut-off tool call synthetic ToolMessage carries `name: call.name`.
     const seenInputs: unknown[] = [];
     await actor.run('inv1', (ctx) =>
-      langgraphAsk(
-        ctx,
-        {
-          getState: async () =>
-            ({
-              values: {
-                messages: [
-                  new HumanMessage({ id: 'old', content: 'move' }),
-                  new AIMessage({
-                    content: '',
-                    tool_calls: [{ id: 'tc_1', name: 'transfer', args: { amount: 5 } }],
-                  }),
-                ],
-              },
-              tasks: [],
-            }) as never,
-          invoke: async (input) => {
-            seenInputs.push(input);
-            return { messages: [new AIMessage('ok')] };
-          },
+      langgraph({
+        getState: async () =>
+          ({
+            values: {
+              messages: [
+                new HumanMessage({ id: 'old', content: 'move' }),
+                new AIMessage({
+                  content: '',
+                  tool_calls: [{ id: 'tc_1', name: 'transfer', args: { amount: 5 } }],
+                }),
+              ],
+            },
+            tasks: [],
+          }) as never,
+        invoke: async (input) => {
+          seenInputs.push(input);
+          return { messages: [new AIMessage('ok')] };
         },
-        'next',
-      ),
+      }).ask(ctx, 'next'),
     ).result;
     const msgs = (seenInputs[0] as { messages: unknown[] }).messages;
     const synthetic = msgs[0] as ToolMessage;
@@ -247,33 +248,25 @@ describe('LangGraph fixes (AG-1, M-AG1, M-AG2, M-AG3, L-AG1)', () => {
     // 2. L-AG1: wrapper carrying status 400 around an llmErrors cause maps to TerminalError.
     await expect(
       actor.run('inv2', (ctx) =>
-        langgraphAsk(
-          ctx,
-          {
-            getState: async () => ({ values: { messages: [] }, tasks: [] }) as never,
-            invoke: async (_input, config) => {
-              const inner = new Error('raw model failure');
-              const cb = (config.callbacks as { handleLLMError: (e: unknown, id: string) => void }[])[0]!;
-              cb.handleLLMError(inner, 'run-1');
-              throw Object.assign(new Error('wrapper'), { status: 400, cause: inner });
-            },
+        langgraph({
+          getState: async () => ({ values: { messages: [] }, tasks: [] }) as never,
+          invoke: async (_input, config) => {
+            const inner = new Error('raw model failure');
+            const cb = (config.callbacks as { handleLLMError: (e: unknown, id: string) => void }[])[0]!;
+            cb.handleLLMError(inner, 'run-1');
+            throw Object.assign(new Error('wrapper'), { status: 400, cause: inner });
           },
-          'fail',
-        ),
+        }).ask(ctx, 'fail'),
       ).result,
     ).rejects.toMatchObject({ name: 'TerminalError', message: 'request refused (400)' });
 
     // 3. L-AG1: empty messages returned by graph throws TerminalError instead of TypeError.
     await expect(
       actor.run('inv3', (ctx) =>
-        langgraphAsk(
-          ctx,
-          {
-            getState: async () => ({ values: { messages: [] }, tasks: [] }) as never,
-            invoke: async () => ({ messages: [] }),
-          },
-          'empty',
-        ),
+        langgraph({
+          getState: async () => ({ values: { messages: [] }, tasks: [] }) as never,
+          invoke: async () => ({ messages: [] }),
+        }).ask(ctx, 'empty'),
       ).result,
     ).rejects.toBeInstanceOf(restate.TerminalError);
   });

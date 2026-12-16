@@ -19,7 +19,7 @@ import { MessagesAnnotation, StateGraph } from '@langchain/langgraph';
 import { ToolNode, toolsCondition } from '@langchain/langgraph/prebuilt';
 import { ChatOpenAI } from '@langchain/openai';
 import { z } from 'zod';
-import { ask, messages, runConfig, actorContext, SqlCheckpointSaver } from '@restatedev/agents/langgraph';
+import { actorContext, langgraph } from '@restatedev/agents/langgraph';
 import { books } from './tools-books.ts';
 
 const model = new ChatOpenAI({ model: 'gpt-6-sol', useResponsesApi: true });
@@ -44,26 +44,27 @@ const transfer = tool(
 // #region app
 const tools = [transfer];
 const modelWithTools = model.bindTools(tools);
-const app = new StateGraph(MessagesAnnotation)
+const graph = new StateGraph(MessagesAnnotation)
   .addNode('model', async ({ messages: thread }) => ({ messages: [await modelWithTools.invoke(thread)] }))
   .addNode('tools', new ToolNode(tools))
   .addEdge('__start__', 'model')
   .addConditionalEdges('model', toolsCondition)
-  .addEdge('tools', 'model')
-  .compile({ checkpointer: new SqlCheckpointSaver() });
+  .addEdge('tools', 'model');
+
+const agent = langgraph(graph);
 // #endregion
 
 const teller = restate.actor({
   name: 'langgraph_teller',
   handlers: {
     // #region chat
-    chat: (ctx, message: string) => ask(ctx, app, message),
+    chat: (ctx, message: string) => agent.ask(ctx, message),
     // #endregion
     // #region confirm
     // Two turns in one invocation: the second `ask` has an id of its own, the same on every attempt.
     confirm: async (ctx, message: string) => {
-      const answer = await ask(ctx, app, message);
-      const check = await ask(ctx, app, 'In one line: which accounts and amounts did you just move?', {
+      const answer = await agent.ask(ctx, message);
+      const check = await agent.ask(ctx, 'In one line: which accounts and amounts did you just move?', {
         requestId: `${ctx.invocation.id}:check`,
       });
       return { answer, check };
@@ -72,19 +73,19 @@ const teller = restate.actor({
     // #region request-id
     // The caller's own id (an order number): asked again under it, by a retry or by another invocation, the message
     // gets the answer of its first run, and makes no second turn.
-    chatWithId: (ctx, { id, message }: { id: string; message: string }) => ask(ctx, app, message, { requestId: id }),
+    chatWithId: (ctx, { id, message }: { id: string; message: string }) => agent.ask(ctx, message, { requestId: id }),
     // #endregion
     // #region invoke
     chatInSixSteps: async (ctx, message: string) => {
-      const config = { ...runConfig(ctx), recursionLimit: 6 };
-      const state = await app.getState(config);
+      await using session = agent.open(ctx, { config: { recursionLimit: 6 } });
+      const state = await session.getState();
       const said: BaseMessage[] = state.values.messages ?? [];
       const found = said.some((m) => m.id === ctx.invocation.id);
       // A retry of a run that finished: its answer.
       if (found && state.tasks.length === 0) return said.at(-1)!.text;
       // A retry of a run cut off resumes it (null); a new message has the invocation id as its id.
       const input = found ? null : { messages: [new HumanMessage({ id: ctx.invocation.id, content: message })] };
-      const result = await app.invoke(input, config);
+      const result = await session.invoke(input);
       return result.messages.at(-1)!.text;
     },
     // #endregion
@@ -92,7 +93,7 @@ const teller = restate.actor({
   views: {
     // #region history
     history: async (ctx) =>
-      (await messages(ctx.db)).flatMap((m) => {
+      (await agent.messages(ctx)).flatMap((m) => {
         if (HumanMessage.isInstance(m)) return [{ role: 'user', text: m.text }];
         // The tools' results are left out.
         if (!AIMessage.isInstance(m)) return [];

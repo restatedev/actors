@@ -3,6 +3,7 @@ import { ContextOverflowError } from '@langchain/core/errors';
 import { type AIMessage, type BaseMessage, HumanMessage, ToolMessage } from '@langchain/core/messages';
 import type { RunnableConfig } from '@langchain/core/runnables';
 import { EmptyInputError, GraphRecursionError, InvalidUpdateError, type StateSnapshot } from '@langchain/langgraph';
+import type { SerializerProtocol } from '@langchain/langgraph-checkpoint';
 import * as restate from '@restatedev/actors';
 import { CONTEXT, SqlCheckpointSaver, actorContext } from './checkpointer.ts';
 
@@ -12,11 +13,88 @@ const CUT_OFF = 'This tool call was cancelled before it finished.';
 const RETRYABLE_4XX = new Set([408, 409, 425, 429]);
 const ABORTED = 'aborted';
 
+export interface CompiledGraphLike {
+  // oxlint-disable-next-line typescript/no-explicit-any
+  getState(config: any): Promise<StateSnapshot>;
+  // oxlint-disable-next-line typescript/no-explicit-any
+  invoke(input: any, config?: any): Promise<any>;
+}
+
+export interface CompilableGraph<App extends CompiledGraphLike = CompiledGraphLike> {
+  compile(options: { checkpointer: SqlCheckpointSaver }): App;
+}
+
+export interface LangGraphOptions {
+  /** Default thread id. Default: `'main'`. */
+  thread?: string;
+  /** Custom checkpoint serializer used when `langgraph()` compiles an uncompiled graph. */
+  serde?: SerializerProtocol;
+}
+
+export interface OpenOptions {
+  /** Thread id. Default: the agent's default thread (`'main'`). */
+  thread?: string;
+  /** Abort signal forwarded to the run. Default: `ctx.invocation.cancelSignal`. */
+  signal?: AbortSignal;
+  /** Extra LangGraph run config (`recursionLimit`, `context`, `callbacks`, `configurable`, …). */
+  config?: RunnableConfig & Record<string, unknown>;
+}
+
 export interface AskOptions {
   /** Message id (`HumanMessage.id`). Default: `ctx.invocation.id`. */
   requestId?: string;
-  /** Thread id. Default: `'main'`. */
+  /** Thread id. Default: the agent's default thread (`'main'`). */
   thread?: string;
+  /** Extra LangGraph run config (`recursionLimit`, `context`, `callbacks`, `configurable`, …). */
+  config?: RunnableConfig & Record<string, unknown>;
+}
+
+type DbOrContext =
+  | restate.Database
+  | restate.DatabaseReader
+  | { readonly db: restate.Database | restate.DatabaseReader };
+
+type WriterOrContext = restate.Database | { readonly db: restate.Database };
+
+const dbOf = (target: DbOrContext): restate.Database | restate.DatabaseReader => ('db' in target ? target.db : target);
+
+const writerOf = (target: WriterOrContext): restate.Database => ('db' in target ? target.db : target);
+
+/** A scoped, Restate-wired LangGraph run session (`await using session = agent.open(ctx)`). */
+export interface LangGraphSession<App extends CompiledGraphLike = CompiledGraphLike> extends AsyncDisposable {
+  /** The compiled LangGraph app. */
+  readonly app: App;
+  /** Restate-wired LangGraph run config (`thread_id`, `ctx`, `durability: 'sync'`, `signal`, and step spans). */
+  readonly config: RunnableConfig & { durability: 'sync'; callbacks: BaseCallbackHandler[] };
+  /** Run one retry-safe turn on this session and return the text of the run's last message. */
+  ask(
+    message: string,
+    options?: { requestId?: string; config?: RunnableConfig & Record<string, unknown> },
+  ): Promise<string>;
+  /** Invoke the underlying graph with this session's config and Restate terminal error classification. */
+  invoke(
+    input: Parameters<App['invoke']>[0],
+    config?: RunnableConfig & Record<string, unknown>,
+  ): ReturnType<App['invoke']>;
+  /** Read the current state snapshot of this session's thread. */
+  getState(config?: RunnableConfig & Record<string, unknown>): Promise<StateSnapshot>;
+  /** Release the span handler's signal listener and close any open spans / keep-alive scopes. */
+  close(): Promise<void>;
+  [Symbol.asyncDispose](): Promise<void>;
+}
+
+/** A LangGraph agent configured once at module scope and used inside actor handlers and views. */
+export interface LangGraphAgent<App extends CompiledGraphLike = CompiledGraphLike> {
+  /** The compiled LangGraph app. */
+  readonly app: App;
+  /** Run one retry-safe turn on the graph and return the text of the run's last message. */
+  ask(ctx: restate.ActorContext, message: string, options?: AskOptions): Promise<string>;
+  /** Open a scoped, Restate-wired session for custom `invoke`/`stream` calls (`await using session = agent.open(ctx)`). */
+  open(ctx: restate.ActorContext, options?: OpenOptions): LangGraphSession<App>;
+  /** Read a thread's stored messages in a handler or view (`[]` for a thread never written). */
+  messages(target: DbOrContext, thread?: string): Promise<BaseMessage[]>;
+  /** Delete all stored checkpoints and pending writes for a thread. */
+  deleteThread(target: WriterOrContext, thread?: string): Promise<void>;
 }
 
 class SpanHandler extends BaseCallbackHandler {
@@ -161,21 +239,6 @@ class SpanHandler extends BaseCallbackHandler {
   }
 }
 
-/** Run config for a compiled graph: thread, actor context, sync durability, cancel signal, model keep-alive, and spans. */
-export function runConfig(
-  ctx: restate.ActorContext,
-  options?: { thread?: string; signal?: AbortSignal },
-): RunnableConfig & { durability: 'sync'; callbacks: BaseCallbackHandler[] } {
-  const signal = options?.signal ?? ctx.invocation.cancelSignal;
-  const configurable = { thread_id: options?.thread ?? 'main', [CONTEXT]: ctx };
-  return {
-    configurable,
-    durability: 'sync',
-    signal,
-    callbacks: [new SpanHandler(ctx, signal)],
-  };
-}
-
 /** Errors a retry would meet again, mapped to a `TerminalError` without provider text. */
 function terminalOf(error: unknown, llmErrors: ReadonlySet<unknown>): restate.TerminalError | undefined {
   if (error instanceof restate.TerminalError) return undefined;
@@ -225,47 +288,127 @@ function lastMessageText(msgs: BaseMessage[]): string {
   return reply.text;
 }
 
-/** Run one retry-safe turn on `app` and return the text of the run's last message. */
-export async function ask(
+function buildConfig(
   ctx: restate.ActorContext,
-  app: {
-    getState(config: RunnableConfig): Promise<StateSnapshot>;
-    invoke(input: { messages: BaseMessage[] } | null, config: RunnableConfig): Promise<{ messages: BaseMessage[] }>;
-  },
-  message: string,
-  options?: AskOptions,
-): Promise<string> {
-  const signal = ctx.invocation.cancelSignal;
-  const requestId = options?.requestId ?? ctx.invocation.id;
-  if (signal.aborted) throw signal.reason;
-  const config = runConfig(ctx, { thread: options?.thread, signal });
-  const handler = config.callbacks[0] as SpanHandler;
-  try {
-    const state = await app.getState(config);
-    if (signal.aborted) throw signal.reason;
-    const said = (state.values.messages ?? []) as BaseMessage[];
-    const at = said.findIndex((m) => m.getType() === 'human' && m.id === requestId);
-    const last = said.findLastIndex((m) => m.getType() === 'human');
-    if (at >= 0 && at === last && state.tasks.length > 0) {
-      return lastMessageText((await app.invoke(null, config)).messages);
-    }
-    if (at >= 0) {
-      const next = said.findIndex((m, i) => i > at && m.getType() === 'human');
-      const reply = next < 0 ? said.at(-1) : said[next - 1];
-      if (reply === undefined) throw new restate.TerminalError('graph stored no reply');
-      return reply.text;
-    }
-    const input = { messages: [...answersToOpenCalls(said), new HumanMessage({ id: requestId, content: message })] };
-    return lastMessageText((await app.invoke(input, config)).messages);
-  } catch (error) {
-    throw terminalOf(error, handler.llmErrors) ?? error;
-  } finally {
-    await handler.close();
-  }
+  handler: SpanHandler,
+  thread: string,
+  signal: AbortSignal,
+  extra?: RunnableConfig & Record<string, unknown>,
+): RunnableConfig & { durability: 'sync'; callbacks: BaseCallbackHandler[] } {
+  const extraCallbacks = Array.isArray(extra?.callbacks) ? (extra.callbacks as BaseCallbackHandler[]) : [];
+  return {
+    ...extra,
+    configurable: { ...extra?.configurable, thread_id: thread, [CONTEXT]: ctx },
+    durability: 'sync',
+    signal,
+    callbacks: [handler, ...extraCallbacks],
+  };
+}
+
+function isCompilable<App extends CompiledGraphLike>(value: App | CompilableGraph<App>): value is CompilableGraph<App> {
+  return typeof (value as CompilableGraph<App>).compile === 'function';
 }
 
 /** Read a thread's stored messages in a handler or a view; returns `[]` for a thread never written. */
-export async function messages(db: restate.Database | restate.DatabaseReader, thread = 'main'): Promise<BaseMessage[]> {
-  const tuple = await new SqlCheckpointSaver(db).getTuple({ configurable: { thread_id: thread } });
+export async function messages(target: DbOrContext, thread = 'main'): Promise<BaseMessage[]> {
+  const tuple = await new SqlCheckpointSaver(dbOf(target)).getTuple({ configurable: { thread_id: thread } });
   return (tuple?.checkpoint.channel_values.messages as BaseMessage[] | undefined) ?? [];
+}
+
+/** Configure a LangGraph agent once at module scope for use in Restate actor handlers and views. */
+export function langgraph<App extends CompiledGraphLike = CompiledGraphLike>(
+  graphOrApp: App | CompilableGraph<App>,
+  options?: LangGraphOptions,
+): LangGraphAgent<App> {
+  const defaultThread = options?.thread ?? 'main';
+  const app: App = isCompilable(graphOrApp)
+    ? graphOrApp.compile({ checkpointer: new SqlCheckpointSaver(undefined, options?.serde) })
+    : graphOrApp;
+
+  function open(ctx: restate.ActorContext, openOptions?: OpenOptions): LangGraphSession<App> {
+    const thread = openOptions?.thread ?? defaultThread;
+    const signal = openOptions?.signal ?? ctx.invocation.cancelSignal;
+    const handler = new SpanHandler(ctx, signal);
+    const baseConfig = buildConfig(ctx, handler, thread, signal, openOptions?.config);
+
+    const mergeExtra = (extra?: RunnableConfig & Record<string, unknown>) =>
+      extra === undefined
+        ? baseConfig
+        : buildConfig(ctx, handler, thread, signal, {
+            ...openOptions?.config,
+            ...extra,
+            configurable: { ...openOptions?.config?.configurable, ...extra.configurable },
+            callbacks: [
+              ...(Array.isArray(openOptions?.config?.callbacks) ? openOptions.config.callbacks : []),
+              ...(Array.isArray(extra.callbacks) ? extra.callbacks : []),
+            ],
+          });
+
+    const invoke = (async (
+      input: Parameters<App['invoke']>[0],
+      extra?: RunnableConfig & Record<string, unknown>,
+    ): Promise<Awaited<ReturnType<App['invoke']>>> => {
+      try {
+        return (await app.invoke(input, mergeExtra(extra))) as Awaited<ReturnType<App['invoke']>>;
+      } catch (error) {
+        throw terminalOf(error, handler.llmErrors) ?? error;
+      }
+    }) as LangGraphSession<App>['invoke'];
+
+    const askInSession = async (
+      message: string,
+      askOpts?: { requestId?: string; config?: RunnableConfig & Record<string, unknown> },
+    ): Promise<string> => {
+      const requestId = askOpts?.requestId ?? ctx.invocation.id;
+      if (signal.aborted) throw signal.reason;
+      const runCfg = mergeExtra(askOpts?.config);
+      try {
+        const state = await app.getState(runCfg);
+        if (signal.aborted) throw signal.reason;
+        const said = (state.values.messages ?? []) as BaseMessage[];
+        const at = said.findIndex((m) => m.getType() === 'human' && m.id === requestId);
+        const last = said.findLastIndex((m) => m.getType() === 'human');
+        if (at >= 0 && at === last && state.tasks.length > 0) {
+          const result = (await app.invoke(null, runCfg)) as { messages: BaseMessage[] };
+          return lastMessageText(result.messages);
+        }
+        if (at >= 0) {
+          const next = said.findIndex((m, i) => i > at && m.getType() === 'human');
+          const reply = next < 0 ? said.at(-1) : said[next - 1];
+          if (reply === undefined) throw new restate.TerminalError('graph stored no reply');
+          return reply.text;
+        }
+        const input = {
+          messages: [...answersToOpenCalls(said), new HumanMessage({ id: requestId, content: message })],
+        };
+        const result = (await app.invoke(input, runCfg)) as { messages: BaseMessage[] };
+        return lastMessageText(result.messages);
+      } catch (error) {
+        throw terminalOf(error, handler.llmErrors) ?? error;
+      }
+    };
+
+    const close = () => handler.close();
+
+    return {
+      app,
+      config: baseConfig,
+      ask: askInSession,
+      invoke,
+      getState: (extra) => app.getState(mergeExtra(extra)),
+      close,
+      [Symbol.asyncDispose]: close,
+    };
+  }
+
+  return {
+    app,
+    open,
+    async ask(ctx, message, askOptions) {
+      await using session = open(ctx, { thread: askOptions?.thread, config: askOptions?.config });
+      return await session.ask(message, { requestId: askOptions?.requestId });
+    },
+    messages: (target, thread = defaultThread) => messages(target, thread),
+    deleteThread: (target, thread = defaultThread) => new SqlCheckpointSaver(writerOf(target)).deleteThread(thread),
+  };
 }

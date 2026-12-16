@@ -87,13 +87,14 @@ with its callee's outcome. Send options do not take `cancelSignal`.
 
 ### `@restatedev/agents/langgraph`
 
-| Export               | Signature                                                                                           | Purpose                                                                                                                |
-| -------------------- | --------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `SqlCheckpointSaver` | `new SqlCheckpointSaver(db?: Database \| DatabaseReader, serde?)`                                   | LangGraph checkpointer (`getTuple`, `list`, `put`, `putWrites`, `deleteThread`) backed by `ctx.db`.                    |
-| `ask`                | `(ctx, app, message: string, options?: { requestId?: string; thread?: string }) => Promise<string>` | Run or resume a compiled LangGraph app, keeping model requests alive.                                                  |
-| `messages`           | `(db: Database \| DatabaseReader, thread = 'main') => Promise<BaseMessage[]>`                       | Read latest checkpoint's `messages` channel (safe in **both handlers and views**).                                     |
-| `runConfig`          | `(ctx, options?: { thread?: string; signal?: AbortSignal }) => RunnableConfig`                      | Build a `durability: 'sync'` config carrying `ctx`, `thread_id`, `signal` (default `cancelSignal`), and `SpanHandler`. |
-| `actorContext`       | `(config?) => ActorContext`                                                                         | Retrieve `ctx` inside tools/nodes; throws immediately if `config.signal?.aborted`.                                     |
+| Export               | Signature                                                                                                       | Purpose                                                                                                                           |
+| -------------------- | --------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `langgraph`          | `(graphOrApp, options?: { thread?, serde? }) => LangGraphAgent`                                                 | Configure a LangGraph agent once at module scope (auto-compiling uncompiled graphs with `SqlCheckpointSaver`).                    |
+| `actorContext`       | `(config?) => ActorContext`                                                                                     | Retrieve `ctx` inside tools/nodes; throws immediately if `config.signal?.aborted`.                                                |
+| `messages`           | `(target: Database \| DatabaseReader \| { db }, thread = 'main') => Promise<BaseMessage[]>`                     | Read latest checkpoint's `messages` channel (safe in **both handlers and views**).                                                |
+| `SqlCheckpointSaver` | `new SqlCheckpointSaver(db?: Database \| DatabaseReader, serde?)`                                               | LangGraph checkpointer (`getTuple`, `list`, `put`, `putWrites`, `deleteThread`) backed by `ctx.db` (e.g. for `createReactAgent`). |
+| `LangGraphAgent`     | `{ app, ask(ctx, message, opts?), open(ctx, opts?), messages(target, thread?), deleteThread(target, thread?) }` | Configured LangGraph agent handle returned by `langgraph()`.                                                                      |
+| `LangGraphSession`   | `AsyncDisposable & { app, config, ask(message, opts?), invoke(input, config?), getState(config?), close() }`    | Scoped Restate-wired LangGraph session (`await using session = agent.open(ctx)`).                                                 |
 
 ### `@restatedev/agents/opencode`
 

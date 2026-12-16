@@ -29,7 +29,7 @@ const ctxOf = (config?: { configurable?: object }) =>
  */
 export function actorContext(config?: { configurable?: object; signal?: AbortSignal }): ActorContext {
   const ctx = ctxOf(config);
-  if (!ctx) throw new Error('actorContext: no actor context in config; run through ask() or runConfig()');
+  if (!ctx) throw new Error('actorContext: no actor context in config; run through langgraph()');
   if (config?.signal?.aborted) throw config.signal.reason ?? new Error('Aborted');
   return ctx;
 }
@@ -236,6 +236,7 @@ export class SqlCheckpointSaver extends BaseCheckpointSaver {
   }
 
   async put(config: RunnableConfig, checkpoint: Checkpoint, metadata: CheckpointMetadata): Promise<RunnableConfig> {
+    if (config.signal?.aborted) throw config.signal.reason ?? new Error('Aborted');
     if (!config.configurable) throw new Error('Empty configuration supplied.');
     const {
       thread_id: threadId,
@@ -267,6 +268,7 @@ export class SqlCheckpointSaver extends BaseCheckpointSaver {
   }
 
   async putWrites(config: RunnableConfig, writes: PendingWrite[], taskId: string, taskPath?: string): Promise<void> {
+    if (config.signal?.aborted) throw config.signal.reason ?? new Error('Aborted');
     if (!config.configurable) throw new Error('Empty configuration supplied.');
     const { thread_id: threadId, checkpoint_ns: checkpointNs = '', checkpoint_id: checkpointId } = config.configurable;
     if (!threadId) throw new Error('Missing thread_id field in config.configurable.');

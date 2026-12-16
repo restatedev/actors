@@ -11,7 +11,7 @@ import { contentText, type Message } from '@earendil-works/pi-ai';
 import { createModels } from '@earendil-works/pi-ai/models';
 import { int, obj, str } from '@earendil-works/pi-schema';
 import { defineTool } from '@earendil-works/pi-durable';
-import { ask, messages, actorContext, SqlCheckpointSaver } from '@restatedev/agents/langgraph';
+import { actorContext, langgraph, messages } from '@restatedev/agents/langgraph';
 import {
   ask as ocAsk,
   messages as ocMessages,
@@ -111,20 +111,21 @@ class QuietTeller extends CountingTeller {
   }
 }
 
-const appOf = (model: Teller) => {
+const agentOf = (model: Teller) => {
   const tools = [langgraphTransfer];
   const bound = model.bindTools(tools);
-  return new StateGraph(MessagesAnnotation)
-    .addNode('model', async ({ messages: thread }) => ({ messages: [await bound.invoke(thread)] }))
-    .addNode('tools', new ToolNode(tools))
-    .addEdge('__start__', 'model')
-    .addConditionalEdges('model', toolsCondition)
-    .addEdge('tools', 'model')
-    .compile({ checkpointer: new SqlCheckpointSaver() });
+  return langgraph(
+    new StateGraph(MessagesAnnotation)
+      .addNode('model', async ({ messages: thread }) => ({ messages: [await bound.invoke(thread)] }))
+      .addNode('tools', new ToolNode(tools))
+      .addEdge('__start__', 'model')
+      .addConditionalEdges('model', toolsCondition)
+      .addEdge('tools', 'model'),
+  );
 };
 
 const history = async (ctx: restate.ViewContext) =>
-  (await messages(ctx.db)).flatMap((m) => {
+  (await messages(ctx)).flatMap((m) => {
     if (HumanMessage.isInstance(m)) return [{ role: 'user', text: m.text }];
     if (!AIMessage.isInstance(m)) return [];
     const rows = (m.tool_calls ?? []).map((call) => ({ role: 'tool call', text: call.name }));
@@ -137,9 +138,9 @@ describe("LangGraph's teller (packages/examples/docs/langgraph-teller.ts)", () =
 
   it('chatWithId, asked twice under one id by two invocations: one answer, one model turn, one transfer', async () => {
     const model = new CountingTeller({});
-    const app = appOf(model);
+    const agent = agentOf(model);
     const chatWithId = (ctx: restate.ActorContext, { id, message }: { id: string; message: string }) =>
-      ask(ctx, app, message, { requestId: id });
+      agent.ask(ctx, message, { requestId: id });
     const { actor, calls } = bankDyingIn(bank, []);
     const first = await actor.run('inv1', (ctx) => chatWithId(ctx, ORDER)).result;
     const second = await actor.run('inv2', (ctx) => chatWithId(ctx, ORDER)).result;
@@ -156,10 +157,10 @@ describe("LangGraph's teller (packages/examples/docs/langgraph-teller.ts)", () =
   });
 
   it('history: a row per tool call where the model said nothing, no empty rows, and no tool results', async () => {
-    const app = appOf(new QuietTeller({}));
+    const agent = agentOf(new QuietTeller({}));
     const { actor } = bankDyingIn(bank, []);
-    await actor.run('inv1', (ctx) => ask(ctx, app, 'Please move 5 from 1 to 2')).result;
-    const kept = await actor.read(async (ctx) => (await messages(ctx.db)).map((m) => [m.getType(), m.text]));
+    await actor.run('inv1', (ctx) => agent.ask(ctx, 'Please move 5 from 1 to 2')).result;
+    const kept = await actor.read(async (ctx) => (await agent.messages(ctx)).map((m) => [m.getType(), m.text]));
     expect(kept).toEqual([
       ['human', 'Please move 5 from 1 to 2'],
       ['ai', ''],
@@ -435,13 +436,14 @@ describe('basic agent examples (packages/examples/basic/{pi,langgraph,opencode}.
   it('LangGraph: book_room calls bookings with key and toolCall.id, and history reads in a view', async () => {
     const tools = [langgraphBookRoomTool()];
     const modelWithTools = new BookingModel({}).bindTools(tools);
-    const agent = new StateGraph(MessagesAnnotation)
-      .addNode('model', async (state) => ({ messages: [await modelWithTools.invoke(state.messages)] }))
-      .addNode('tools', new ToolNode(tools))
-      .addEdge('__start__', 'model')
-      .addConditionalEdges('model', toolsCondition)
-      .addEdge('tools', 'model')
-      .compile({ checkpointer: new SqlCheckpointSaver() });
+    const agent = langgraph(
+      new StateGraph(MessagesAnnotation)
+        .addNode('model', async (state) => ({ messages: [await modelWithTools.invoke(state.messages)] }))
+        .addNode('tools', new ToolNode(tools))
+        .addEdge('__start__', 'model')
+        .addConditionalEdges('model', toolsCondition)
+        .addEdge('tools', 'model'),
+    );
     const calls: Call[] = [];
     const actor = actorOf(
       assistant,
@@ -451,12 +453,12 @@ describe('basic agent examples (packages/examples/basic/{pi,langgraph,opencode}.
       },
       'alice',
     );
-    const answer = await actor.run('inv1', (ctx) => ask(ctx, agent, 'Book room A on 2026-12-18 at 14:00')).result;
+    const answer = await actor.run('inv1', (ctx) => agent.ask(ctx, 'Book room A on 2026-12-18 at 14:00')).result;
     expect(answer).toBe(confirmation);
     expect(calls).toEqual([
       { service: 'bookings', method: 'book', key: 'office', parameter: booking, idempotencyKey: 'alice:call_book_1' },
     ]);
-    const rows = await actor.read(async (ctx) => formatLangGraphHistory(await messages(ctx.db)));
+    const rows = await actor.read(async (ctx) => formatLangGraphHistory(await agent.messages(ctx)));
     expect(rows).toEqual([
       { role: 'user', text: 'Book room A on 2026-12-18 at 14:00' },
       { role: 'tool call', text: 'book_room' },

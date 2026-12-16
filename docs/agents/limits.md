@@ -73,7 +73,8 @@ for the limits that have one.
 
 - **A thread's storage grows with the full state of every step.** Like `@langchain/langgraph-checkpoint-sqlite`,
   `SqlCheckpointSaver` retains every checkpoint with its complete state, so storage grows with thread length. Today:
-  call `new SqlCheckpointSaver(ctx.db).deleteThread(threadId)` when a thread is no longer needed.
+  call `agent.deleteThread(ctx, threadId?)` (or `new SqlCheckpointSaver(ctx.db).deleteThread(threadId)`) when a thread
+  is no longer needed.
 - **A graph that removes the request's human message asks it again on retry** (T-21). `ask` detects a retry by looking
   for a message whose id matches the request id. Today: keep that message in the graph state throughout the run.
 - **A randomly generated request id turns a retry into a second turn** (T-3, T-21). The retry does not find the first
@@ -83,7 +84,7 @@ for the limits that have one.
   the request id of a turn that was cancelled or left by an invocation never retried, after another message has been
   added, returns the last message before that later message: either the user message itself (if stopped during a
   model request) or the synthetic error answer to its open tool call. Today: when such an id may come back, read the
-  thread with `messages(ctx.db)` and
+  thread with `agent.messages(ctx)` (or `messages(ctx)`) and
   check for an AI reply after the request message.
 - **A node that appends a `HumanMessage` is mistaken for the end of the turn** (T-21). Because `ask` delimits turns by
   human messages, a graph that appends a `HumanMessage` mid-run and crashes after it will not resume on retry; `ask`

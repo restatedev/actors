@@ -24,7 +24,7 @@ flowchart TB
 
 - In pi and OpenCode, `messages` opens the framework's storage and runs its migrations, which a view's read-only
   database refuses. Call `messages` in a handler, which waits while a turn on that key runs or is suspended.
-- In LangGraph, `messages(ctx.db)` reads the thread's latest checkpoint without writing, so it works in a view beside a
+- In LangGraph, `agent.messages(ctx)` (or `messages(ctx)`) reads the thread's latest checkpoint without writing, so it works in a view beside a
   running turn. Because each step commits before the next starts, a view sees tool calls and their results as they land.
 - To show progress for a running pi or OpenCode turn, record what you need in your own table from the handler and read
   that table in a view ([turns](turns.md#what-a-turn-is)).
@@ -66,7 +66,7 @@ the conversation retains all intermediate steps.
 - **pi** retains the agent configuration a conversation was created with and compacts long conversations by sending a
   summarization request to the model ([pi](../integrations/pi.md#the-agent-of-a-conversation), [limits](limits.md#pi)).
 - **LangGraph** retains every checkpoint with its full state, so a thread grows with its step count. Call
-  `new SqlCheckpointSaver(ctx.db).deleteThread(thread)` when a thread is no longer needed. Trim what the model sees
+  `agent.deleteThread(ctx, thread?)` when a thread is no longer needed. Trim what the model sees
   inside your model node, and keep the turn's human message in the state so `ask` can find the turn
   ([limits](limits.md#langgraph)).
 - **OpenCode** makes one extra background model request on a session's first turn to generate its title; that request
