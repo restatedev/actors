@@ -1,6 +1,6 @@
 ---
 name: restate-agents
-description: How to run an agent framework on a Restate actor with @restatedev/agents, here pi as src/09_pi.ts does (ask, messages, pi tools that call other actors, stopping a turn). Use it before writing or changing an assistant handler, a pi tool, or any code that imports @restatedev/agents.
+description: How to run an agent framework on a Restate actor with @restatedev/agents, here pi as src/09_pi.ts does (ask, transcript, pi tools that call other actors, stopping a turn). Use it before writing or changing an assistant handler, a pi tool, or any code that imports @restatedev/agents.
 ---
 
 # Agents on actors (pi)
