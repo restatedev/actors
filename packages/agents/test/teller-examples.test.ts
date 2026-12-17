@@ -180,7 +180,7 @@ describe("LangGraph's teller (packages/examples/docs/langgraph-teller.ts)", () =
 const opencodeTransferPlugin: Plugin.Plugin = {
   id: 'teller.tools',
   async setup(plugin) {
-    const reg = await plugin.tool.transform((editor) => {
+    const registration = await plugin.tool.transform((editor) => {
       for (const { id } of editor.list()) editor.remove(id);
       editor.add({
         name: 'transfer',
@@ -194,7 +194,7 @@ const opencodeTransferPlugin: Plugin.Plugin = {
         },
       });
     });
-    return () => reg.dispose();
+    return () => registration.dispose();
   },
 };
 

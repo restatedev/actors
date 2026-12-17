@@ -28,13 +28,15 @@ Run Restate from its actor image and register the service as shown in [your firs
 
 ## The model's key
 
-OpenCode reads provider credentials from the configuration you pass, expanding `{env:...}` placeholders from the
-environment of the actor process rather than from Restate. Set `OPENAI_API_KEY` (or your provider's variable) when
-starting the service:
+OpenCode reads a provider's key from the environment of the process that serves the actor, not from Restate: each
+provider reads its own variable, `OPENAI_API_KEY` for `openai`. Set it when starting the service:
 
 ```sh
 OPENAI_API_KEY=… node docs/opencode-teller.ts    # from packages/examples
 ```
+
+Use `config.provider.<id>.options` only to change how a provider is reached: a base URL, or a key under a variable of
+another name (`apiKey: '{env:MY_OPENAI_KEY}'`). A `{env:NAME}` whose variable is not set gives an empty key.
 
 An invalid key fails the model request with an HTTP 401 refusal; OpenCode ends the turn as failed and `ask` rejects
 with a `TerminalError` (`unanswered: failed`) that Restate does not retry. The provider's error message is recorded on
@@ -48,10 +50,7 @@ Configure the agent once at module scope with `opencode(...)`:
 
 ```ts
 const agent = opencode({
-  config: {
-    default_agent: 'build',
-    provider: { openai: { options: { apiKey: '{env:OPENAI_API_KEY}' } } },
-  },
+  config: { default_agent: 'build' },
   model: { providerID: 'openai', id: 'gpt-6-sol' },
   agent: 'build',
   plugins: [transfer],
@@ -170,7 +169,7 @@ Register OpenCode tools through static plugins (`plugins: [transfer]`) using `re
 const transfer: Plugin.Plugin = {
   id: 'teller.tools',
   async setup(plugin) {
-    const reg = await plugin.tool.transform((editor) => {
+    const registration = await plugin.tool.transform((editor) => {
       // Remove OpenCode's built-in tools; expose only `transfer`.
       for (const { id } of editor.list()) editor.remove(id);
       editor.add({
@@ -186,7 +185,7 @@ const transfer: Plugin.Plugin = {
         },
       });
     });
-    return () => reg.dispose();
+    return () => registration.dispose();
   },
 };
 ```
