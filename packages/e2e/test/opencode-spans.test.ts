@@ -9,7 +9,22 @@ import { opencode } from '@restatedev/agents/opencode';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { CONTINUE, MODEL, script, scriptedFetch, scriptedPlugin, textOf } from '../../agents/test/fakes/opencode.ts';
-import { attach, type Event, events, held, outcomes, resolveAwakeable, send, serve, skip, until } from './restate.ts';
+import {
+  attach,
+  call,
+  type Event,
+  events,
+  gate,
+  held,
+  isWaiting,
+  open,
+  outcomes,
+  resolveAwakeable,
+  send,
+  serve,
+  skip,
+  until,
+} from './restate.ts';
 
 const FAILS = 'the scripted model rejects this request (400 Bad Request)';
 const bySku = z.object({ sku: z.string() });
@@ -61,6 +76,10 @@ function toolsOf(ctx: restate.ActorContext): Plugin.Plugin {
           await ctx.db.execute('INSERT INTO notes (sku) VALUES (?)', [sku]);
           return { content: `noted ${sku}` };
         });
+        add('gated', 'Waits for the test.', async () => {
+          await ctx.working(() => gate(`oc-tool/${ctx.key}`));
+          return { content: 'opened' };
+        });
         add('broken', 'Always fails.', async () => {
           throw new Error('the tool broke');
         });
@@ -89,9 +108,14 @@ const openCodeSpans = restate.actor({
     chat: async (ctx: restate.ActorContext, message: string) => {
       script.response = 'streams';
       script.lead = undefined;
-      script.reply = ({ prompt }) => {
+      script.reply = async ({ prompt }) => {
         const mode = textOf(prompt.find((m) => m.role === 'user') ?? prompt.at(-1)!);
         const toolResults = prompt.filter((m) => m.role === 'tool').length;
+        // `gated <key>`: the first model request waits for the test, then the tool `gated` does.
+        if (mode.startsWith('gated ') && toolResults === 0) {
+          await gate(`oc-model/${mode.slice(6)}`);
+          return toolCall('gated');
+        }
         if (mode === 'fail') {
           throw new APICallError({
             message: FAILS,
@@ -110,6 +134,10 @@ const openCodeSpans = restate.actor({
       return spanAgent.ask(ctx, message);
     },
     history: async (ctx: restate.ActorContext) => (await spanAgent.messages(ctx)).map((m) => m.type),
+    transcript: async (ctx: restate.ActorContext) => spanAgent.transcript(ctx),
+  },
+  views: {
+    transcriptView: async (ctx: restate.ViewContext) => spanAgent.transcript(ctx),
   },
 });
 
@@ -225,5 +253,34 @@ describe.skipIf(skip)("the spans of an OpenCode turn in Restate's record, agains
       status: 200,
       body: expect.arrayContaining(['synthetic']),
     });
+  }, 30_000);
+
+  it('[T-49][T-7][T-44] a view reads the session at once while a turn waits in its model request, then in its tool, and after it', async () => {
+    expect(await call('OpenCodeSpans/flight/transcriptView')).toMatchObject({ status: 200, body: [] });
+    const id = await send('OpenCodeSpans/flight/chat', 'gated flight');
+    await until('the model request', () => isWaiting('oc-model/flight'));
+    expect(await call('OpenCodeSpans/flight/transcriptView')).toMatchObject({
+      status: 200,
+      body: [{ role: 'user', text: 'gated flight' }],
+    });
+    open('oc-model/flight');
+    await until('the tool', () => isWaiting('oc-tool/flight'));
+    expect(await call('OpenCodeSpans/flight/transcriptView')).toMatchObject({
+      status: 200,
+      body: [
+        { role: 'user', text: 'gated flight' },
+        { role: 'tool call', text: 'gated' },
+      ],
+    });
+    open('oc-tool/flight');
+    expect(await attach(id)).toMatchObject({ status: 200, body: 'answered after 1 tool results' });
+    expect(await outcomes(id)).toEqual(['returned']);
+    const done = (await call('OpenCodeSpans/flight/transcript')).body;
+    expect(done).toEqual([
+      { role: 'user', text: 'gated flight' },
+      { role: 'tool call', text: 'gated' },
+      { role: 'assistant', text: 'answered after 1 tool results' },
+    ]);
+    expect(await call('OpenCodeSpans/flight/transcriptView')).toMatchObject({ status: 200, body: done });
   }, 30_000);
 });

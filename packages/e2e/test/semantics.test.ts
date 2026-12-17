@@ -9,7 +9,7 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as restate from '@restatedev/actors';
-import { database } from '@restatedev/actors/internal';
+import { database, withSessionWrites } from '@restatedev/actors/internal';
 import {
   admin,
   attach,
@@ -43,6 +43,14 @@ const see = (key: string, what: Record<string, unknown>) => {
   list.push(what);
   seen.set(key, list);
 };
+
+/** The key's tables and indexes, and the rows of `t`, in order. */
+const tablesAndRows = async (db: restate.DatabaseReader) => ({
+  tables: (await db.values("SELECT name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY name")).map(
+    (r) => r[0],
+  ),
+  rows: (await db.values('SELECT v FROM t ORDER BY v')).map((r) => r[0]),
+});
 
 /** The calls a handler started and left, neither awaited nor caught, by key: a test looks at them afterwards. */
 const left = new Map<string, Promise<unknown>>();
@@ -384,6 +392,11 @@ const sem = restate.actor({
     },
     /** Takes a number. */
     number: async (_ctx: restate.ActorContext, n: number) => n,
+    /** Adds a row, and answers the key's tables and rows as stored. */
+    put: async (ctx: restate.ActorContext, v: string) => {
+      await ctx.db.execute('INSERT INTO t VALUES (?)', [v]);
+      return tablesAndRows(ctx.db);
+    },
     /** Whose key and invocation `restate.ctx` names, before and after a gate the test holds. */
     ambient: async (ctx: restate.ActorContext) => {
       const before = `${restate.ctx.key}/${restate.ctx.invocation.id}`;
@@ -393,6 +406,26 @@ const sem = restate.actor({
     },
   },
   views: {
+    /** Rebuilds `t` in its session (as a framework's migration would), then reads it; a write after fails. */
+    scratch: async (ctx: restate.ViewContext) => {
+      await withSessionWrites(ctx.db, async (db) => {
+        await db.transaction(async (tx) => {
+          await tx.execute('CREATE TABLE t2 (v TEXT NOT NULL) STRICT');
+          await tx.execute('INSERT INTO t2 SELECT v FROM t');
+          await tx.execute('DROP TABLE t');
+          await tx.execute('ALTER TABLE t2 RENAME TO t');
+          await tx.execute('CREATE INDEX t_v ON t (v)');
+          await tx.execute("INSERT INTO t VALUES ('scratch')");
+          await tx.execute('UPDATE t SET v = upper(v)');
+        });
+        await db.execute('CREATE TABLE IF NOT EXISTS migration (id TEXT PRIMARY KEY)');
+      });
+      return {
+        ...(await tablesAndRows(ctx.db)),
+        write: await said(() => ctx.db.query("INSERT INTO t VALUES ('after')")),
+      };
+    },
+    tablesAndRows: async (ctx: restate.ViewContext) => tablesAndRows(ctx.db),
     rows: async (ctx: restate.ViewContext) => (await ctx.db.values('SELECT v FROM t')).map((r) => r[0]),
     writes: async (ctx: restate.ViewContext) => ctx.db.query("INSERT INTO t VALUES ('view') RETURNING v"),
     ambientKey: async () => restate.ctx.key,
@@ -472,6 +505,24 @@ describe.skipIf(skip)('the semantics of an actor handler, against a Restate serv
       expect(written.status).toBe(500);
       expect(written.text).toMatch(/query_only|readonly|read-only/i);
       expect(await rows('v-new')).toEqual([]);
+    });
+  });
+
+  describe('writes a view keeps in its session (withSessionWrites)', () => {
+    it('[S-47] a view rebuilds a table in its session and reads it; Restate stores nothing of it; a handler and a view find the key as it was', async () => {
+      expect(await call('Sem/v1/put', 'one')).toMatchObject({ status: 200, body: { tables: ['t'], rows: ['one'] } });
+      // The database is in system-scoped state, which the admin API's `state` table does not list: what is stored is
+      // read back through a handler and a view. A view's write of state would fail the view ("a view writes no state").
+      expect(await call('Sem/v1/scratch')).toMatchObject({
+        status: 200,
+        body: { tables: ['migration', 't', 't_v'], rows: ['ONE', 'SCRATCH'], write: 'TerminalError' },
+      });
+      expect(await call('Sem/v1/tablesAndRows')).toMatchObject({ status: 200, body: { tables: ['t'], rows: ['one'] } });
+      // A handler in the same process: the stored table, which takes a row as before.
+      expect(await call('Sem/v1/put', 'two')).toMatchObject({
+        status: 200,
+        body: { tables: ['t'], rows: ['one', 'two'] },
+      });
     });
   });
 
