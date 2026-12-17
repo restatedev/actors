@@ -15,11 +15,11 @@ The rules that matter most here:
 
 1. A retry runs the handler again from its first line against what `ctx.db` committed: make it safe to run again by
    writing under a stable id (`ctx.invocation.id`, the key, or the input). The board's handlers check that the task
-   is still running and run by the caller, so a call made again finds nothing to do.
+   is still running and run by the sender, so a message delivered again finds nothing to do.
 2. A pi tool keys each call by `${restate.ctx.key}:${callId}`; a handler's own calls and sends use
    `ctx.invocation.id`.
-3. Agents call the board; the board starts agents with `tx.send`, never a call. Never let a callee call back into a
-   key that waits on it.
+3. Agents send the board their results, and the board starts agents with `tx.send`: neither calls the other. Never
+   let a callee call back into a key that waits on it.
 4. Slow work of your own (a sandbox command, a copy) goes in `ctx.working`. An actor has no `ctx.run`, `ctx.sleep`
    or key/value state.
 5. Every file an agent touches goes through `Sandbox` in `src/sandbox.ts`, so that Modal sandboxes can replace the
@@ -42,5 +42,7 @@ The model is scripted (`src/scripted/model.ts`): its turns are worked out from t
 so far, so a change to a tool's arguments or result needs the same change there. Never commit model API keys: they
 come from the environment.
 
-Run it with Node 24 as `README.md` says (`npm run swarm`, `npm run dashboard`, Restate in Docker,
-`npm run register`), and check types with `npm run typecheck`.
+Run it with Node 24 as `README.md` says (`npm run board` and `npm run swarm`, two deployments, `npm run dashboard`,
+Restate in Docker, `npm run register`), and check types with `npm run typecheck`. The board's handlers (`board.ts`) read
+and write only the rows of the tasks they change, through the `deps` table and its index on `dep`: keep it so, since
+every task's start and end goes through the one key.

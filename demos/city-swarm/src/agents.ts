@@ -8,11 +8,23 @@ import * as restate from '@restatedev/actors';
 import { pi, type PiAgent } from '@restatedev/agents/pi';
 import type { ToolRegistration } from '@earendil-works/pi-durable';
 import { z } from 'zod';
-import { board, options, type TaskMessage } from './board.ts';
+import type { TaskMessage } from './board.ts';
+import { options } from './options.ts';
 import type { Role } from './spec.ts';
 import { sandboxFor } from './sandbox.ts';
 import { scriptedModels } from './scripted/model.ts';
-import { deploy, place, postTasks, readFile, runCommand, submit, verdict, writeFile } from './tools.ts';
+import {
+  board,
+  deploy,
+  FINISHED,
+  place,
+  postTasks,
+  readFile,
+  runCommand,
+  submit,
+  verdict,
+  writeFile,
+} from './tools.ts';
 import { trace } from './trace.ts';
 
 /**
@@ -83,13 +95,16 @@ function agentActor(role: Exclude<Role, 'person'>, agent: PiAgent) {
           } finally {
             turns.delete(ctx.key);
           }
-          // A turn that ended without finishing its task: the board marks it failed rather than wait for it. A send,
-          // not a call: the agent has nothing to wait for, and hundreds of agents end their turns at once.
-          ctx.send(board, task.run, { idempotencyKey: `${ctx.invocation.id}:settle` }).settle({
-            id: task.id,
-            agent: ctx.key,
-            answer,
-          });
+          // A turn that ended without finishing its task (its tools mark the task they finish): the board marks the task
+          // failed rather than wait for it. A turn that finished it sends nothing more, so its result, sent earlier,
+          // is all the board hears from it.
+          if ((await ctx.invocation.storage.get<string>(FINISHED)) !== task.id) {
+            ctx.send(board, task.run, { idempotencyKey: `${ctx.invocation.id}:settle` }).settle({
+              id: task.id,
+              agent: ctx.key,
+              answer,
+            });
+          }
           return answer;
         },
       },

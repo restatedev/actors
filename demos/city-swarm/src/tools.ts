@@ -1,17 +1,25 @@
 /**
- * The agents' tools. Each works in the sandbox of the agent that calls it (`sandboxFor(run, ctx.key)`), and each
- * call to the board is keyed by `${ctx.key}:${callId}`: the same in every attempt that runs or resumes the call.
+ * The agents' tools. Each works in the sandbox of the agent that calls it (`sandboxFor(run, ctx.key)`). The tools that
+ * finish a task send the board its result and wait for nothing: the board, in a process of its own, takes the messages
+ * one at a time. Each send is keyed by `${ctx.key}:${callId}`, the same in every attempt that runs the call again, so
+ * Restate drops a repeat.
  */
 import { cp, mkdir } from 'node:fs/promises';
 import { defineTool } from '@earendil-works/pi-durable';
 import { arr, bool, int, obj, oneOf, opt, str } from '@earendil-works/pi-schema';
 import * as restate from '@restatedev/actors';
-import { board } from './board.ts';
+import type { board as boardDefinition } from './board.ts';
 import { sandboxFor, site, volume } from './sandbox.ts';
 import { ROLES } from './spec.ts';
 import { trace } from './trace.ts';
 
 const text = (t: string) => ({ output: [{ type: 'text' as const, text: t }] });
+
+/** The board, served by another process (`board-main.ts`): named and typed here, its code not loaded. */
+export const board = restate.remote.object<typeof boardDefinition>('board');
+
+/** The invocation storage entry that holds the task the turn finished: then its end sends no `settle` (`agents.ts`). */
+export const FINISHED = 'finished';
 
 /** A run's id is the first part of every agent key: `<run>:<agent>`. */
 export const runOf = (key: string) => key.slice(0, key.indexOf(':'));
@@ -31,6 +39,16 @@ function here() {
       return sandboxFor(run, ctx.key);
     },
   };
+}
+
+/**
+ * The board, to finish `task` with: marks the turn as one that finished its task (before the send, so that a send made
+ * is always marked; a retry of the call marks and sends again, and Restate drops the repeated send).
+ */
+function finishing(task: string, callId: string) {
+  const { ctx, run } = here();
+  ctx.invocation.storage.set(FINISHED, task);
+  return ctx.send(board, run, { idempotencyKey: `${ctx.key}:${callId}` });
 }
 
 export const writeFile = defineTool({
@@ -113,11 +131,10 @@ export const submit = defineTool({
   parameters: obj({ task: str(), files: arr(str()), summary: str() }),
   replay: 'safe',
   execute: async ({ task, files, summary }, { callId }) => {
-    const { ctx, run, box } = here();
+    const { ctx, box } = here();
     await ctx.working(() => box.push(files));
-    const options = { idempotencyKey: `${ctx.key}:${callId}` };
-    const answer = await ctx.rpc(board, run, options).complete({ id: task, agent: ctx.key, summary });
-    return text(`${task}: ${answer}`);
+    finishing(task, callId).complete({ id: task, agent: ctx.key, summary });
+    return text(`${task}: submitted, ${files.length} files on the volume`);
   },
 });
 
@@ -129,11 +146,11 @@ export const verdict = defineTool({
   parameters: obj({ task: str(), approve: bool(), notes: str(), at: opt(obj({ x: int(), y: int() })) }),
   replay: 'safe',
   execute: async ({ task, approve, notes, at }, { callId }) => {
-    const { ctx, run } = here();
+    const { ctx } = here();
     // For the dashboard, which marks the tile until the builder moves its building.
     if (!approve && at) trace('reject', ctx.key, at.x, at.y);
-    const options = { idempotencyKey: `${ctx.key}:${callId}` };
-    return text(await ctx.rpc(board, run, options).review({ id: task, agent: ctx.key, approve, notes }));
+    finishing(task, callId).review({ id: task, agent: ctx.key, approve, notes });
+    return text(approve ? `${task}: approved` : `${task}: changes requested`);
   },
 });
 
@@ -160,10 +177,10 @@ export const postTasks = defineTool({
   }),
   replay: 'safe',
   execute: async ({ task, tasks, files }, { callId }) => {
-    const { ctx, run } = here();
-    if (files) await ctx.working(() => here().box.push(files));
-    const options = { idempotencyKey: `${ctx.key}:${callId}` };
-    return text(await ctx.rpc(board, run, options).plan({ id: task, agent: ctx.key, tasks }));
+    const { ctx, box } = here();
+    if (files) await ctx.working(() => box.push(files));
+    finishing(task, callId).plan({ id: task, agent: ctx.key, tasks });
+    return text(`posted ${tasks.length} tasks`);
   },
 });
 
@@ -179,8 +196,7 @@ export const deploy = defineTool({
       await cp(volume(run), site(run), { recursive: true });
     });
     const url = `http://localhost:${process.env.DASHBOARD_PORT ?? 3000}/site/${run}/`;
-    const options = { idempotencyKey: `${ctx.key}:${callId}` };
-    await ctx.rpc(board, run, options).complete({ id: task, agent: ctx.key, summary: `live at ${url}` });
+    finishing(task, callId).complete({ id: task, agent: ctx.key, summary: `live at ${url}` });
     return text(`live at ${url}`);
   },
 });

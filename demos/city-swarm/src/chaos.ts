@@ -9,7 +9,7 @@
 import * as restate from '@restatedev/actors';
 import { z } from 'zod';
 import { turns } from './agents.ts';
-import { options } from './board.ts';
+import { options } from './options.ts';
 import { trace } from './trace.ts';
 
 /** How long a crashed agent stays down before Restate retries it: `DOWN_MS` to twice that, so not all at once. */

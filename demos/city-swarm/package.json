@@ -7,9 +7,10 @@
   "type": "module",
   "scripts": {
     "swarm": "node src/main.ts",
+    "board": "node src/board-main.ts",
     "dashboard": "node src/dashboard.ts",
     "typecheck": "tsc -p .",
-    "register": "curl -s localhost:9070/deployments --json '{\"uri\": \"http://host.docker.internal:9080\", \"force\": true}' >/dev/null && echo registered",
+    "register": "for port in 9081 9080; do curl -sf localhost:9070/deployments --json \"{\\\"uri\\\": \\\"http://host.docker.internal:$port\\\", \\\"force\\\": true}\" >/dev/null || exit 1; done && echo registered",
     "kill": "pkill -9 -f 'node src/main.ts'"
   },
   "dependencies": {

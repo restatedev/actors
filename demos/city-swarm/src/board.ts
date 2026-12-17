@@ -1,16 +1,20 @@
 /**
- * The task board: one actor key per run, the only writer of the run's task graph.
+ * The task board: one actor key per run, the only writer of the run's task graph, served by a process of its own
+ * (`board-main.ts`).
  *
- * A task waits until the tasks it depends on are done. In the transaction that finishes a task, the board finds the
- * tasks that just became ready and starts an agent for each with `tx.send`: the send is made only if the transaction
- * commits, so a crash never starts an agent twice and never loses one. Agents call the board to finish their tasks;
- * the board never waits on an agent, so nothing waits in a circle.
+ * A task waits until the tasks it depends on are done. The graph is rows: `deps` holds one row per dependency, found by
+ * either end, and each task counts the dependencies it still waits on (`waiting`). Finishing a task counts down the
+ * tasks that wait on it, found through the index on `deps (dep)`, and starts those that wait on nothing more. A call
+ * reads and writes the few rows it changes, whether the run has ten tasks or five thousand.
+ *
+ * The board starts an agent with `tx.send` in the transaction that made its task ready: the send is made only if the
+ * transaction commits, so a crash never starts an agent twice and never loses one. Agents send the board their results
+ * and wait for nothing; the board never waits on an agent.
  */
 import * as restate from '@restatedev/actors';
 import { z } from 'zod';
+import { options } from './options.ts';
 import { DISTRICTS, GOAL, ROLES, type Task } from './spec.ts';
-
-export const options = { retryPolicy: { initialInterval: 200, maxInterval: 2_000 } };
 
 const TaskInput = z.object({
   id: z.string(),
@@ -36,12 +40,15 @@ interface Row {
   id: string;
   role: Task['role'];
   title: string;
+  /** The dependencies as posted, as JSON: the first is the work a review checks. The graph is the `deps` table. */
   deps: string;
   agent: string;
   brief: string | null;
   status: 'waiting' | 'running' | 'person' | 'done' | 'failed';
   rounds: number;
   seq: number;
+  /** How many of its dependencies are not done yet: a waiting task starts when it reaches 0. */
+  waiting: number;
 }
 
 type Tx = restate.Transaction;
@@ -52,60 +59,70 @@ async function event(tx: Tx, text: string) {
   await tx.execute('INSERT INTO events (at, text) VALUES (?, ?)', [Date.now(), text]);
 }
 
-async function add(tx: Tx, run: string, tasks: Task[]) {
+/**
+ * Adds the tasks not posted before, each waiting on its dependencies that are not done yet, and makes each earlier task
+ * that a new one `blocks` wait for it too. Answers the tasks added that wait on nothing.
+ */
+async function add(tx: Tx, run: string, tasks: Task[]): Promise<string[]> {
   let seq = (await tx.get<{ n: number }>('SELECT coalesce(max(seq), 0) AS n FROM tasks'))?.n ?? 0;
+  // The status of each task this call looked at: hundreds of districts depend on the same few reviews.
+  const statuses = new Map<string, string | undefined>();
+  const status = async (id: string) => {
+    if (!statuses.has(id))
+      statuses.set(id, (await tx.get<{ status: string }>('SELECT status FROM tasks WHERE id = ?', [id]))?.status);
+    return statuses.get(id);
+  };
+  const free: string[] = [];
+  // The dependencies that `blocks` adds, counted by the waiting task they are for, written once at the end.
+  const more = new Map<string, number>();
   for (const t of tasks) {
+    if ((await status(t.id)) !== undefined) continue;
+    let waiting = 0;
+    for (const dep of new Set(t.deps)) {
+      await tx.execute('INSERT INTO deps (task, dep) VALUES (?, ?)', [t.id, dep]);
+      if ((await status(dep)) !== 'done') waiting++;
+    }
     await tx.execute(
-      `INSERT OR IGNORE INTO tasks (id, role, title, deps, agent, brief, status, seq) VALUES (?, ?, ?, ?, ?, ?, 'waiting', ?)`,
-      [t.id, t.role, t.title, JSON.stringify(t.deps), `${run}:${t.agent ?? t.id}`, t.brief ?? null, ++seq],
+      `INSERT INTO tasks (id, role, title, deps, agent, brief, status, seq, waiting)
+         VALUES (?, ?, ?, ?, ?, ?, 'waiting', ?, ?)`,
+      [t.id, t.role, t.title, JSON.stringify(t.deps), `${run}:${t.agent ?? t.id}`, t.brief ?? null, ++seq, waiting],
     );
-    // A task posted earlier that must also wait for this one, while it still waits.
+    statuses.set(t.id, 'waiting');
+    if (waiting === 0) free.push(t.id);
     for (const id of t.blocks ?? []) {
-      const blocked = await tx.get<{ deps: string }>(`SELECT deps FROM tasks WHERE id = ? AND status = 'waiting'`, [
-        id,
-      ]);
-      if (blocked === undefined) continue;
-      const deps = JSON.parse(blocked.deps) as string[];
-      if (!deps.includes(t.id))
-        await tx.execute('UPDATE tasks SET deps = ? WHERE id = ?', [JSON.stringify([...deps, t.id]), id]);
+      if ((await status(id)) !== 'waiting') continue;
+      // Listed already: posted earlier with this task among its dependencies, and counting it.
+      if ((await tx.get('SELECT 1 FROM deps WHERE task = ? AND dep = ?', [id, t.id])) !== undefined) continue;
+      await tx.execute('INSERT INTO deps (task, dep) VALUES (?, ?)', [id, t.id]);
+      more.set(id, (more.get(id) ?? 0) + 1);
     }
   }
+  for (const [id, n] of more) await tx.execute('UPDATE tasks SET waiting = waiting + ? WHERE id = ?', [n, id]);
+  return free;
 }
 
-/**
- * Starts every waiting task whose dependencies are done: a send to its agent that commits with the change. Of all the
- * waiting tasks, or, given `changed` (tasks just done), of those that wait on one of them: with thousands of tasks, a
- * call that finishes one task reads the few that can have become ready, not every task.
- */
-async function startReady(tx: Tx, run: string, changed?: string[]) {
-  let found: Row[];
-  if (changed === undefined) found = await tx.query<Row>(`SELECT * FROM tasks WHERE status = 'waiting'`);
-  else {
-    const byId = new Map<string, Row>();
-    for (const id of changed) {
-      const rows = await tx.query<Row>(
-        `SELECT * FROM tasks WHERE status = 'waiting' AND (id = ? OR instr(deps, ?) > 0)`,
-        [id, JSON.stringify(id)],
-      );
-      for (const row of rows) byId.set(row.id, row);
-    }
-    found = [...byId.values()];
+/** Task `id` is done: each task that waits on it waits on one fewer. Answers those that now wait on nothing. */
+async function release(tx: Tx, id: string): Promise<string[]> {
+  await tx.execute(
+    `UPDATE tasks SET waiting = waiting - 1 WHERE status = 'waiting' AND id IN (SELECT task FROM deps WHERE dep = ?)`,
+    [id],
+  );
+  const ready = await tx.query<{ task: string }>(
+    `SELECT d.task FROM deps AS d JOIN tasks AS t ON t.id = d.task
+       WHERE d.dep = ? AND t.status = 'waiting' AND t.waiting = 0`,
+    [id],
+  );
+  return ready.map((r) => r.task);
+}
+
+/** Starts each task of `ids` that waits on nothing, in the order posted: a send to its agent that commits with it. */
+async function startReady(tx: Tx, run: string, ids: string[]) {
+  const ready: Row[] = [];
+  for (const id of new Set(ids)) {
+    const t = await tx.get<Row>('SELECT * FROM tasks WHERE id = ?', [id]);
+    if (t?.status === 'waiting' && t.waiting === 0) ready.push(t);
   }
-  // Which of their dependencies are done, a few hundred at a time.
-  const deps = new Map(found.map((t) => [t.id, JSON.parse(t.deps) as string[]]));
-  const all = [...new Set([...deps.values()].flat())];
-  const done = new Set<string>();
-  for (let i = 0; i < all.length; i += 500) {
-    const part = all.slice(i, i + 500);
-    const marks = part.map(() => '?').join(', ');
-    for (const r of await tx.query<{ id: string }>(
-      `SELECT id FROM tasks WHERE status = 'done' AND id IN (${marks})`,
-      part,
-    ))
-      done.add(r.id);
-  }
-  const ready = found.filter((t) => deps.get(t.id)!.every((d) => done.has(d))).sort((a, b) => a.seq - b.seq);
-  for (const t of ready) {
+  for (const t of ready.sort((a, b) => a.seq - b.seq)) {
     if (t.role === 'person') {
       await tx.execute(`UPDATE tasks SET status = 'person', started = ? WHERE id = ?`, [Date.now(), t.id]);
       await event(tx, `🙋 ${t.title}: waiting for a person`);
@@ -118,7 +135,7 @@ async function startReady(tx: Tx, run: string, changed?: string[]) {
   }
 }
 
-/** The task, if it is running and `agent` runs it: a call made again after it settled finds nothing to do. */
+/** The task, if it is running and `agent` runs it: a message sent again after it settled finds nothing to do. */
 async function running(tx: Tx, id: string, agent: string) {
   const t = await tx.get<Row>('SELECT * FROM tasks WHERE id = ?', [id]);
   return t?.status === 'running' && t.agent === agent ? t : undefined;
@@ -142,6 +159,27 @@ export const board = restate.actor({
        seq INTEGER NOT NULL, started INTEGER, finished INTEGER)`,
     'CREATE TABLE events (at INTEGER NOT NULL, text TEXT NOT NULL)',
     'CREATE INDEX tasks_by_status ON tasks (status)',
+    // The graph as rows, so that a call reads only the tasks it changes: each task's dependencies, found by the task
+    // (the primary key) or by the dependency (to count down what waits on a task just done), and how many of them
+    // are not done yet.
+    'CREATE TABLE deps (task TEXT NOT NULL, dep TEXT NOT NULL, PRIMARY KEY (task, dep))',
+    'CREATE INDEX deps_by_dep ON deps (dep)',
+    'ALTER TABLE tasks ADD COLUMN waiting INTEGER NOT NULL DEFAULT 0',
+    // The next task's place (max(seq)) and the view's order, without a sort.
+    'CREATE INDEX tasks_by_seq ON tasks (seq)',
+    // Nothing looks tasks up by status any more, and every change of status would write the index.
+    'DROP INDEX tasks_by_status',
+    // Runs from before the deps table: their graph, from the dependencies each task lists.
+    async (tx) => {
+      const tasks = await tx.query<{ id: string; deps: string; status: string }>('SELECT id, deps, status FROM tasks');
+      const done = new Set(tasks.filter((t) => t.status === 'done').map((t) => t.id));
+      for (const t of tasks) {
+        const deps = [...new Set(JSON.parse(t.deps) as string[])];
+        for (const dep of deps) await tx.execute('INSERT INTO deps (task, dep) VALUES (?, ?)', [t.id, dep]);
+        const waiting = deps.filter((d) => !done.has(d)).length;
+        if (waiting > 0) await tx.execute('UPDATE tasks SET waiting = ? WHERE id = ?', [waiting, t.id]);
+      }
+    },
   ],
   handlers: {
     /** A new run: one task, the plan, for a planner, with how many districts to settle. */
@@ -150,8 +188,8 @@ export const board = restate.actor({
       handler: async (ctx, { districts }) =>
         ctx.db.transaction(async (tx) => {
           const brief = `${GOAL}\nDistricts: ${districts}`;
-          await add(tx, ctx.key, [{ id: 'plan', role: 'planner', title: 'Plan the game', deps: [], brief }]);
-          await startReady(tx, ctx.key);
+          const plan: Task = { id: 'plan', role: 'planner', title: 'Plan the game', deps: [], brief };
+          await startReady(tx, ctx.key, await add(tx, ctx.key, [plan]));
         }),
     },
 
@@ -161,12 +199,11 @@ export const board = restate.actor({
       handler: async (ctx, { id, agent, tasks }) =>
         ctx.db.transaction(async (tx) => {
           const t = await running(tx, id, agent);
-          if (t === undefined) return 'already posted';
-          await add(tx, ctx.key, tasks);
+          if (t === undefined) return;
+          const free = await add(tx, ctx.key, tasks);
           await finish(tx, t, 'done', `${tasks.length} tasks`);
           await event(tx, `🧭 ${t.title}: ${tasks.length} tasks posted`);
-          await startReady(tx, ctx.key);
-          return `posted ${tasks.length} tasks`;
+          await startReady(tx, ctx.key, [...free, ...(await release(tx, id))]);
         }),
     },
 
@@ -176,11 +213,10 @@ export const board = restate.actor({
       handler: async (ctx, { id, agent, summary }) =>
         ctx.db.transaction(async (tx) => {
           const t = await running(tx, id, agent);
-          if (t === undefined) return 'already settled';
+          if (t === undefined) return;
           await finish(tx, t, 'done', summary);
           await event(tx, `✅ ${t.title}`);
-          await startReady(tx, ctx.key, [id]);
-          return 'done';
+          await startReady(tx, ctx.key, await release(tx, id));
         }),
     },
 
@@ -196,36 +232,35 @@ export const board = restate.actor({
       handler: async (ctx, { id, agent, approve, notes }) =>
         ctx.db.transaction(async (tx) => {
           const t = await running(tx, id, agent);
-          if (t === undefined) return 'already settled';
-          let fix: string | undefined;
+          if (t === undefined) return;
           if (approve) {
             await finish(tx, t, 'done', notes);
             await event(tx, `✅ ${t.title}: approved`);
-          } else {
-            const deps = JSON.parse(t.deps) as string[];
-            const work = (await tx.get<Row>('SELECT * FROM tasks WHERE id = ?', [deps[0]!]))!;
-            const rounds = t.rounds + 1;
-            fix = `fix:${work.id.slice(work.id.indexOf(':') + 1)}#${rounds}`;
-            await add(tx, ctx.key, [
-              {
-                id: fix,
-                role: work.role,
-                title: work.title.replace(/^Build /, 'Fix '),
-                deps: [],
-                agent: short(work.agent),
-                brief: notes,
-              },
-            ]);
-            await tx.execute(`UPDATE tasks SET status = 'waiting', deps = ?, rounds = ?, result = ? WHERE id = ?`, [
-              JSON.stringify([...deps, fix]),
-              rounds,
-              notes,
-              id,
-            ]);
-            await event(tx, `🔁 ${t.title}: changes requested. ${notes}`);
+            await startReady(tx, ctx.key, await release(tx, id));
+            return;
           }
-          await startReady(tx, ctx.key, [fix ?? id]);
-          return approve ? 'approved' : 'changes requested';
+          const work = (await tx.get<Row>('SELECT * FROM tasks WHERE id = ?', [(JSON.parse(t.deps) as string[])[0]!]))!;
+          const rounds = t.rounds + 1;
+          const fix = `fix:${work.id.slice(work.id.indexOf(':') + 1)}#${rounds}`;
+          const free = await add(tx, ctx.key, [
+            {
+              id: fix,
+              role: work.role,
+              title: work.title.replace(/^Build /, 'Fix '),
+              deps: [],
+              agent: short(work.agent),
+              brief: notes,
+            },
+          ]);
+          // The review waits again, on the fix alone: its other dependencies are done.
+          await tx.execute('INSERT INTO deps (task, dep) VALUES (?, ?)', [id, fix]);
+          await tx.execute(`UPDATE tasks SET status = 'waiting', waiting = 1, rounds = ?, result = ? WHERE id = ?`, [
+            rounds,
+            notes,
+            id,
+          ]);
+          await event(tx, `🔁 ${t.title}: changes requested. ${notes}`);
+          await startReady(tx, ctx.key, free);
         }),
     },
 
@@ -238,12 +273,12 @@ export const board = restate.actor({
           if (t?.status !== 'person') return 'nothing to decide';
           await finish(tx, t, approve ? 'done' : 'failed', approve ? 'approved' : 'rejected');
           await event(tx, approve ? `👍 ${t.title}: approved` : `👎 ${t.title}: rejected`);
-          await startReady(tx, ctx.key, [id]);
+          if (approve) await startReady(tx, ctx.key, await release(tx, id));
           return approve ? 'approved' : 'rejected';
         }),
     },
 
-    /** Called by an agent at the end of its turn: a task still running then was never finished, and failed. */
+    /** Sent by an agent whose turn ended without finishing its task: the task failed, rather than wait forever. */
     settle: {
       input: restate.serde.schema(z.object({ id: z.string(), agent: z.string(), answer: z.string() })),
       handler: async (ctx, { id, agent, answer }) =>

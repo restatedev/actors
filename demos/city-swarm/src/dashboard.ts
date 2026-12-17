@@ -1,13 +1,13 @@
 /**
  * The demo's dashboard, a process of its own so that it stays up while the swarm's process is killed. It serves
- * `public/index.html`, reads the board's view through Restate's ingress, and serves the game twice: as it is being
- * built (`/game/<run>/`: the shared volume, with only the buildings whose review is done) and as deployed
- * (`/site/<run>/`).
+ * `public/index.html`, reads the board's view through Restate's ingress (the board has a process of its own too, which
+ * stays up), and serves the game twice: as it is being built (`/game/<run>/`: the shared volume, with only the
+ * buildings whose review is done) and as deployed (`/site/<run>/`).
  *
  *   node src/dashboard.ts          # http://localhost:3000
  *
- * RESTATE_INGRESS (default http://localhost:8080), SWARM (the swarm's address, default http://localhost:9080),
- * RESTATE_UI (default http://localhost:9070/ui).
+ * RESTATE_INGRESS (default http://localhost:8080), SWARM (the agents' process, default http://localhost:9080), BOARD
+ * (the board's process, default http://localhost:9081), RESTATE_UI (default http://localhost:9070/ui).
  */
 import { closeSync, existsSync, openSync, readFileSync, readSync, statSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
@@ -19,6 +19,7 @@ import { traceFile } from './trace.ts';
 
 const INGRESS = process.env.RESTATE_INGRESS ?? 'http://localhost:8080';
 const SWARM = process.env.SWARM ?? 'http://localhost:9080';
+const BOARD = process.env.BOARD ?? 'http://localhost:9081';
 const PORT = Number(process.env.DASHBOARD_PORT ?? 3000);
 // Where the game links an agent's invocation: Restate's UI.
 const RESTATE_UI = process.env.RESTATE_UI ?? 'http://localhost:9070/ui';
@@ -44,16 +45,16 @@ async function ingress(path: string, body?: unknown): Promise<unknown> {
     method: body === undefined ? 'GET' : 'POST',
     headers: body == null ? {} : { 'content-type': 'application/json' },
     body: body == null ? undefined : JSON.stringify(body),
-    // The board's view runs in the swarm's process: if it dies mid-request, Restate holds the call.
+    // The board's view runs in the board's process: if it dies mid-request, Restate holds the call.
     signal: AbortSignal.timeout(4_000),
   });
   if (!response.ok) throw new Error(`${path}: ${response.status} ${await response.text()}`);
   return response.json();
 }
 
-/** Whether the swarm's process accepts connections (it speaks HTTP/2 without TLS, so a connect is the test). */
-function swarmUp(): Promise<boolean> {
-  const { hostname, port } = new URL(SWARM);
+/** Whether a process at `address` accepts connections (it speaks HTTP/2 without TLS, so a connect is the test). */
+function listening(address: string): Promise<boolean> {
+  const { hostname, port } = new URL(address);
   return new Promise((resolve) => {
     const socket = connect({ host: hostname, port: Number(port), timeout: 500 });
     socket.once('connect', () => (socket.destroy(), resolve(true)));
@@ -216,8 +217,10 @@ function take(t: Traced, run: string, line: string) {
 const peaks = new Map<string, number>();
 
 async function state(run: string) {
-  // While the swarm's process is down nothing can answer the view: the page keeps what it showed last.
-  if (!(await swarmUp())) return { run, up: false, counters: traced(run).counters, peak: peaks.get(run) ?? 0 };
+  // While the agents' process is down the run stands still, and the page keeps what it showed last; while the board's
+  // is, nothing answers the view.
+  const [agentsUp, boardUp] = await Promise.all([listening(SWARM), listening(BOARD)]);
+  if (!agentsUp || !boardUp) return { run, up: false, counters: traced(run).counters, peak: peaks.get(run) ?? 0 };
   const board = (await ingress(`board/${run}/state`)) as Board;
   const working = board.tasks.filter((t) => t.status === 'running').length;
   peaks.set(run, Math.max(peaks.get(run) ?? 0, working));
