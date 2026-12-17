@@ -300,9 +300,11 @@ export const board = restate.actor({
   },
   views: {
     state: async (ctx) => ({
-      // Without dependencies, and with the result only of the integration: a run can have thousands of tasks.
+      // Without dependencies, with the result only of the integration, and with the agent (without the run) only of
+      // the tasks sent to another task's agent (a fix, the deploy): a run can have thousands of tasks.
       tasks: await ctx.db.query(
-        `SELECT id, role, title, status, rounds, CASE id WHEN 'integrate' THEN result END AS result
+        `SELECT id, role, title, status, rounds, CASE id WHEN 'integrate' THEN result END AS result,
+             nullif(substr(agent, instr(agent, ':') + 1), id) AS agent
            FROM tasks ORDER BY seq`,
       ),
       events: (

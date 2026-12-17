@@ -4,7 +4,7 @@
  * answers as each role would. Its replies are scripted; the tools they call are real, so the files are really
  * written, the tests really run in the sandboxes, and the reviewer's verdict follows their real exit code.
  *
- * Each answer takes a moment, as a real model's would (`THINK_MS`; half that for a builder's next building).
+ * Each answer takes a moment, as a real model's would (`THINK_MS`, shorter for some roles: see `PACE`).
  */
 import { createHash } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -17,6 +17,14 @@ import { trace } from '../trace.ts';
 import { filesFor, surveyFiles } from './files.ts';
 
 const THINK_MS = Number(process.env.THINK_MS ?? 2000);
+
+/**
+ * How long each role thinks, as a share of `THINK_MS`. The agents that write the game the districts wait for (the
+ * planner, the coders and reviewers, whose chain of four tiers of buildings is the run's longest path) and the
+ * surveyor and the integrator think quicker, so that the land opens and the release comes sooner; the builders and
+ * inspectors, whom the city shows at work, at the full pace, and a builder's next building at half.
+ */
+const PACE: Record<string, number> = { planner: 0.6, coder: 0.6, reviewer: 0.6, surveyor: 0.6, integrator: 0.6 };
 
 const textOf = (content: Message['content']): string =>
   typeof content === 'string'
@@ -386,7 +394,8 @@ export function scriptedModels() {
     const answer = ROLES[t.role]!(t);
     // A builder's next building is a quicker thought than the rest.
     const placing = answer.content.some((c) => c.type === 'toolCall' && c.name === 'place');
-    await sleep(THINK_MS * (placing ? 0.5 : 1) * (0.6 + Math.random() * 0.8), undefined, { signal: options?.signal });
+    const pace = placing ? 0.5 : (PACE[t.role] ?? 1);
+    await sleep(THINK_MS * pace * (0.6 + Math.random() * 0.8), undefined, { signal: options?.signal });
     trace('model', key, 'done', request);
     return answer;
   };

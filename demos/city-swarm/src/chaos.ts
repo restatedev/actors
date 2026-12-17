@@ -19,14 +19,18 @@ export const chaos = restate.actor({
   name: 'chaos',
   options,
   handlers: {
-    /** Crashes `count` of the run's district agents now at work (builders and inspectors), at random; answers their keys. */
+    /**
+     * Crashes `count` of the run's district agents now at work, at random: builders first, most of them halfway through
+     * their buildings, then inspectors. Answers their keys.
+     */
     crash: {
       input: restate.serde.schema(z.object({ count: z.number().int().min(1).max(100).default(10) })),
       handler: async (ctx, { count }) => {
-        const working = [...turns.keys()].filter(
-          (key) => key.startsWith(`${ctx.key}:`) && /:(district|inspect):/.test(key),
-        );
-        const crashed = working.sort(() => Math.random() - 0.5).slice(0, count);
+        const mine = [...turns.keys()].filter((key) => key.startsWith(`${ctx.key}:`));
+        const shuffled = (keys: string[]) => keys.sort(() => Math.random() - 0.5);
+        const builders = shuffled(mine.filter((key) => key.includes(':district:')));
+        const inspectors = shuffled(mine.filter((key) => key.includes(':inspect:')));
+        const crashed = [...builders, ...inspectors].slice(0, count);
         for (const key of crashed) {
           const retryAfter = Math.round(DOWN_MS * (1 + Math.random()));
           trace('crash', key, retryAfter);

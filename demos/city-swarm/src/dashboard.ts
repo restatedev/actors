@@ -31,7 +31,10 @@ const PAGES: Record<string, URL> = {
 
 interface TaskRow {
   id: string;
+  role: string;
   status: string;
+  /** The agent's key without the run, when it is not the task's own id: a fix's, the deploy's. */
+  agent: string | null;
 }
 
 interface Board {
@@ -213,6 +216,36 @@ function take(t: Traced, run: string, line: string) {
   }
 }
 
+/**
+ * The swarm by role, for the stage's tree: each role's agents (keys; a fix goes to the agent of the work), how many are
+ * at work, down after a crash, just back, waiting for a person, done; and how many tasks the planner and the surveyor
+ * posted.
+ */
+function swarm(run: string, tasks: TaskRow[], down: Set<string>, back: Set<string>) {
+  const agents = new Map<string, { role: string; statuses: Set<string> }>();
+  for (const t of tasks) {
+    const key = `${run}:${t.agent ?? t.id}`;
+    let a = agents.get(key);
+    if (a === undefined) agents.set(key, (a = { role: t.role, statuses: new Set() }));
+    a.statuses.add(t.status);
+  }
+  const roles: Record<string, Record<'agents' | 'working' | 'down' | 'back' | 'person' | 'done', number>> = {};
+  for (const [key, a] of agents) {
+    const r = (roles[a.role] ??= { agents: 0, working: 0, down: 0, back: 0, person: 0, done: 0 });
+    r.agents++;
+    if (a.statuses.has('running')) {
+      if (down.has(key)) r.down++;
+      else r.working++;
+      if (back.has(key)) r.back++;
+    } else if (a.statuses.has('person')) r.person++;
+    else if ([...a.statuses].every((s) => s === 'done')) r.done++;
+  }
+  const bySurveyor = tasks.filter((t) => /^(district|inspect):/.test(t.id)).length;
+  const fixes = tasks.filter((t) => t.id.startsWith('fix:')).length;
+  const planned = tasks.length > 0 ? tasks.length - 1 - bySurveyor - fixes : 0;
+  return { tasks: tasks.length, roles, posted: { planner: planned, surveyor: bySurveyor } };
+}
+
 /** The most agents seen working at once in each run, while this process has watched it. */
 const peaks = new Map<string, number>();
 
@@ -244,22 +277,21 @@ async function manifest(run: string) {
     const m = /^(build|review|fix):([a-z]+)(?:#\d+)?$/.exec(t.id);
     if (t.status === 'running' && m) work[m[2]!] = m[1]!;
   }
+  const { down, back, latest, sites, retries } = traced(run);
+  const [isDown, isBack] = [new Set(down), new Set(back)];
   const manifest: Record<string, unknown> = {
     buildings: approved,
     all: BUILDINGS.map((b) => b.id),
     kinds: BUILDINGS.map(({ id, name, icon }) => ({ id, name, icon })),
     work,
     version: done.size,
+    swarm: swarm(run, board.tasks, isDown, isBack),
   };
   const fixing = new Set(
     board.tasks
       .filter((t) => t.status === 'running' && /^fix:d\d+#/.test(t.id))
       .map((t) => /^fix:(d\d+)/.exec(t.id)![1]),
   );
-  // A district whose builder or inspector was crashed: down until Restate retries it, then back for a moment.
-  const { down, back, latest, sites, retries } = traced(run);
-  const of = (keys: string[]) => new Map(keys.map((key) => [/:(?:district|inspect):(d\d+)$/.exec(key)?.[1], key]));
-  const [crashed, returned] = [of(down), of(back)];
   const districts: string[] = [];
   const status: Record<string, string> = {};
   // What the game draws on each district under way: the buildings placed so far (by index), the tiles its inspector
@@ -268,20 +300,21 @@ async function manifest(run: string) {
   for (const t of board.tasks) {
     if (!t.id.startsWith('district:')) continue;
     const d = t.id.slice('district:'.length);
-    if (by.get(`inspect:${d}`)?.status === 'done') {
+    const inspection = by.get(`inspect:${d}`)?.status;
+    if (inspection === 'done') {
       districts.push(d);
       continue;
     }
-    if (crashed.has(d)) status[d] = 'crashed';
-    else if (returned.has(d)) status[d] = 'back';
-    else if (fixing.has(d)) status[d] = 'fixing';
-    else if (by.get(`inspect:${d}`)?.status === 'running') status[d] = 'inspecting';
-    else if (t.status === 'running') status[d] = 'building';
+    // The district's agent at work: its builder (building, or fixing what its inspector sent back), or its inspector.
+    // Crashed: down until Restate retries it; then back for a moment, while it is still the one at work.
+    let key: string;
+    if (fixing.has(d) || t.status === 'running') key = `${run}:district:${d}`;
+    else if (inspection === 'running') key = `${run}:inspect:${d}`;
     else continue;
-    const key =
-      crashed.get(d) ??
-      returned.get(d) ??
-      (status[d] === 'inspecting' ? `${run}:inspect:${d}` : `${run}:district:${d}`);
+    if (isDown.has(key)) status[d] = 'crashed';
+    else if (isBack.has(key)) status[d] = 'back';
+    else if (fixing.has(d)) status[d] = 'fixing';
+    else status[d] = t.status === 'running' ? 'building' : 'inspecting';
     const placed = sites.get(d)?.placed ?? new Map();
     site[d] = {
       agent: key.includes(':inspect:') ? 'inspector' : 'builder',

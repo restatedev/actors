@@ -319,6 +319,9 @@
         $('of').textContent = `of ${n} districts settled`;
       }
 
+      /** `n` things: `1 agent`, `2 agents`. */
+      const count = (n, thing) => `${n} ${thing}${n === 1 ? '' : 's'}`;
+
       /** One line on what the swarm is doing now. */
       function phase(tasks, by) {
         const running = (id) => by.get(id)?.status === 'running';
@@ -385,13 +388,16 @@
         $('recovered').hidden = !(crashed || c.crashed > 0) || live;
         $('recovered-title').textContent =
           c.down > 0
-            ? `💥 ${c.down} agents down mid-turn; the other ${Math.max(0, working)} work on.`
-            : c.crashed > 0
-              ? `⚡ All ${c.crashed} crashed agents are back, each where it was.`
-              : '⚡ Back up: every agent picked up where it was.';
+            ? `💥 ${count(c.down, 'agent')} down mid-turn; the other ${Math.max(0, working)} work on.`
+            : c.crashed === 1
+              ? '⚡ The crashed agent is back, where it was.'
+              : c.crashed > 0
+                ? `⚡ All ${c.crashed} crashed agents are back, each where it was.`
+                : '⚡ Back up: every agent picked up where it was.';
         $('recovered-what').textContent =
           (c.crashed > 0 ? `${c.back} of ${c.crashed} back · ` : '') +
-          `${c.startedTwice} tasks started twice · ${c.repeatedCompleted} completed model requests sent again`;
+          `${count(c.startedTwice, 'task')} started twice · ` +
+          `${count(c.repeatedCompleted, 'completed model request')} sent again`;
       }
 
       async function poll() {
