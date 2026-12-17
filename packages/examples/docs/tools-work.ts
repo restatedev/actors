@@ -64,7 +64,7 @@ const langGraphReadPage = tool(
 const openCodeReadPage: Plugin.Plugin = {
   id: 'reader.tools',
   async setup(plugin) {
-    const reg = await plugin.tool.transform((editor) => {
+    const registration = await plugin.tool.transform((editor) => {
       for (const { id } of editor.list()) editor.remove(id);
       editor.add({
         name: 'read_page',
@@ -82,7 +82,7 @@ const openCodeReadPage: Plugin.Plugin = {
         },
       });
     });
-    return () => reg.dispose();
+    return () => registration.dispose();
   },
 };
 // #endregion
@@ -97,6 +97,13 @@ const langGraphAgent = langgraph(
   createReactAgent({ llm, tools: [langGraphReadPage], checkpointer: new SqlCheckpointSaver() }),
 );
 
+const openCodeAgent = opencode({
+  config: { default_agent: 'build' },
+  model: { providerID: 'openai', id: 'gpt-6-sol' },
+  agent: 'build',
+  plugins: [openCodeReadPage],
+});
+
 const piReader = restate.actor({
   name: 'pi_reader',
   handlers: { chat: (ctx, message: string) => piAgent.ask(ctx, message) },
@@ -105,17 +112,9 @@ const langGraphReader = restate.actor({
   name: 'langgraph_reader',
   handlers: { chat: (ctx, message: string) => langGraphAgent.ask(ctx, message) },
 });
-const openCodeAgent = opencode({
-  config: {
-    default_agent: 'build',
-    provider: { openai: { options: { apiKey: '{env:OPENAI_API_KEY}' } } },
-  },
-  model: { providerID: 'openai', id: 'gpt-6-sol' },
-  agent: 'build',
-  plugins: [openCodeReadPage],
-});
 const openCodeReader = restate.actor({
   name: 'opencode_reader',
   handlers: { chat: (ctx, message: string) => openCodeAgent.ask(ctx, message) },
 });
+
 await restate.serve(piReader, langGraphReader, openCodeReader);

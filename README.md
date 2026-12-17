@@ -177,10 +177,20 @@ In [`basic/pi.ts`](packages/examples/basic/pi.ts), configure an agent once with 
 and run a turn per invocation with `agent.ask`:
 
 ```ts
-const agent = pi({ model: 'openai/gpt-6-sol', tools: [bookRoomTool] });
+const agent = pi({
+  model: 'openai/gpt-6-sol',
+  tools: [bookRoomTool],
+});
 
-chat: (ctx, message: string) => agent.ask(ctx, message),
-history: (ctx) => agent.transcript(ctx),
+const assistant = restate.actor({
+  name: 'assistant',
+  handlers: {
+    chat: (ctx, message: string) => agent.ask(ctx, message),
+  },
+  views: {
+    history: (ctx) => agent.transcript(ctx),
+  },
+});
 ```
 
 In Restate's UI, each model request and tool call of a turn is a span of its own, beside pi's commits. Here a

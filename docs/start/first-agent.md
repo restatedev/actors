@@ -21,7 +21,9 @@ const assistant = restate.actor({
   name: 'assistant',
   handlers: {
     chat: (ctx, message: string) => agent.ask(ctx, message),
-    history: (ctx) => agent.messages(ctx),
+  },
+  views: {
+    history: (ctx) => agent.transcript(ctx),
   },
 });
 
@@ -29,7 +31,8 @@ await restate.serve(assistant);
 ```
 
 - `ask` runs one turn: it stores the message, runs pi until it answers, and returns the answer's text.
-- `messages` returns the conversation as pi stores it.
+- `transcript` returns the conversation as `{ role, text }` rows. `history` is a view, so it answers while a turn on
+  the key runs.
 - `model` names the provider and model a new conversation is created with (`'provider/modelId'`). Use a model your API
   key can call (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, …).
 

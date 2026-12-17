@@ -112,7 +112,7 @@ fields that identify the effect (rather than `JSON.stringify` of raw model input
 const transfer: Plugin.Plugin = {
   id: 'teller.tools',
   async setup(plugin) {
-    const reg = await plugin.tool.transform((editor) => {
+    const registration = await plugin.tool.transform((editor) => {
       // Remove OpenCode's built-in tools; expose only `transfer`.
       for (const { id } of editor.list()) editor.remove(id);
       editor.add({
@@ -128,7 +128,7 @@ const transfer: Plugin.Plugin = {
         },
       });
     });
-    return () => reg.dispose();
+    return () => registration.dispose();
   },
 };
 ```
@@ -194,7 +194,7 @@ const langGraphReadPage = tool(
 const openCodeReadPage: Plugin.Plugin = {
   id: 'reader.tools',
   async setup(plugin) {
-    const reg = await plugin.tool.transform((editor) => {
+    const registration = await plugin.tool.transform((editor) => {
       for (const { id } of editor.list()) editor.remove(id);
       editor.add({
         name: 'read_page',
@@ -212,7 +212,7 @@ const openCodeReadPage: Plugin.Plugin = {
         },
       });
     });
-    return () => reg.dispose();
+    return () => registration.dispose();
   },
 };
 ```

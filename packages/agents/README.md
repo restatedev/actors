@@ -25,8 +25,9 @@ code and the integration share them.
 | `@restatedev/agents/opencode`  | OpenCode   | `@opencode/core` `2.4.5`, `@opencode/plugin` `2.4.5`, `@opencode/server` `2.4.5`, `effect` `4.1.0`        |
 
 The model's key is read from the environment of the process that serves the
-actor, not from Restate: pi's built-in OpenAI provider and LangChain's
-`ChatOpenAI` read `OPENAI_API_KEY`, and each other provider its own variable
+actor, not from Restate: pi's built-in OpenAI provider, LangChain's
+`ChatOpenAI` and OpenCode's `openai` provider read `OPENAI_API_KEY`, and each
+other provider its own variable
 ([the model's key](../../docs/integrations/pi.md#the-models-key)).
 
 A handler is not replayed: a retried attempt runs from its first line,
@@ -68,12 +69,20 @@ Example: [`basic/pi.ts`](../examples/basic/pi.ts).
 `@restatedev/agents/pi` exports three functions: `pi`, `messages`, and `transcript` (plus the `PiOptions`, `PiAgent`, `PiSession`, `PiAgentConfig`, `ModelSpec`, `TranscriptEntry`, and `AskOptions` types). Tools defined at module scope read the active invocation's context directly through `restate.ctx`.
 
 ```ts
-const agent = pi({ model: 'openai/gpt-6-sol', tools: [bookRoomTool] });
+const agent = pi({
+  model: 'openai/gpt-6-sol',
+  tools: [bookRoomTool],
+});
 
-handlers: {
-  chat: (ctx, message: string) => agent.ask(ctx, message),
-  history: (ctx) => agent.transcript(ctx),
-},
+const assistant = restate.actor({
+  name: 'assistant',
+  handlers: {
+    chat: (ctx, message: string) => agent.ask(ctx, message),
+  },
+  views: {
+    history: (ctx) => agent.transcript(ctx),
+  },
+});
 ```
 
 - `pi(options)`: configures a pi-durable agent once at module scope, returning `{ ask, open, messages, transcript }`. `options` accepts `model` (`'provider/modelId'` such as `'anthropic/claude-opus-4-7'` or `{ provider, modelId }`), `instructions`, `tools` (static or `(ctx) => [...]`, installed as the extension `tools`), `extensions` (static or `(ctx) => [...]`), `agent` (full pi-durable `AgentChange`), `prefix` (`'restate_pi_'` by default), and pi's `Harness.open` options (excluding `registry` and `readOnly`). `models` is optional and defaults to pi-ai's built-in provider registry (`builtinModels()`). Defaults `restartLimit: Infinity` and `afterFailedRun: 'continue'` unless `options.settings` overrides them, keeps each model request alive in `ctx.working`, guards tools against cancellation, and records `model <provider>/<model>` and `tool <name>` spans (composing with any caller-supplied `telemetry`).
@@ -90,8 +99,15 @@ Example: [`basic/langgraph.ts`](../examples/basic/langgraph.ts).
 ```ts
 const agent = langgraph(graph);
 
-handlers: { chat: (ctx, message: string) => agent.ask(ctx, message) },
-views:    { history: (ctx) => agent.transcript(ctx) },
+const assistant = restate.actor({
+  name: 'assistant',
+  handlers: {
+    chat: (ctx, message: string) => agent.ask(ctx, message),
+  },
+  views: {
+    history: (ctx) => agent.transcript(ctx),
+  },
+});
 ```
 
 - `langgraph(graphOrApp, { thread?, serde? }?)`: configures a LangGraph agent once at module scope, returning `{ app, ask, open, messages, transcript, deleteThread }`. If `graphOrApp` is an uncompiled graph (e.g. a `StateGraph`), `langgraph` compiles it with `new SqlCheckpointSaver(undefined, serde)`; if it is already compiled (e.g. `createReactAgent({ llm, tools, checkpointer: new SqlCheckpointSaver() })`), it wraps it directly.
@@ -118,19 +134,21 @@ Example: [`basic/opencode.ts`](../examples/basic/opencode.ts). Guide: [`docs/int
 
 ```ts
 const agent = opencode({
-  config: {
-    default_agent: 'build',
-    provider: { openai: { options: { apiKey: '{env:OPENAI_API_KEY}' } } },
-  },
+  config: { default_agent: 'build' },
   model: { providerID: 'openai', id: 'gpt-6-sol' },
   agent: 'build',
   plugins: [bookRoomPlugin],
 });
 
-handlers: {
-  chat: (ctx, message: string) => agent.ask(ctx, message),
-  history: (ctx) => agent.transcript(ctx),
-},
+const assistant = restate.actor({
+  name: 'assistant',
+  handlers: {
+    chat: (ctx, message: string) => agent.ask(ctx, message),
+  },
+  views: {
+    history: (ctx) => agent.transcript(ctx),
+  },
+});
 ```
 
 - `opencode(options?)`: configures an OpenCode agent once at module scope, returning `{ ask, open, messages, transcript }`.

@@ -1,6 +1,6 @@
 ---
 name: restate-agents
-description: How to run an agent framework on a Restate actor with @restatedev/agents, here pi as src/09_pi.ts does (ask, messages, pi tools that call other actors, stopping a turn). Use it before writing or changing an assistant handler, a pi tool, or any code that imports @restatedev/agents.
+description: How to run an agent framework on a Restate actor with @restatedev/agents, here pi as src/09_pi.ts does (ask, transcript, pi tools that call other actors, stopping a turn). Use it before writing or changing an assistant handler, a pi tool, or any code that imports @restatedev/agents.
 ---
 
 # Agents on actors (pi)
@@ -30,13 +30,18 @@ const agent = pi({
   tools: [deposit],
 });
 
-// Once per invocation: a retry finds this message again, by the request's id.
-chat: { input: restate.serde.schema(Message), handler: (ctx, message) => agent.ask(ctx, message) },
-// A view: it resumes no work, and asks no model. Use `agent.messages(ctx)` for raw pi messages.
-history: (ctx) => agent.transcript(ctx),
+const assistant = restate.actor({
+  name: 'assistant',
+  handlers: {
+    chat: { input: restate.serde.schema(Message), handler: (ctx, message) => agent.ask(ctx, message) },
+  },
+  views: {
+    history: (ctx) => agent.transcript(ctx),
+  },
+});
 ```
 
-- Read `transcript` and `messages` in a view, which answers while a turn runs (pi's migrations, run as its storage opens, stay in the view's session); in a handler they wait for the turn.
+- `history` is a view: it answers while a turn runs, resumes no work and asks no model (pi's migrations, run as its storage opens, stay in the view's session); in a handler it waits for the turn. `agent.messages(ctx)` gives pi's own messages.
 - `model` / `instructions` / `agent` apply when a key's first `ask` creates the conversation, not to keys that chatted; use `await using session = await agent.open(ctx)` to call `root.configure(...)` or run multiple turns on one session.
 
 ## Tools (from `src/09_pi.ts`)
@@ -100,8 +105,7 @@ views: {
 },
 ```
 
-The caller learns the turn's id by sending `chat` with `/send`. Keep `ask` ahead of any `ctx.rpc` in the handler: a
-cancellation rejects that call (never `ctx.db`), and `ask` would not run to stop the turn.
+The caller learns the turn's id by sending `chat` with `/send`. Keep `ask` ahead of any `ctx.rpc` in the handler: a cancellation rejects that call (never `ctx.db`), and `ask` would not run to stop the turn.
 
 ## The request id
 
@@ -111,7 +115,5 @@ needs its own id (`${ctx.invocation.id}:check`); never a random one.
 
 ## Other frameworks
 
-- [LangGraph](https://github.com/restatedev/actors/blob/main/docs/integrations/langgraph.md): `langgraph(graph)`
-  with `agent.ask(ctx, message)`; its `agent.transcript(ctx)` and `agent.messages(ctx)` can be read in a view.
-- [OpenCode](https://github.com/restatedev/actors/blob/main/docs/integrations/opencode.md): `opencode(options)`
-  with `agent.ask(ctx, message)`, tools in plugins, and its session in a database of its own beside `ctx.db`.
+- [LangGraph](https://github.com/restatedev/actors/blob/main/docs/integrations/langgraph.md): `langgraph(graph)` with `agent.ask(ctx, message)` and `agent.transcript(ctx)`, as here.
+- [OpenCode](https://github.com/restatedev/actors/blob/main/docs/integrations/opencode.md): `opencode(options)` with `agent.ask(ctx, message)`, tools in plugins, and its session in a database of its own beside `ctx.db`.

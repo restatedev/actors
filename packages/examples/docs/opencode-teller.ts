@@ -22,7 +22,7 @@ import { books } from './tools-books.ts';
 const transfer: Plugin.Plugin = {
   id: 'teller.tools',
   async setup(plugin) {
-    const reg = await plugin.tool.transform((editor) => {
+    const registration = await plugin.tool.transform((editor) => {
       // Remove OpenCode's built-in tools; expose only `transfer`.
       for (const { id } of editor.list()) editor.remove(id);
       editor.add({
@@ -38,17 +38,14 @@ const transfer: Plugin.Plugin = {
         },
       });
     });
-    return () => reg.dispose();
+    return () => registration.dispose();
   },
 };
 // #endregion
 
 // #region options
 const agent = opencode({
-  config: {
-    default_agent: 'build',
-    provider: { openai: { options: { apiKey: '{env:OPENAI_API_KEY}' } } },
-  },
+  config: { default_agent: 'build' },
   model: { providerID: 'openai', id: 'gpt-6-sol' },
   agent: 'build',
   plugins: [transfer],

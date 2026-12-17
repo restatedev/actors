@@ -6,7 +6,7 @@ up to an assistant on pi (`@restatedev/agents`) in `src/09_pi.ts`.
 Before writing code, read the skill for the task:
 
 - `.claude/skills/restate-actors/SKILL.md`: any actor, handler, view, schema, call or send.
-- `.claude/skills/restate-agents/SKILL.md`: an assistant on pi (`ask`, `messages`, tools, stopping a turn).
+- `.claude/skills/restate-agents/SKILL.md`: an assistant on pi (`ask`, `transcript`, tools, stopping a turn).
 
 The three rules that matter most:
 

@@ -13,7 +13,9 @@ const assistant = restate.actor({
   name: 'assistant',
   handlers: {
     chat: (ctx, message: string) => agent.ask(ctx, message),
-    history: (ctx) => agent.messages(ctx),
+  },
+  views: {
+    history: (ctx) => agent.transcript(ctx),
   },
 });
 

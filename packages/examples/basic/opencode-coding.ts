@@ -14,7 +14,7 @@
  *     # => ["fizzbuzz.py"]
  *   cat "$(node -p 'os.tmpdir()')/coder/alice/fizzbuzz.py"
  *   curl localhost:8080/coder/alice/history
- *     # => [{"role":"user","text":"..."},{"role":"tool call","text":"write"},{"role":"tool call","text":"shell"},...]
+ *     # => [{"role":"user","text":"..."},{"role":"tool call","text":"patch"},{"role":"tool call","text":"shell"},...]
  *
  * The shell tool runs commands as this process's user, with this process's
  * environment (OPENAI_API_KEY included), and can reach every file this process
@@ -40,7 +40,6 @@ function workspace(key: string): string {
 const agent = opencode({
   config: {
     default_agent: 'build',
-    provider: { openai: { options: { apiKey: '{env:OPENAI_API_KEY}' } } },
     // OpenCode waits for a person in two places. Nobody is here to answer, so the turn would wait until cancelled:
     permissions: [
       // Its question tool, which asks the user to choose: removed, so the model decides by itself.

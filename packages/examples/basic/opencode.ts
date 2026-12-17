@@ -69,10 +69,7 @@ const bookRoomPlugin: Plugin.Plugin = {
 };
 
 const agent = opencode({
-  config: {
-    default_agent: 'build',
-    provider: { openai: { options: { apiKey: '{env:OPENAI_API_KEY}' } } },
-  },
+  config: { default_agent: 'build' },
   model: { providerID: 'openai', id: 'gpt-6-sol' },
   agent: 'build',
   plugins: [bookRoomPlugin],
