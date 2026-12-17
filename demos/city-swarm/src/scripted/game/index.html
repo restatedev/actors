@@ -62,6 +62,38 @@
       .b.locked {
         opacity: 0.25;
       }
+      /* On the dashboard's stage: no stock, and a strip of the buildings that shows what the agents are on. */
+      body.stage #hud {
+        display: none;
+      }
+      body.stage #bar {
+        justify-content: center;
+        gap: 7px;
+        padding: 12px 10px;
+      }
+      body.stage .b {
+        padding: 6px 11px 6px 9px;
+        font-size: 14px;
+        font-weight: 500;
+      }
+      body.stage .b.locked {
+        opacity: 0.4;
+      }
+      .b.busy {
+        opacity: 1;
+        box-shadow: inset 0 0 0 2px #f5b142;
+        animation: busy 1.2s ease-in-out infinite;
+      }
+      .b.fix {
+        opacity: 1;
+        box-shadow: inset 0 0 0 2px #ff5d6c;
+        animation: busy 1.2s ease-in-out infinite;
+      }
+      @keyframes busy {
+        50% {
+          background: #3a3322;
+        }
+      }
       @keyframes arrive {
         0% {
           background: #3ccf8e;
@@ -102,6 +134,11 @@
       // How a district under way shows on the land: amber while it is built, blue while it is inspected, red while its
       // builder fixes what the inspector sent back. A district not started yet is dimmed.
       const STATUS = { building: [245, 177, 66], inspecting: [76, 141, 255], fixing: [255, 93, 108] };
+      // On the dashboard's stage (`?stage&districts=N`), each of those plots also shows its agent at work.
+      const AGENT = { building: '🔨', inspecting: '🔍', fixing: '🔧' };
+      const query = new URLSearchParams(location.search);
+      const STAGE = query.has('stage');
+      if (STAGE) document.body.classList.add('stage');
 
       const canvas = document.getElementById('map');
       const g = canvas.getContext('2d');
@@ -109,13 +146,28 @@
       const known = new Map();
 
       // Two cities: a small one that builds itself with each building as it is approved, then the land, once its
-      // districts are under way, with each district's buildings where its builder put them.
+      // districts are under way, with each district's buildings where its builder put them. On the stage, the land
+      // from the start: bare, then split into districts once surveyed.
       let city = newCity();
       let T = 34;
       let land = null;
       let status = {};
       const districts = new Set();
+      const settled = new Map();
+      let first = true;
       let ground;
+
+      // The tile size that fills the canvas's box, and no less than 12.
+      const fit = (w, h) => {
+        const box = canvas.getBoundingClientRect();
+        return Math.max(12, Math.floor(Math.min(box.width / w, box.height / h)));
+      };
+      if (STAGE && Number(query.get('districts')) > 0) {
+        land = newLand({ n: Number(query.get('districts')) });
+        land.plots = null;
+        city = land;
+        T = fit(city.w, city.h);
+      }
 
       function size() {
         canvas.width = city.w * T * dpr;
@@ -147,7 +199,7 @@
         o.strokeStyle = 'rgba(0,0,0,0.08)';
         for (let x = 0; x <= city.w; x++) o.strokeRect(x * T, 0, 0, city.h * T);
         for (let y = 0; y <= city.h; y++) o.strokeRect(0, y * T, city.w * T, 0);
-        if (land) {
+        if (land?.plots) {
           o.strokeStyle = 'rgba(0,0,0,0.35)';
           o.lineWidth = 1;
           for (const p of land.plots) o.strokeRect(p.x * T + 0.5, p.y * T + 0.5, p.w * T - 1, p.h * T - 1);
@@ -167,26 +219,32 @@
           const manifest = await (await fetch(`manifest.json?t=${Date.now()}`)).json();
           for (const id of manifest.buildings) await building(id, manifest.version);
           if (manifest.land && !land) {
-            const survey = await (await fetch('plots.json')).json();
             land = newLand(manifest.land);
-            land.plots = survey.plots;
             city = land;
-            T = 12;
+            T = fit(city.w, city.h);
+          }
+          if (land && !land.plots && (manifest.land || manifest.surveyed)) {
+            land.plots = (await (await fetch('plots.json')).json()).plots;
             size();
           }
           status = manifest.status ?? {};
-          for (const id of manifest.districts ?? []) {
+          for (const id of land?.plots ? (manifest.districts ?? []) : []) {
             if (districts.has(id)) continue;
             districts.add(id);
+            if (!first) settled.set(id, performance.now());
             const { placements } = await (await fetch(`districts/${id}.json`)).json();
             for (const p of placements)
               city.placed.push({ id: p.building, b: await building(p.building), x: p.x, y: p.y, at: city.ticks });
           }
-          const all = manifest.all ?? [...known.keys()];
-          document.getElementById('bar').innerHTML = all
-            .map((id) => {
+          first = false;
+          const kinds =
+            manifest.kinds ?? (manifest.all ?? [...known.keys()]).map((id) => ({ id, name: id, icon: '◻︎' }));
+          const work = manifest.work ?? {};
+          document.getElementById('bar').innerHTML = kinds
+            .map(({ id, name, icon }) => {
               const k = known.get(id);
-              if (!k) return `<span class="b locked">◻︎ ${id}</span>`;
+              const busy = work[id] === 'fix' ? 'fix' : work[id] ? 'busy' : '';
+              if (!k) return `<span class="b locked ${busy}">${STAGE ? icon : '◻︎'} ${STAGE ? name : id}</span>`;
               return `<span class="b ${Date.now() - k.arrived < 2400 ? 'new' : ''}">${k.b.icon} ${k.b.name}</span>`;
             })
             .join('');
@@ -243,12 +301,22 @@
             g.fillText(p.b.icon, cx, cy + 1);
           }
         }
-        if (land) {
+        if (land?.plots) {
           const pulse = 0.5 + 0.5 * Math.sin(now / 260);
+          const scale = canvas.clientWidth / (city.w * T);
           for (const p of land.plots) {
             const s = status[p.id];
             if (s === undefined) {
-              if (districts.has(p.id)) continue;
+              if (districts.has(p.id)) {
+                // Just approved: a green glow that fades.
+                const age = (now - (settled.get(p.id) ?? -1e9)) / 1600;
+                if (age < 1) {
+                  g.strokeStyle = `rgba(60,207,142,${1 - age})`;
+                  g.lineWidth = 3;
+                  g.strokeRect(p.x * T + 1.5, p.y * T + 1.5, p.w * T - 3, p.h * T - 3);
+                }
+                continue;
+              }
               g.fillStyle = 'rgba(12,14,19,0.45)';
               g.fillRect(p.x * T, p.y * T, p.w * T, p.h * T);
               continue;
@@ -259,12 +327,19 @@
             g.strokeStyle = `rgb(${r},${gr},${b})`;
             g.lineWidth = 2;
             g.strokeRect(p.x * T + 1, p.y * T + 1, p.w * T - 2, p.h * T - 2);
+            if (STAGE && Math.min(p.w, p.h) * T * scale >= 40) {
+              g.font = `${Math.round(Math.min(p.w, p.h) * T * 0.46)}px serif`;
+              g.textAlign = 'center';
+              g.textBaseline = 'middle';
+              g.fillText(AGENT[s], (p.x + p.w / 2) * T, (p.y + p.h / 2) * T + 1);
+            }
           }
         }
         requestAnimationFrame(draw);
       }
 
       function hud() {
+        if (STAGE) return;
         const counts = land
           ? `<span>🏙️ <b>${city.placed.length}</b> buildings</span><span>🗺️ <b>${districts.size}</b> of ${land.plots.length} districts</span>`
           : `<span>🏙️ <b>${city.placed.length}</b> buildings</span>`;

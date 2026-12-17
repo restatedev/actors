@@ -2,686 +2,374 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Swarm City · agents build a game</title>
+    <title>Swarm City</title>
     <style>
       :root {
-        --bg: #0c0e13;
-        --panel: #151821;
-        --line: #242836;
+        --bg: #0f1116;
+        --panel: rgba(18, 21, 28, 0.9);
+        --line: #262b36;
         --text: #e8eaf0;
-        --dim: #8a90a2;
-        --faint: #4a5063;
-        --waiting: #262a36;
-        --running: #f5b142;
+        --muted: #8a91a3;
+        --busy: #f5b142;
         --done: #3ccf8e;
+        --ask: #b48cff;
         --failed: #ff5d6c;
-        --person: #b57bff;
-        --blue: #4c8dff;
       }
       * {
         box-sizing: border-box;
       }
-      html,
-      body {
-        height: 100%;
-      }
       body {
         margin: 0;
+        height: 100vh;
+        display: flex;
+        flex-direction: column;
         background: var(--bg);
         color: var(--text);
         font:
           14px/1.4 ui-sans-serif,
           system-ui,
-          -apple-system,
-          'Segoe UI',
           sans-serif;
-        display: flex;
-        flex-direction: column;
+        overflow: hidden;
       }
       header {
-        display: flex;
+        display: grid;
+        grid-template-columns: 1fr auto 1fr;
         align-items: center;
-        gap: 12px;
-        padding: 10px 20px;
+        height: 72px;
+        padding: 0 24px;
         border-bottom: 1px solid var(--line);
       }
-      header h1 {
-        font-size: 18px;
+      h1 {
         margin: 0;
-        font-weight: 650;
-        letter-spacing: -0.01em;
-        white-space: nowrap;
+        font-size: 20px;
       }
-      header h1 span {
-        color: var(--dim);
-        font-weight: 400;
+      header .sub {
+        color: var(--muted);
+        font-size: 13px;
       }
-      .spacer {
-        flex: 1;
+      .stats {
+        display: flex;
+        gap: 40px;
+      }
+      .stat {
+        display: flex;
+        align-items: baseline;
+        gap: 8px;
+        font-variant-numeric: tabular-nums;
+      }
+      .stat b {
+        font-size: 34px;
+        font-weight: 700;
+      }
+      .stat span {
+        color: var(--muted);
+        font-size: 15px;
+      }
+      #agents {
+        color: var(--busy);
+      }
+      #settled {
+        color: var(--done);
+      }
+      .right {
+        display: flex;
+        justify-content: flex-end;
+        align-items: center;
+        gap: 14px;
       }
       .pill {
         display: inline-flex;
         align-items: center;
-        gap: 8px;
-        padding: 5px 12px;
-        border-radius: 999px;
-        background: var(--panel);
+        gap: 6px;
+        padding: 4px 12px;
         border: 1px solid var(--line);
-        color: var(--dim);
+        border-radius: 999px;
+        color: var(--muted);
         font-size: 13px;
-        white-space: nowrap;
       }
-      .pill b {
-        color: var(--text);
-        font-weight: 600;
-      }
-      .pill select {
-        font: inherit;
-        font-weight: 600;
-        color: var(--text);
-        background: transparent;
-        border: 0;
-        padding: 0;
-      }
-      .pill select:disabled {
-        opacity: 1;
-      }
-      .dot {
-        width: 9px;
-        height: 9px;
+      .pill i {
+        width: 8px;
+        height: 8px;
         border-radius: 50%;
         background: var(--done);
-        box-shadow: 0 0 0 3px #3ccf8e33;
       }
-      .down .dot {
+      .pill.down i {
         background: var(--failed);
-        box-shadow: 0 0 0 3px #ff5d6c33;
-        animation: pulse 0.8s infinite;
       }
-      .down {
+      .pill.down {
         color: var(--failed);
-        border-color: #ff5d6c66;
+        border-color: var(--failed);
+      }
+      a {
+        color: var(--muted);
       }
       button {
         font: inherit;
-        font-weight: 600;
+        padding: 9px 18px;
         border: 0;
-        border-radius: 8px;
-        padding: 7px 13px;
-        cursor: pointer;
-        background: #2a2f3d;
-        color: var(--text);
-      }
-      button.primary {
-        background: var(--blue);
+        border-radius: 9px;
+        background: #3a6df0;
         color: #fff;
+        font-weight: 600;
+        cursor: pointer;
       }
-      button.ok {
-        background: var(--done);
-        color: #06281a;
-      }
-      button.no {
-        background: #3a2a30;
-        color: #ffb3bb;
+      button.ghost {
+        background: #262b36;
+        color: var(--text);
       }
       button:disabled {
-        opacity: 0.4;
+        opacity: 0.5;
         cursor: default;
       }
-      a {
-        color: var(--dim);
+      select {
+        font: inherit;
+        padding: 8px;
+        border-radius: 8px;
+        background: #1b1f28;
+        color: var(--text);
+        border: 1px solid var(--line);
       }
       main {
+        position: relative;
         flex: 1;
         min-height: 0;
-        display: grid;
-        grid-template-columns: minmax(0, 1fr) 500px;
-        grid-template-rows: auto auto minmax(0, 1fr);
-        grid-template-areas: 'banner banner' 'board board' 'game side';
-        gap: 12px;
-        padding: 12px 20px 14px;
       }
-      .panel {
+      iframe {
+        width: 100%;
+        height: 100%;
+        border: 0;
+        display: block;
+        transition: filter 0.6s;
+      }
+      main.down iframe {
+        filter: grayscale(1) brightness(0.5);
+      }
+      #phase {
+        position: absolute;
+        left: 50%;
+        top: 16px;
+        transform: translateX(-50%);
+        padding: 9px 20px;
+        border-radius: 999px;
         background: var(--panel);
         border: 1px solid var(--line);
-        border-radius: 12px;
-        padding: 12px 14px;
+        font-size: 16px;
+        white-space: nowrap;
+        transition: all 0.5s;
       }
-      h2 {
-        font-size: 11.5px;
-        text-transform: uppercase;
-        letter-spacing: 0.08em;
-        color: var(--dim);
-        margin: 0 0 8px;
-        font-weight: 600;
-        display: flex;
-        gap: 14px;
-        align-items: baseline;
+      #phase.center {
+        top: 42%;
+        font-size: 24px;
+        padding: 14px 28px;
       }
-      h2 .rest {
-        text-transform: none;
-        letter-spacing: 0;
-        font-weight: 400;
+      #phase a {
+        color: var(--done);
       }
-      h2 .right {
-        margin-left: auto;
-      }
-      .goal {
-        color: var(--dim);
-      }
-      .goal b {
-        color: var(--text);
-        font-weight: 600;
-      }
-      .banner {
-        grid-area: banner;
+      #phase:empty {
         display: none;
-        padding: 10px 14px;
-        border-radius: 10px;
-        background: #2a1116;
-        border: 1px solid #ff5d6c88;
-        color: #ffb3bb;
-        font-weight: 600;
-      }
-      .frozen .banner {
-        display: block;
-      }
-      .frozen .board,
-      .frozen .side .counts {
-        opacity: 0.45;
-      }
-      .board {
-        grid-area: board;
-      }
-      .columns {
-        display: grid;
-        grid-template-columns: repeat(6, minmax(0, 1fr));
-        gap: 8px;
-      }
-      .col h3 {
-        font-size: 10.5px;
-        color: var(--faint);
-        text-transform: uppercase;
-        letter-spacing: 0.08em;
-        margin: 0 0 5px;
-        font-weight: 600;
       }
       .card {
-        display: flex;
-        align-items: center;
-        gap: 6px;
-        background: #10131a;
+        position: absolute;
+        left: 50%;
+        top: 46%;
+        transform: translate(-50%, -50%);
+        width: 560px;
+        padding: 28px 32px;
+        border-radius: 16px;
+        background: var(--panel);
         border: 1px solid var(--line);
-        border-radius: 7px;
-        padding: 4px 7px;
-        margin-bottom: 4px;
-        transition:
-          border-color 0.3s,
-          opacity 0.4s;
-        min-height: 27px;
-      }
-      .card.unplanned {
-        opacity: 0.28;
-        border-style: dashed;
-      }
-      .card.busy {
-        border-color: #f5b14299;
-        box-shadow: 0 0 0 1px #f5b14233;
-      }
-      .card.ask {
-        border-color: #b57bffaa;
-        box-shadow: 0 0 0 1px #b57bff44;
-      }
-      .card .t {
-        font-weight: 600;
-        font-size: 12.5px;
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        flex: 1;
-        min-width: 0;
-      }
-      .card .chips {
-        display: flex;
-        gap: 3px;
-        flex: none;
-      }
-      .chip {
-        font-size: 10px;
-        padding: 1px 6px;
-        border-radius: 999px;
-        background: var(--waiting);
-        color: var(--faint);
-        font-weight: 600;
-        white-space: nowrap;
-      }
-      .chip.running {
-        background: var(--running);
-        color: #2b1d00;
-        animation: pulse 1s infinite;
-      }
-      .chip.done {
-        background: #1d3b2e;
-        color: var(--done);
-      }
-      .chip.failed {
-        background: #3a1d22;
-        color: var(--failed);
-      }
-      .chip.person {
-        background: var(--person);
-        color: #fff;
-        animation: pulse 1.2s infinite;
-      }
-      .chip.fix {
-        background: #3a2a10;
-        color: var(--running);
-      }
-      .chip.fix.done {
-        background: #1d3b2e;
-        color: var(--done);
-      }
-      .chip.fix.running {
-        background: var(--running);
-        color: #2b1d00;
-      }
-      @keyframes pulse {
-        50% {
-          opacity: 0.55;
-        }
-      }
-      .legend {
-        display: flex;
-        gap: 12px;
-        color: var(--dim);
-        font-size: 11.5px;
-        text-transform: none;
-        letter-spacing: 0;
-        font-weight: 400;
-      }
-      .legend i {
-        display: inline-block;
-        width: 8px;
-        height: 8px;
-        border-radius: 50%;
-        margin-right: 5px;
-        vertical-align: 0;
-      }
-      .game {
-        grid-area: game;
-        display: flex;
-        flex-direction: column;
-        min-height: 0;
-      }
-      .game iframe {
-        flex: 1;
-        min-height: 0;
-        width: 100%;
-        border: 0;
-        border-radius: 8px;
-        background: #14171d;
-        display: block;
-      }
-      .live {
-        color: var(--done);
-        font-weight: 600;
-        display: none;
-      }
-      .live a {
-        color: var(--done);
-      }
-      .side {
-        grid-area: side;
-        display: flex;
-        flex-direction: column;
-        gap: 12px;
-        min-height: 0;
-      }
-      .stats {
-        display: grid;
-        grid-template-columns: repeat(4, 1fr);
-        gap: 6px;
-      }
-      .stats div {
-        background: #10131a;
-        border-radius: 8px;
-        padding: 6px 4px;
+        box-shadow: 0 20px 60px #000a;
         text-align: center;
       }
-      .stats b {
-        display: block;
-        font-size: 19px;
-        font-variant-numeric: tabular-nums;
+      .card h2 {
+        margin: 0 0 10px;
+        font-size: 26px;
       }
-      .stats span {
-        color: var(--dim);
-        font-size: 10.5px;
-        line-height: 1.2;
-        display: block;
+      .card p {
+        margin: 0 0 20px;
+        color: var(--muted);
+        font-size: 15px;
       }
-      .stats .zero b {
+      .card .row {
+        display: flex;
+        justify-content: center;
+        align-items: center;
+        gap: 12px;
+      }
+      #ask {
+        border-color: var(--ask);
+      }
+      #killed {
+        border-color: var(--failed);
+      }
+      #killed h2 {
+        color: var(--failed);
+      }
+      #live {
+        border-color: var(--done);
+      }
+      #recovered {
+        position: absolute;
+        right: 20px;
+        bottom: 66px;
+        max-width: 420px;
+        padding: 12px 16px;
+        border-radius: 12px;
+        background: var(--panel);
+        border: 1px solid var(--done);
+        font-size: 14px;
+      }
+      #recovered b {
         color: var(--done);
       }
-      .stats .hot b {
-        color: var(--running);
-      }
-      .bar {
-        display: flex;
-        height: 12px;
-        border-radius: 6px;
-        overflow: hidden;
-        background: var(--waiting);
-        margin: 4px 0 6px;
-      }
-      .bar i {
-        display: block;
-        height: 100%;
-        transition: width 0.4s;
-      }
-      .dlegend {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 4px 12px;
-        color: var(--dim);
-        font-size: 12px;
-      }
-      .dlegend b {
-        color: var(--text);
+      #recovered div {
+        color: var(--muted);
+        margin-top: 4px;
         font-variant-numeric: tabular-nums;
       }
-      .dlegend i {
-        display: inline-block;
-        width: 8px;
-        height: 8px;
-        border-radius: 2px;
-        margin-right: 5px;
-      }
-      .big {
-        font-size: 15px;
-        font-weight: 600;
-      }
-      .big span {
-        color: var(--dim);
-        font-weight: 400;
-      }
-      .ask-panel {
-        border-color: #b57bff88;
-        background: #1b1626;
-      }
-      .ask-panel .what {
-        color: var(--dim);
-        margin: 2px 0 8px;
-        font-size: 13px;
-      }
-      .ask-panel .buttons {
-        display: flex;
-        gap: 8px;
-      }
-      .feedp {
-        flex: 1;
-        min-height: 0;
-        display: flex;
-        flex-direction: column;
-      }
-      .feed {
-        font-size: 12px;
-        flex: 1;
-        min-height: 0;
-        overflow: auto;
-        display: flex;
-        flex-direction: column;
-        gap: 2px;
-      }
-      .feed div {
-        flex: none;
-        color: var(--dim);
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
-      }
-      .feed div:last-child {
-        color: var(--text);
+      [hidden] {
+        display: none !important;
       }
     </style>
   </head>
   <body>
     <header>
-      <h1>Swarm City <span>· a task board and its agents build a game</span></h1>
-      <span class="pill">run <b id="run"></b></span>
-      <label class="pill"
-        >districts
-        <select id="districts"></select
-      ></label>
-      <span class="spacer"></span>
-      <span class="pill" id="worker"><span class="dot"></span><span id="worker-text">swarm process</span></span>
-      <a href="http://localhost:9070" target="_blank">Restate UI ↗</a>
-      <button id="new">New run</button>
-      <button class="primary" id="start">Build the game ▸</button>
+      <div>
+        <h1>Swarm City</h1>
+        <div class="sub">a task board on Restate and its agents build a city</div>
+      </div>
+      <div class="stats">
+        <div class="stat"><b id="agents">0</b><span>agents at work</span></div>
+        <div class="stat"><b id="settled">0</b><span id="of">districts settled</span></div>
+      </div>
+      <div class="right">
+        <span class="pill" id="swarm"><i></i><span id="swarm-text">swarm up</span></span>
+        <a id="details" href="/board">Details</a>
+        <button class="ghost" id="new">New run</button>
+      </div>
     </header>
     <main id="main">
-      <div class="banner">
-        💀 The swarm's process is down. The board, every agent's conversation and every sandbox are kept; Restate
-        retries each agent when the process is back.
+      <iframe id="game" title="The city"></iframe>
+      <div id="phase"></div>
+
+      <div class="card" id="intro" hidden>
+        <h2>Build a city with an agent swarm</h2>
+        <p>
+          A task board starts an agent for every task, each in its own sandbox: a planner, coders and reviewers for the
+          buildings, a surveyor, and a builder and an inspector for every district.
+        </p>
+        <div class="row">
+          <select id="districts"></select>
+          <button id="start">Build the city ▸</button>
+        </div>
       </div>
-      <div class="panel board">
-        <h2>
-          Task board <span class="rest goal">Goal: <b id="goal"></b></span
-          ><span class="rest right" id="progress"></span>
-          <span class="legend"
-            ><span><i style="background: var(--waiting)"></i>waiting</span
-            ><span><i style="background: var(--running)"></i>an agent is on it</span
-            ><span><i style="background: var(--person)"></i>a person</span
-            ><span><i style="background: var(--done)"></i>done</span></span
-          >
-        </h2>
-        <div class="columns" id="columns"></div>
+
+      <div class="card" id="killed" hidden>
+        <h2>The swarm's process is down</h2>
+        <p>
+          kill -9, with agents mid-turn. Every agent's conversation and sandbox are kept: Restate retries each agent
+          when the process is back.
+        </p>
       </div>
-      <div class="panel game">
-        <h2>
-          Swarm City <span class="rest">the game, with what the reviewers and inspectors approved so far</span
-          ><span class="rest right live" id="live"></span>
-        </h2>
-        <iframe id="game" title="The game"></iframe>
+
+      <div class="card" id="ask" hidden>
+        <h2>🙋 Release Swarm City?</h2>
+        <p id="ask-what"></p>
+        <div class="row">
+          <button id="approve">Approve the release</button>
+          <button class="ghost" id="reject">Not yet</button>
+        </div>
       </div>
-      <div class="side">
-        <div class="panel counts">
-          <div class="stats">
-            <div class="hot"><b id="s-agents">0</b><span>agents working now</span></div>
-            <div><b id="s-peak">0</b><span>most at once</span></div>
-            <div><b id="s-sandboxes">0</b><span>agents, each in its own sandbox</span></div>
-            <div><b id="s-requests">0</b><span>model requests</span></div>
-            <div><b id="s-fixes">0</b><span>tasks sent back</span></div>
-            <div><b id="s-repeated">0</b><span>requests sent again after a crash</span></div>
-            <div class="zero"><b id="s-completed">0</b><span>completed requests sent again</span></div>
-            <div class="zero"><b id="s-twice">0</b><span>tasks started twice</span></div>
-          </div>
+
+      <div class="card" id="live" hidden>
+        <h2>🚀 Swarm City is live</h2>
+        <p id="live-what"></p>
+        <div class="row">
+          <a id="open" target="_blank"><button>Open the game ↗</button></a>
         </div>
-        <div class="panel counts" id="dpanel">
-          <h2>Districts</h2>
-          <div class="big" id="dbig">Not surveyed yet</div>
-          <div class="bar" id="dbar"></div>
-          <div class="dlegend" id="dlegend"></div>
-        </div>
-        <div class="panel ask-panel" id="ask" hidden>
-          <h2>Waiting for you</h2>
-          <div><b>Release Swarm City?</b></div>
-          <div class="what" id="ask-what"></div>
-          <div class="buttons">
-            <button class="ok" id="approve">Approve the release</button><button class="no" id="reject">Reject</button>
-          </div>
-        </div>
-        <div class="panel feedp">
-          <h2>What happened</h2>
-          <div class="feed" id="feed"></div>
-        </div>
+      </div>
+
+      <div id="recovered" hidden>
+        ⚡ <b>Back up: every agent picked up where it was.</b>
+        <div id="recovered-what"></div>
       </div>
     </main>
     <script>
       const $ = (id) => document.getElementById(id);
-      const esc = (s) =>
-        String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
       const fresh = () => `city-${Date.now().toString(36).slice(-5)}`;
-
       const params = new URLSearchParams(location.search);
       const run = params.get('run') ?? fresh();
-      if (!params.get('run'))
-        history.replaceState(
-          null,
-          '',
-          `?run=${run}${params.get('districts') ? `&districts=${params.get('districts')}` : ''}`,
-        );
-      $('run').textContent = run;
-      $('game').src = `/game/${run}/`;
+      let districts = Number(params.get('districts') ?? 0);
+      let crashed = false;
+      let liveSince = 0;
 
-      let setup;
-      const COLUMNS = [
-        { title: 'Start', ids: ['plan', 'engine', 'survey'] },
-        { title: 'Tier 1', tier: 0 },
-        { title: 'Tier 2', tier: 1 },
-        { title: 'Tier 3', tier: 2 },
-        { title: 'Tier 4', tier: 3 },
-        { title: 'Ship', ids: ['integrate', 'approve', 'deploy'] },
-      ];
-      const TITLES = {
-        plan: '🧭 Plan',
-        engine: '⚙️ Engine',
-        survey: '🗺️ Survey',
-        integrate: '📦 Integrate',
-        approve: '🙋 Approve',
-        deploy: '🚀 Deploy',
-      };
-      const ROLE = {
-        plan: 'planner',
-        engine: 'coder',
-        survey: 'surveyor',
-        integrate: 'integrator',
-        approve: 'person',
-        deploy: 'integrator',
-      };
-      const DCOLORS = {
-        approved: 'var(--done)',
-        inspecting: 'var(--blue)',
-        building: 'var(--running)',
-        fixing: 'var(--failed)',
-      };
-
-      const chip = (label, status, extra = '') => `<span class="chip ${status ?? ''} ${extra}">${label}</span>`;
-      const card = (cls, title, chips) =>
-        `<div class="card ${cls}"><span class="t">${title}</span><span class="chips">${chips}</span></div>`;
-
-      function renderBoard(tasks) {
-        const by = new Map(tasks.map((t) => [t.id, t]));
-        $('columns').innerHTML = COLUMNS.map((col) => {
-          let cards;
-          if (col.ids) {
-            cards = col.ids.map((id) => {
-              const t = by.get(id);
-              const cls = !t ? 'unplanned' : t.status === 'running' ? 'busy' : t.status === 'person' ? 'ask' : '';
-              return card(cls, TITLES[id], chip(ROLE[id], t?.status));
-            });
-          } else {
-            cards = setup.buildings
-              .filter((b) => b.tier === col.tier)
-              .map((b) => {
-                const build = by.get(`build:${b.id}`);
-                const review = by.get(`review:${b.id}`);
-                const fx = tasks.filter((t) => t.id.startsWith(`fix:${b.id}#`));
-                const cls = !build
-                  ? 'unplanned'
-                  : [build, review, ...fx].some((t) => t?.status === 'running')
-                    ? 'busy'
-                    : '';
-                // A review sent back waits for the fix: show that it failed, not that it has yet to start.
-                const sentBack = review?.status === 'waiting' && review.rounds > 0;
-                const chips =
-                  chip('build', build?.status) +
-                  chip(sentBack ? 'review ✗' : 'review', sentBack ? 'failed' : review?.status) +
-                  fx.map((f) => chip('fix', f.status, 'fix')).join('');
-                return card(cls, `${b.icon} ${esc(b.name)}`, chips);
-              });
-          }
-          return `<div class="col"><h3>${col.title}</h3>${cards.join('')}</div>`;
-        }).join('');
+      function begin(n) {
+        districts = n;
+        history.replaceState(null, '', `?run=${run}&districts=${n}`);
+        $('details').href = `/board?run=${run}&districts=${n}`;
+        $('game').src = `/game/${run}/?stage&districts=${n}`;
+        $('of').textContent = `of ${n} districts settled`;
       }
 
-      function renderDistricts(tasks) {
-        const by = new Map(tasks.map((t) => [t.id, t]));
-        const builds = tasks.filter((t) => t.id.startsWith('district:'));
-        if (builds.length === 0) return;
-        const fixes = new Map();
-        for (const t of tasks) {
-          const m = /^fix:(d\d+)#/.exec(t.id);
-          if (m) fixes.set(m[1], [...(fixes.get(m[1]) ?? []), t]);
-        }
-        const c = { approved: 0, inspecting: 0, building: 0, fixing: 0, waiting: 0 };
-        let sentBack = 0;
-        for (const t of builds) {
-          const d = t.id.slice('district:'.length);
-          const inspect = by.get(`inspect:${d}`);
-          const fx = fixes.get(d) ?? [];
-          sentBack += fx.length;
-          if (inspect?.status === 'done') c.approved++;
-          else if (fx.some((f) => f.status === 'running')) c.fixing++;
-          else if (inspect?.status === 'running') c.inspecting++;
-          else if (t.status === 'running') c.building++;
-          else c.waiting++;
-        }
-        const n = builds.length;
-        $('dbig').innerHTML = `${c.approved} <span>of ${n} districts approved</span>`;
-        $('dbar').innerHTML = ['approved', 'inspecting', 'building', 'fixing']
-          .map((k) => `<i style="width:${(100 * c[k]) / n}%;background:${DCOLORS[k]}"></i>`)
-          .join('');
-        $('dlegend').innerHTML =
-          ['building', 'inspecting', 'fixing']
-            .map((k) => `<span><i style="background:${DCOLORS[k]}"></i><b>${c[k]}</b> ${k}</span>`)
-            .join('') +
-          `<span><b>${c.waiting}</b> waiting for their buildings</span><span><b>${sentBack}</b> sent back so far</span>`;
-        $('districts').innerHTML = `<option>${n}</option>`;
+      /** One line on what the swarm is doing now. */
+      function phase(tasks, by) {
+        const running = (id) => by.get(id)?.status === 'running';
+        if (by.get('deploy')?.status === 'done') return '✅ Deployed';
+        if (running('deploy')) return '🚀 The integrator deploys';
+        if (by.get('approve')?.status === 'person') return '🙋 The board waits for a person';
+        if (running('integrate')) return '📦 The integrator runs the release check over the whole land';
+        if (tasks.some((t) => t.status === 'running' && /^(district|inspect|fix):d\d/.test(t.id)))
+          return '🔨 Builders settle the districts, 🔍 inspectors check them';
+        if (running('survey'))
+          return `🗺️ The surveyor splits the land into ${districts} districts; coders write the buildings`;
+        if (running('engine')) return "⚙️ A coder writes the game's engine";
+        if (running('plan')) return '🧭 The planner breaks the goal into tasks';
+        if (tasks.some((t) => t.status === 'running')) return '🧱 Coders write the buildings, reviewers test them';
+        return '';
       }
 
       function render(s) {
-        $('main').classList.toggle('frozen', !s.up);
-        $('worker').classList.toggle('down', !s.up);
-        $('worker-text').textContent = s.up ? 'swarm process up' : 'swarm process down';
+        $('main').classList.toggle('down', !s.up);
+        $('swarm').classList.toggle('down', !s.up);
+        $('swarm-text').textContent = s.up ? 'swarm up' : 'swarm down';
         const c = s.counters;
-        $('s-sandboxes').textContent = c.sandboxes;
-        $('s-requests').textContent = c.requests.toLocaleString('en');
-        $('s-repeated').textContent = c.repeated;
-        $('s-completed').textContent = c.repeatedCompleted;
-        $('s-twice').textContent = c.startedTwice;
-        $('s-peak').textContent = s.peak ?? 0;
-        // Down: nothing answers the board's view, so keep what the page shows.
-        if (!s.up) return;
-
-        const tasks = s.board.tasks;
-        renderBoard(tasks);
-        renderDistricts(tasks);
-        const done = tasks.filter((t) => t.status === 'done').length;
-        $('progress').textContent = tasks.length
-          ? `${done.toLocaleString('en')} of ${tasks.length.toLocaleString('en')} tasks done`
-          : '';
-        $('s-agents').textContent = tasks.filter((t) => t.status === 'running').length;
-        $('s-fixes').textContent = tasks.filter((t) => t.id.startsWith('fix:')).length;
-        $('start').disabled = tasks.length > 0;
-        $('districts').disabled = tasks.length > 0;
-
-        const approve = tasks.find((t) => t.id === 'approve');
-        $('ask').hidden = approve?.status !== 'person';
-        const integrated = tasks.find((t) => t.id === 'integrate');
-        $('ask-what').textContent = integrated?.result ? `The release check passed: ${integrated.result}` : '';
-
-        const deployed = tasks.find((t) => t.id === 'deploy' && t.status === 'done');
-        $('live').style.display = deployed ? 'inline' : 'none';
-        if (deployed && !$('live').dataset.shown) {
-          $('live').dataset.shown = '1';
-          $('live').innerHTML = `🚀 Deployed: <a href="/site/${run}/" target="_blank">/site/${run}/</a>`;
+        if (!s.up) {
+          // Nothing answers the board while the process is down: keep what the page shows.
+          $('killed').hidden = false;
+          $('ask').hidden = $('live').hidden = $('recovered').hidden = true;
+          crashed = true;
+          return;
         }
+        $('killed').hidden = true;
+        const tasks = s.board.tasks;
+        const by = new Map(tasks.map((t) => [t.id, t]));
+        $('intro').hidden = tasks.length > 0;
+        $('agents').textContent = tasks.filter((t) => t.status === 'running').length;
+        $('settled').textContent = tasks.filter((t) => t.id.startsWith('inspect:') && t.status === 'done').length;
 
-        const feed = $('feed');
-        const atBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 30;
-        feed.innerHTML = s.board.events.map((e) => `<div>${esc(e.text)}</div>`).join('');
-        if (atBottom) feed.scrollTop = feed.scrollHeight;
+        $('phase').textContent = phase(tasks, by);
+        if (by.get('deploy')?.status === 'done')
+          $('phase').innerHTML = `✅ Deployed · <a href="/site/${run}/" target="_blank">open the game ↗</a>`;
+        // Until the engine is written there is no city to show: the line goes in the middle.
+        $('phase').classList.toggle('center', tasks.length > 0 && by.get('engine')?.status !== 'done');
+
+        const ask = by.get('approve')?.status === 'person';
+        $('ask').hidden = !ask;
+        const checked = /^\d+ districts, \d+ buildings/.exec(by.get('integrate')?.result ?? '')?.[0];
+        if (ask)
+          $('ask-what').textContent = checked ? `The release check passed: ${checked}.` : 'The release check passed.';
+
+        const live = by.get('deploy')?.status === 'done';
+        if (live && !liveSince) liveSince = Date.now();
+        $('live').hidden = !live || Date.now() - liveSince > 8000;
+        $('open').href = `/site/${run}/`;
+        const done = tasks.filter((t) => t.status === 'done').length;
+        $('live-what').textContent =
+          `${done} of ${tasks.length} tasks done, by ${c.sandboxes} agents, each in its own sandbox.`;
+
+        $('recovered').hidden = !crashed || live;
+        $('recovered-what').textContent =
+          `${c.startedTwice} tasks started twice · ${c.repeatedCompleted} completed model requests sent again`;
       }
 
       async function poll() {
@@ -699,24 +387,21 @@
       };
       $('approve').addEventListener('click', decide(true));
       $('reject').addEventListener('click', decide(false));
+      $('districts').addEventListener('change', () => begin(Number($('districts').value)));
       $('start').addEventListener('click', async () => {
         $('start').disabled = $('districts').disabled = true;
-        await fetch('/api/start', {
-          method: 'POST',
-          body: JSON.stringify({ run, districts: Number($('districts').value) }),
-        });
+        await fetch('/api/start', { method: 'POST', body: JSON.stringify({ run, districts }) });
       });
-      $('new').addEventListener('click', () => (location.search = `?run=${fresh()}&districts=${$('districts').value}`));
+      $('new').addEventListener('click', () => (location.search = `?run=${fresh()}&districts=${districts}`));
 
       (async () => {
-        setup = await (await fetch('/api/setup')).json();
-        $('goal').textContent = setup.goal;
-        const chosen = Number(params.get('districts') ?? setup.districts);
+        const setup = await (await fetch('/api/setup')).json();
+        const chosen = districts || setup.districts;
         $('districts').innerHTML = [...new Set([25, 50, 100, 200, 500, 1000, chosen])]
           .sort((a, b) => a - b)
-          .map((n) => `<option ${n === chosen ? 'selected' : ''}>${n}</option>`)
+          .map((n) => `<option value="${n}" ${n === chosen ? 'selected' : ''}>${n} districts</option>`)
           .join('');
-        renderBoard([]);
+        begin(chosen);
         poll();
       })();
     </script>

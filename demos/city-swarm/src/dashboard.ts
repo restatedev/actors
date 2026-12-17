@@ -19,7 +19,11 @@ import { traceFile } from './trace.ts';
 const INGRESS = process.env.RESTATE_INGRESS ?? 'http://localhost:8080';
 const SWARM = process.env.SWARM ?? 'http://localhost:9080';
 const PORT = Number(process.env.DASHBOARD_PORT ?? 3000);
-const PAGE = new URL('../public/index.html', import.meta.url);
+// The city, and the details: the task board, the counters and what happened.
+const PAGES: Record<string, URL> = {
+  '/': new URL('../public/index.html', import.meta.url),
+  '/board': new URL('../public/board.html', import.meta.url),
+};
 
 interface TaskRow {
   id: string;
@@ -108,18 +112,27 @@ async function state(run: string) {
 }
 
 /**
- * The game as it is being built: the volume, with a manifest of the buildings whose review is done. Once districts
- * are under way, it adds the land, the districts whose inspection is done, and what each other district is going
- * through, which the game shows on its plot.
+ * The game as it is being built: the volume, with a manifest of the buildings whose review is done and of what is
+ * under way on the others. Once the land is surveyed, it adds the districts whose inspection is done and what each
+ * other district is going through, which the game shows on its plot (`surveyed`, and `land` once districts are under
+ * way, for the game's small city to give way to the land).
  */
 async function manifest(run: string) {
   const board = (await ingress(`board/${run}/state`)) as Board;
   const by = new Map(board.tasks.map((t) => [t.id, t]));
   const done = new Set(board.tasks.filter((t) => t.status === 'done').map((t) => t.id));
   const approved = BUILDINGS.filter((b) => done.has(`review:${b.id}`)).map((b) => b.id);
+  // What a coder, a reviewer or a fix is doing on each building that is not approved yet.
+  const work: Record<string, string> = {};
+  for (const t of board.tasks) {
+    const m = /^(build|review|fix):([a-z]+)(?:#\d+)?$/.exec(t.id);
+    if (t.status === 'running' && m) work[m[2]!] = m[1]!;
+  }
   const manifest: Record<string, unknown> = {
     buildings: approved,
     all: BUILDINGS.map((b) => b.id),
+    kinds: BUILDINGS.map(({ id, name, icon }) => ({ id, name, icon })),
+    work,
     version: done.size,
   };
   const fixing = new Set(
@@ -137,10 +150,11 @@ async function manifest(run: string) {
     else if (by.get(`inspect:${d}`)?.status === 'running') status[d] = 'inspecting';
     else if (t.status === 'running') status[d] = 'building';
   }
-  const surveyed = join(volume(run), 'plots.json');
-  if ((districts.length > 0 || Object.keys(status).length > 0) && existsSync(surveyed)) {
-    const { n, seed } = JSON.parse(readFileSync(surveyed, 'utf8')) as { n: number; seed: number };
-    Object.assign(manifest, { land: { n, seed }, districts, status });
+  const plots = join(volume(run), 'plots.json');
+  if (existsSync(plots)) {
+    const { n, seed } = JSON.parse(readFileSync(plots, 'utf8')) as { n: number; seed: number };
+    Object.assign(manifest, { surveyed: { n, seed }, districts, status });
+    if (districts.length > 0 || Object.keys(status).length > 0) manifest.land = { n, seed };
   }
   return manifest;
 }
@@ -149,7 +163,7 @@ const TYPES: Record<string, string> = { '.html': 'text/html', '.js': 'text/javas
 
 // Reloads itself until the engine's coder has pushed the game's page to the volume.
 const WAITING = `<!DOCTYPE html><meta http-equiv="refresh" content="2"><body style="margin:0;height:100vh;display:grid;place-items:center;background:#14171d;
-  color:#6c7386;font:14px system-ui">Waiting for the engine…</body>`;
+  color:#6c7386;font:14px system-ui"><span id="w">Waiting for the engine…</span><script>if (/stage/.test(location.search)) w.remove();</script></body>`;
 
 async function files(res: ServerResponse, root: string, path: string, run: string, live: boolean) {
   if (live && path === 'manifest.json') return send(res, 200, TYPES['.json']!, JSON.stringify(await manifest(run)));
@@ -182,7 +196,8 @@ createServer(async (req, res) => {
       const [, kind, run, path] = served as unknown as [string, string, string, string];
       return await files(res, kind === 'game' ? volume(run) : site(run), path, run, kind === 'game');
     }
-    if (req.method === 'GET' && url.pathname === '/') return send(res, 200, 'text/html', readFileSync(PAGE));
+    const page = PAGES[url.pathname];
+    if (req.method === 'GET' && page) return send(res, 200, 'text/html', readFileSync(page));
     let answer: unknown;
     if (req.method === 'GET' && url.pathname === '/api/setup') {
       answer = { goal: GOAL, buildings: BUILDINGS, districts: DISTRICTS };
