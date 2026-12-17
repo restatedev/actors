@@ -5,13 +5,14 @@ Each one is a file you run with Node (24 or later), from here, after
 [Run an example](#run-an-example)). New to it all? Begin with
 [the tutorial](../template/README.md), one concept per file.
 
-| File                                 | What                                                                                      |
-| ------------------------------------ | ----------------------------------------------------------------------------------------- |
-| [`notes.ts`](basic/notes.ts)         | SQL in an actor, with `ctx.db`                                                            |
-| [`orders.ts`](basic/orders.ts)       | Orders with spans, calls and a send: the program of the README's pictures of Restate's UI |
-| [`pi.ts`](basic/pi.ts)               | pi-durable on an actor, with a tool that books rooms in another actor (`OPENAI_API_KEY`)  |
-| [`langgraph.ts`](basic/langgraph.ts) | The same on LangGraph, its checkpoints in the key's database (`OPENAI_API_KEY`)           |
-| [`opencode.ts`](basic/opencode.ts)   | The same on OpenCode, its state in the key's `opencode` database (`OPENAI_API_KEY`)       |
+| File                                             | What                                                                                                 |
+| ------------------------------------------------ | ---------------------------------------------------------------------------------------------------- |
+| [`notes.ts`](basic/notes.ts)                     | SQL in an actor, with `ctx.db`                                                                       |
+| [`orders.ts`](basic/orders.ts)                   | Orders with spans, calls and a send: the program of the README's pictures of Restate's UI            |
+| [`pi.ts`](basic/pi.ts)                           | pi-durable on an actor, with a tool that books rooms in another actor (`OPENAI_API_KEY`)             |
+| [`langgraph.ts`](basic/langgraph.ts)             | The same on LangGraph, its checkpoints in the key's database (`OPENAI_API_KEY`)                      |
+| [`opencode.ts`](basic/opencode.ts)               | The same on OpenCode, its state in the key's `opencode` database (`OPENAI_API_KEY`)                  |
+| [`opencode-coding.ts`](basic/opencode-coding.ts) | OpenCode as a coding agent with its own tools, each key in a directory of its own (`OPENAI_API_KEY`) |
 
 The framework examples use each framework's own API, with
 [`@restatedev/agents`](../agents/README.md) for its storage and for what a
