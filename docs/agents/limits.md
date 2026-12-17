@@ -156,10 +156,21 @@ for the limits that have one.
 - **Two concurrent `ask` calls (`Promise.all`) boot two hosts on one database** (T-3). Today: `await` each `ask` before
   starting the next.
 - **OpenCode touches host credential and XDG paths even with discovery disabled** (T-46, A-54). Discovery of project,
-  global, and system config, instructions, skills, and `auth.json` is unconditionally off, and `core/environment` is
+  global, and system config, instructions, skills, and `auth.json` is off without `directory`, and `core/environment` is
   omitted from prompts, yet OpenCode 2.4.5 still probes `~/.aws/*` and `~/.config/gcloud/*` and creates empty XDG and
   temp directories (`~/.local/share/opencode`, `~/.config/opencode`, `~/.local/state/opencode`, `~/.cache/opencode`,
   `/tmp/opencode`). Today: run the service in a container or restricted environment if those paths must not be touched.
+- **With `directory`, the shell tool reaches everything the endpoint's process reaches** (T-53). It runs commands as the
+  endpoint's user with the endpoint's environment: other keys' directories, every file the process can read or write,
+  and every environment variable, a model API key included. OpenCode also tells every key's model to prefer one
+  temporary directory, the process's (`<os.tmpdir()>/opencode`). Today: run a coding agent in a container or a sandbox
+  ([what the shell can reach](../integrations/opencode.md#what-the-shell-can-reach)).
+- **A key's files are on one machine's disk; its conversation is in Restate** (T-50). An attempt on another machine,
+  or after the disk is cleaned, finds the directory missing or empty while the conversation refers to its files. Today:
+  keep each key's directory on a disk every attempt of the key reaches.
+- **A key works only where its directory is configured now** (T-50, T-51). A key whose session was made elsewhere is
+  moved to the configured directory before its turn; without `directory`, every built-in tool call fails. A process a
+  command left in the background keeps running after the turn (T-52).
 
 ## Exactly
 

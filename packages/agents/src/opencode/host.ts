@@ -1,6 +1,7 @@
 import { Bus } from '@opencode/core/bus';
 import { Config } from '@opencode/core/config';
 import { Database as OpenCodeDatabase } from '@opencode/core/database/database';
+import { EnvironmentHost } from '@opencode/core/environment/host';
 import { InstructionDiscovery } from '@opencode/core/instruction-discovery';
 import { InstructionBuiltIns } from '@opencode/core/instructions/builtins';
 import { fromPromise } from '@opencode/core/plugin/promise';
@@ -15,6 +16,7 @@ import { createEmbeddedRoutes } from '@opencode/server/routes';
 import { ServerWorkerd } from '@opencode/server/workerd';
 import type * as restate from '@restatedev/actors';
 import { Cause, Context, Effect, Exit, Layer, Logger, References, Scope } from 'effect';
+import { ChildProcessSpawner } from 'effect/process';
 import type { SqlClient } from 'effect/sql';
 import { sqlClientLayer, unwrapTerminal } from './sql.ts';
 
@@ -49,12 +51,17 @@ function openCodeDatabaseLayer(db: restate.Database) {
   );
 }
 
-function discoveryOff(config: Record<string, unknown>) {
-  return [
+/** Config is the inline object alone; instructions are none, or with `local` the project's and the working directory. */
+function discoveryOff(config: Record<string, unknown>, local: boolean) {
+  const off = [
     Config.node.replace(
       Config.configured({ project: false, global: false, system: false, content: JSON.stringify(config) }),
     ),
-    InstructionDiscovery.node.replace(InstructionDiscovery.configured({ project: false, global: false })),
+    InstructionDiscovery.node.replace(InstructionDiscovery.configured({ project: local, global: false })),
+  ];
+  if (local) return off;
+  return [
+    ...off,
     InstructionBuiltIns.node.replace(
       InstructionBuiltIns.node.mapLayer((layer) =>
         Layer.effect(
@@ -77,6 +84,8 @@ export interface BootOptions {
   fetch?: typeof globalThis.fetch;
   /** When set, wraps every registered tool so an already-aborted turn neither starts a tool nor feeds its rejection back to the model. */
   signal?: AbortSignal;
+  /** OpenCode's local environment, as its Node server has it: the built-in tools work on this machine, in the session's directory. */
+  local?: boolean;
 }
 
 export interface BootedHost {
@@ -125,9 +134,14 @@ function runEffect<A, E>(effect: Effect.Effect<A, E>, options?: { signal?: Abort
   });
 }
 
-function isDatabaseReplacement(replacement: object): boolean {
-  const key = Object.getOwnPropertySymbols(replacement).find((s) => s.description === 'LayerNode.Replacement');
-  return Boolean(key && (replacement as Record<symbol, { source: unknown }>)[key]?.source === OpenCodeDatabase.node);
+/** Which workerd replacements apply: never its database; with `local`, not the two that take away files and shell. */
+function kept(local: boolean) {
+  return (replacement: object) => {
+    const key = Object.getOwnPropertySymbols(replacement).find((s) => s.description === 'LayerNode.Replacement');
+    const node = key && (replacement as Record<symbol, { source?: { service?: unknown } }>)[key]?.source;
+    if (node === OpenCodeDatabase.node) return false;
+    return !local || (node !== EnvironmentHost.node && node?.service !== ChildProcessSpawner.ChildProcessSpawner);
+  };
 }
 
 /** Wrap `baseFetch` so every request aborts when either the caller's signal (including `Request.signal`) or `stop` aborts. */
@@ -144,7 +158,7 @@ export function abortableFetch(baseFetch: typeof globalThis.fetch, stop: AbortSi
 /** Boot OpenCode's workerd profile on `db` through `createEmbeddedRoutes` + `ServerFetch.build`. */
 export async function bootOpenCode(
   db: restate.Database,
-  { config = {}, plugins = [], fetch, signal }: BootOptions = {},
+  { config = {}, plugins = [], fetch, signal, local = false }: BootOptions = {},
 ): Promise<BootedHost> {
   const alarm = { setAlarm: async () => {}, deleteAlarm: async () => {} };
   const profile = { storage: alarm as never, models: { fetch: false } };
@@ -155,7 +169,7 @@ export async function bootOpenCode(
     ServerWorkerd.serverOptions({ ...profile, config: { content: JSON.stringify(config) }, fetch: abortable }),
     [
       OpenCodeDatabase.node.replace(openCodeDatabaseLayer(db)),
-      ...ServerWorkerd.replacements(profile).filter((r: object) => !isDatabaseReplacement(r)),
+      ...ServerWorkerd.replacements(profile).filter(kept(local)),
       SessionStore.node.replace(
         SessionStore.node.mapLayer((layer) =>
           Layer.effect(
@@ -170,7 +184,7 @@ export async function bootOpenCode(
       SessionRestart.node.replace(
         SessionRestart.node.mapLayer(() => SessionRestart.layer({ maxAttempts: Infinity }) as never),
       ),
-      ...discoveryOff(config),
+      ...discoveryOff(config, local),
     ],
   );
   const scope = Scope.makeUnsafe();

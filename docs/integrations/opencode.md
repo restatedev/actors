@@ -211,13 +211,97 @@ const transfer: Plugin.Plugin = {
   Forward it to slow work such as `fetch`. A tool that honours `signal` stops immediately; a tool that ignores `signal`
   continues running in the process after OpenCode's ~5 s interrupt grace window, when the turn ends cancelled.
 
+## A coding agent
+
+OpenCode's own tools work on files and run commands: `read`, `write`, `edit`, `grep`, `glob` and `shell`. They are
+registered by default, but the integration boots OpenCode without a filesystem or a shell, so each call fails with
+OpenCode's own error (such as `Unable to read <path>` or `Unable to execute command: <command>`), and the model is told
+so. The `directory` option gives each key a directory on the machine the endpoint runs on, where these tools work. The
+code in this section comes from [`packages/examples/basic/opencode-coding.ts`](../../packages/examples/basic/opencode-coding.ts),
+an assistant with no tool of its own:
+
+<!-- from: packages/examples/basic/opencode-coding.ts#agent -->
+
+```ts
+const agent = opencode({
+  config: {
+    default_agent: 'build',
+    provider: { openai: { options: { apiKey: '{env:OPENAI_API_KEY}' } } },
+    // OpenCode waits for a person in two places. Nobody is here to answer, so the turn would wait until cancelled:
+    permissions: [
+      // Its question tool, which asks the user to choose: removed, so the model decides by itself.
+      { action: 'question', resource: '*', effect: 'deny' },
+      // Its approval before it reads a .env file: refused, so the model is told it may not.
+      { action: 'read', resource: '*.env', effect: 'deny' },
+      { action: 'read', resource: '*.env.*', effect: 'deny' },
+    ],
+  },
+  model: { providerID: 'openai', id: 'gpt-6-sol' },
+  agent: 'build',
+  directory: (ctx) => workspace(ctx.key),
+});
+```
+
+- **The directory:** `directory(ctx)` returns an absolute path, which the integration creates if it is missing. A
+  relative path fails the turn with a `TerminalError`, and so does the function throwing one (the example's
+  `workspace` refuses a key that is not a plain name, so that no key's directory lands outside the others'). The
+  tools work there, and paths the model gives are read from there.
+- **A key's directory is the one configured now:** a key whose session was made elsewhere (before the option was
+  set, or with another directory) is moved by OpenCode's own `Session.move` before the turn, and the model is told its
+  new working directory. Without the option, every built-in tool call fails again, whatever the key's session holds.
+- **History:** `messages` and `transcript` read the session without calling `directory`, in a handler or a view, and
+  create or move nothing.
+- **What the model is shown:** OpenCode's environment block, which gives the working directory, the workspace root
+  folder (the root of a git repository the directory is in, or the directory), whether the directory is in a git
+  repository, the platform, and a line telling the model to prefer OpenCode's temporary directory
+  (`<os.tmpdir()>/opencode`) over `/tmp`, as "pre-created and approved for external access"; the directory's
+  `AGENTS.md` and `CLAUDE.md`, and the `AGENTS.md` of a git repository the directory is in. Its `opencode.json`, global instructions,
+  `auth.json`, and skills stay off (a `skill` call fails with `Unable to load skill <id>`).
+- **Two waits:** OpenCode's `question` tool waits for the user's answer, and the `build` agent asks the user's approval
+  before it reads a `.env` file. With nobody to answer, the turn waits until it is cancelled. The example's two rules
+  deny both: the `question` tool is no longer offered, and a `.env` read fails with `Permission denied: read`.
+- **Search:** `grep` and `glob` run ripgrep (`rg`) from `PATH`. Without one, OpenCode tries to download it through the
+  `fetch` the agent is given, and a refused download fails each search with `ripgrep execution failed`.
+
+### What the shell can reach
+
+> **The `shell` tool runs commands as the endpoint's user, with the endpoint's environment. It can reach every file the
+> endpoint's process can reach, other keys' directories included, and read every environment variable of the
+> endpoint, a model API key included.** The directory is where the tools start, not a boundary: `cat ../bob/notes.txt`,
+> `printenv OPENAI_API_KEY`, and `read` or `write` with an absolute path elsewhere all succeed. Run a coding agent only
+> where the agent may do what the endpoint's process may do: in a container or a sandbox.
+
+OpenCode's temporary directory, which the model is told to prefer for scratch files, belongs to the endpoint's process,
+not to a key: every key's turns are steered to the same one. OpenCode derives it from `os.tmpdir()` when it loads, and
+has no setting of its own for it.
+
+### A command when a turn stops
+
+- **Cancelled:** OpenCode stops the running command and the processes it started before `ask` rejects with
+  `CancelledError`. The model is not asked again.
+- **The attempt dies:** the command ends when the attempt's OpenCode host closes. On the next attempt `SessionRestart`
+  resumes the turn: the model is told that the call was interrupted (`Tool execution interrupted: shell`), and OpenCode
+  does not run the command again. What the command wrote stays in the directory, a half-written file included.
+- **Left behind:** a process that a finished command starts in the background (`sleep 300 &`) keeps running after the
+  turn. A `shell` call with `background: true` ends when the host closes.
+
+### Where the files live
+
+The conversation is in Restate and follows the key everywhere. The directory is on one machine's disk: an attempt on
+another machine, or after the disk is cleaned, finds it missing or empty, while the conversation still refers to its
+files. Keep each key on a disk that every attempt of the key reaches.
+
+OpenCode also writes outside the directory, in its data directory (`~/.local/share/opencode`): the output of each shell
+command (`shell/`, kept seven days), and, for a directory in a git repository, its snapshots (`snapshot/`).
+
 ## What OpenCode is shown of the machine
 
-Discovery of machine and project files is unconditionally disabled (with no option to enable it): OpenCode does not
-read `opencode.json`, `AGENTS.md`, `CLAUDE.md`, `SKILL.md`, `auth.json`, `/etc/opencode`, or `~/.claude`. Its
+Without `directory` ([a coding agent](#a-coding-agent)), discovery of machine and project files is off, and no other
+option turns it on: OpenCode does not read `opencode.json`, `AGENTS.md`, `CLAUDE.md`, `SKILL.md`, `auth.json`, `/etc/opencode`, or `~/.claude`. Its
 `core/environment` system prompt block is omitted so model requests carry no host working directory, platform, date, or
 git status, and `ses_main` is created with the fixed location `'/'` (never `process.cwd()`) so nothing of the process
-working directory is stored in the `opencode` database.
+working directory is stored in the `opencode` database. With `directory`, the environment block and the project's
+instructions reach the model ([a coding agent](#a-coding-agent)).
 
 Observed under `strace` on Linux, OpenCode 2.4.5's runtime still performs three host interactions:
 
@@ -272,25 +356,28 @@ See [turns](../agents/turns.md) for a comparison with pi and LangGraph.
 | `opencode(options?)`        | Configure an OpenCode agent once at module scope, returning `{ ask, open, messages, transcript }`.                                 |
 | `messages(ctx, options?)`   | The session's stored `OpenCodeMessage[]` in ascending order, in a handler or a view; `[]` before the first turn (without booting). |
 | `transcript(ctx, options?)` | The session as plain `{ role, text }` `TranscriptEntry[]`, in a handler or a view; `[]` before the first turn (without booting).   |
-| `OpenCodeOptions`           | Configuration: `config`, `model`, `agent`, `plugins`, `fetch`.                                                                     |
+| `OpenCodeOptions`           | Configuration: `config`, `model`, `agent`, `plugins`, `fetch`, `directory`.                                                        |
 | `OpenCodeAgent`             | Configured agent handle returned by `opencode()`: `{ ask, open, messages, transcript }`.                                           |
 | `OpenCodeSession`           | Scoped `AsyncDisposable` host returned by `agent.open(ctx)`: `{ session, ask, messages, transcript, close }`.                      |
 | `AskOptions`                | Per-turn options: `requestId` (default `ctx.invocation.id`).                                                                       |
 | `OpenCodeMessage`           | Alias for OpenCode's `SessionMessage.Info`.                                                                                        |
 | `TranscriptEntry`           | `{ role: 'user' \| 'assistant' \| 'tool call', text: string }`.                                                                    |
 
-| Option    | Required | Purpose                                                                                                                                                                                                                                                                                                                  |
-| --------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `config`  | no       | OpenCode configuration object (`provider`, `default_agent`, …), inline.                                                                                                                                                                                                                                                  |
-| `model`   | no       | `{ providerID, id }` passed when `ses_main` is created on the key's first turn; a key keeps it afterwards.                                                                                                                                                                                                               |
-| `agent`   | no       | Agent name passed when `ses_main` is created on the key's first turn; a key keeps it afterwards.                                                                                                                                                                                                                         |
-| `plugins` | no       | `Plugin.Plugin[]` or `(ctx: restate.ActorContext) => Plugin.Plugin[]`.                                                                                                                                                                                                                                                   |
-| `fetch`   | no       | Custom `fetch` wrapped with the host's abort signal for HTTP provider requests (default `globalThis.fetch`). OpenCode's OpenAI provider defaults to WebSocket (`transport: 'websocket'`), which connects directly via `ws` and bypasses `fetch` unless OpenCode falls back to HTTP or `transport: 'http'` is configured. |
+| Option      | Required | Purpose                                                                                                                                                                                                                                                                                                                  |
+| ----------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `config`    | no       | OpenCode configuration object (`provider`, `default_agent`, …), inline.                                                                                                                                                                                                                                                  |
+| `model`     | no       | `{ providerID, id }` passed when `ses_main` is created on the key's first turn; a key keeps it afterwards.                                                                                                                                                                                                               |
+| `agent`     | no       | Agent name passed when `ses_main` is created on the key's first turn; a key keeps it afterwards.                                                                                                                                                                                                                         |
+| `plugins`   | no       | `Plugin.Plugin[]` or `(ctx: restate.ActorContext) => Plugin.Plugin[]`.                                                                                                                                                                                                                                                   |
+| `fetch`     | no       | Custom `fetch` wrapped with the host's abort signal for HTTP provider requests (default `globalThis.fetch`). OpenCode's OpenAI provider defaults to WebSocket (`transport: 'websocket'`), which connects directly via `ws` and bypasses `fetch` unless OpenCode falls back to HTTP or `transport: 'http'` is configured. |
+| `directory` | no       | `(ctx: restate.ActorContext) => string`: the key's directory, an absolute path, where OpenCode's built-in tools work ([a coding agent](#a-coding-agent)).                                                                                                                                                                |
 
 ## Exactly
 
 - [T-2, T-3, T-6 to T-9](../semantics.md#turns): turn and history rules.
 - [T-41 to T-48](../semantics.md#opencode): OpenCode turns, restarts, errors, history, spans, and machine isolation.
+- [T-50 to T-53](../semantics.md#a-coding-agent): a coding agent: its directory, its tools without one, a command when a turn
+  stops, and what the shell reaches.
 - [C-6, C-12 to C-14](../semantics.md#4-cancellation-of-a-turn): cancellation.
 - [U-9, U-10](../semantics.md#5-suspension-in-a-turn): suspension.
 - [A-53 to A-56](../semantics.md#opencode-opencodecore-245-opencodeplugin-245-opencodeserver-245-effect-410):

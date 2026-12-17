@@ -1,5 +1,9 @@
 // The handlers of the docs' teller programs (packages/examples/docs/pi-teller.ts
 // and langgraph-teller.ts), as they are written there, with scripted models.
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { readdir } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, relative } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import * as restate from '@restatedev/actors';
 import { AIMessage, type BaseMessage, HumanMessage } from '@langchain/core/messages';
@@ -21,6 +25,7 @@ import {
   scriptedFetch,
   scriptedPlugin,
   teller as ocTeller,
+  textOf as ocTextOf,
 } from './fakes/opencode.ts';
 import { callTools, fakeProvider, say, teller, textOf } from './fakes/pi.ts';
 import { actorOf, bankDyingIn, type Call } from './attempt.ts';
@@ -302,7 +307,7 @@ class BookingModel extends Teller {
   }
 }
 
-describe('basic agent examples (packages/examples/basic/{pi,langgraph,opencode}.ts)', () => {
+describe('basic agent examples (packages/examples/basic/{pi,langgraph,opencode,opencode-coding}.ts)', () => {
   const assistant = restate.actor({ name: 'assistant', handlers: {} });
   const booking = { room: 'Room A', date: '2026-12-18', time: '14:00' };
   const confirmation = 'Booked Room A on 2026-12-18 at 14:00.';
@@ -423,5 +428,82 @@ describe('basic agent examples (packages/examples/basic/{pi,langgraph,opencode}.
       { role: 'tool call', text: 'book_room' },
       { role: 'assistant', text: confirmation },
     ]);
+  }, 30_000);
+
+  it("OpenCode coding (opencode-coding.ts): the built-in tools write and run in the key's workspace, a .env read is denied, and files and history read in a view", async () => {
+    const WORKSPACES = mkdtempSync(join(tmpdir(), 'workspaces-'));
+    try {
+      function workspace(key: string): string {
+        if (!/^[\w-]+$/.test(key)) throw new restate.TerminalError(`not a workspace name: ${key}`);
+        return join(WORKSPACES, key);
+      }
+      const files = async (ctx: restate.ViewContext) => {
+        const dir = workspace(ctx.key);
+        if (!existsSync(dir)) return [];
+        const entries = await readdir(dir, { recursive: true, withFileTypes: true });
+        return entries
+          .filter((entry) => entry.isFile())
+          .map((entry) => relative(dir, join(entry.parentPath, entry.name)))
+          .toSorted();
+      };
+      const agent = opencode({
+        config: {
+          default_agent: 'build',
+          permissions: [
+            { action: 'question', resource: '*', effect: 'deny' },
+            { action: 'read', resource: '*.env', effect: 'deny' },
+            { action: 'read', resource: '*.env.*', effect: 'deny' },
+          ],
+        },
+        model: OC_MODEL,
+        agent: 'build',
+        fetch: scriptedFetch,
+        plugins: [scriptedPlugin],
+        directory: (ctx) => workspace(ctx.key),
+      });
+
+      const calls: [string, Record<string, unknown>][] = [
+        ['write', { path: 'hello.sh', content: 'echo "hello from $(basename "$PWD")"\n' }],
+        ['shell', { command: 'sh hello.sh' }],
+        ['read', { path: '.env' }],
+      ];
+      const results: string[] = [];
+      ocScript.requests.length = 0;
+      ocScript.response = 'streams';
+      ocScript.lead = undefined;
+      ocScript.reply = ({ prompt }) => {
+        const last = prompt.at(-1)!;
+        if (last.role === 'tool') results.push(ocTextOf(last));
+        const call = calls[results.length];
+        return call ? { call: { id: `call_${call[0]}`, name: call[0], input: call[1] } } : { text: results[1] };
+      };
+      const actor = actorOf(assistant, async () => undefined, 'alice');
+      expect(await actor.read(files)).toEqual([]);
+      mkdirSync(workspace('alice'));
+      writeFileSync(join(workspace('alice'), '.env'), 'OPENAI_API_KEY=sk-not-for-the-model\n');
+
+      const answer = await actor.run('inv1', (ctx) => agent.ask(ctx, 'Write hello.sh and run it')).result;
+      expect(answer).toBe('hello from alice\n');
+      expect(ocScript.requests[0]!.tools).not.toContain('question');
+      expect(results[2]).toBe(
+        JSON.stringify({ error: { type: 'permission.rejected', message: 'Permission denied: read' }, content: [] }),
+      );
+      expect(await actor.read(files)).toEqual(['.env', 'hello.sh']);
+      expect(await actor.read((ctx) => agent.transcript(ctx))).toEqual([
+        { role: 'user', text: 'Write hello.sh and run it' },
+        { role: 'tool call', text: 'write' },
+        { role: 'tool call', text: 'shell' },
+        { role: 'tool call', text: 'read' },
+        { role: 'assistant', text: 'hello from alice\n' },
+      ]);
+
+      // A key that is not a plain name gets no directory, and no turn.
+      const escape = actorOf(assistant, async () => undefined, '../alice');
+      await expect(escape.run('inv1', (ctx) => agent.ask(ctx, 'hi')).result).rejects.toThrow(
+        new restate.TerminalError('not a workspace name: ../alice'),
+      );
+    } finally {
+      rmSync(WORKSPACES, { recursive: true, force: true });
+    }
   }, 30_000);
 });

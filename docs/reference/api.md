@@ -99,15 +99,15 @@ with its callee's outcome. Send options do not take `cancelSignal`.
 
 ### `@restatedev/agents/opencode`
 
-| Export            | Signature                                                                                   | Purpose                                                                                           |
-| ----------------- | ------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| `opencode`        | `(options?: OpenCodeOptions) => OpenCodeAgent`                                              | Configure an OpenCode agent once at module scope (`ask`, `open`, `messages`, `transcript`).       |
-| `messages`        | `(ctx, options?: Pick<OpenCodeOptions, 'config' \| 'fetch'>) => Promise<OpenCodeMessage[]>` | Read ascending `SessionMessage.Info[]` from `ses_main` without sweeping (in a handler or a view). |
-| `transcript`      | `(ctx, options?: Pick<OpenCodeOptions, 'config' \| 'fetch'>) => Promise<TranscriptEntry[]>` | Read `ses_main` as `{ role, text }` transcript rows without sweeping (in a handler or a view).    |
-| `OpenCodeOptions` | `{ config?, model?, agent?, plugins?: Plugin[] \| ((ctx) => Plugin[]), fetch? }`            | Inline OpenCode config, model/agent selection, per-ctx plugins, and custom HTTP `fetch`.          |
-| `OpenCodeAgent`   | `{ ask(ctx, message, opts?), open(ctx), messages(ctx), transcript(ctx) }`                   | Configured OpenCode agent handle returned by `opencode()`.                                        |
-| `OpenCodeSession` | `AsyncDisposable & { session, ask(message, opts?), messages(), transcript(), close() }`     | Scoped Restate-wired OpenCode host (`await using session = await agent.open(ctx)`).               |
-| `OpenCodeMessage` | `type OpenCodeMessage = SessionMessage.Info`                                                | Native OpenCode session message record.                                                           |
+| Export            | Signature                                                                                                     | Purpose                                                                                                                                     |
+| ----------------- | ------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `opencode`        | `(options?: OpenCodeOptions) => OpenCodeAgent`                                                                | Configure an OpenCode agent once at module scope (`ask`, `open`, `messages`, `transcript`).                                                 |
+| `messages`        | `(ctx, options?: Pick<OpenCodeOptions, 'config' \| 'fetch'>) => Promise<OpenCodeMessage[]>`                   | Read ascending `SessionMessage.Info[]` from `ses_main` without sweeping (in a handler or a view).                                           |
+| `transcript`      | `(ctx, options?: Pick<OpenCodeOptions, 'config' \| 'fetch'>) => Promise<TranscriptEntry[]>`                   | Read `ses_main` as `{ role, text }` transcript rows without sweeping (in a handler or a view).                                              |
+| `OpenCodeOptions` | `{ config?, model?, agent?, plugins?: Plugin[] \| ((ctx) => Plugin[]), fetch?, directory?: (ctx) => string }` | Inline OpenCode config, model/agent selection, per-ctx plugins, custom HTTP `fetch`, and the key's directory for OpenCode's built-in tools. |
+| `OpenCodeAgent`   | `{ ask(ctx, message, opts?), open(ctx), messages(ctx), transcript(ctx) }`                                     | Configured OpenCode agent handle returned by `opencode()`.                                                                                  |
+| `OpenCodeSession` | `AsyncDisposable & { session, ask(message, opts?), messages(), transcript(), close() }`                       | Scoped Restate-wired OpenCode host (`await using session = await agent.open(ctx)`).                                                         |
+| `OpenCodeMessage` | `type OpenCodeMessage = SessionMessage.Info`                                                                  | Native OpenCode session message record.                                                                                                     |
 
 Sources: [`packages/actors/src/index.ts`](../../packages/actors/src/index.ts),
 [`internal.ts`](../../packages/actors/src/internal.ts), and

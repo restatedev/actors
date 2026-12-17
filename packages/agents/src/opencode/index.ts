@@ -1,3 +1,5 @@
+import { mkdir } from 'node:fs/promises';
+import { isAbsolute, resolve } from 'node:path';
 import type { Bus } from '@opencode/core/bus';
 import type { Session } from '@opencode/core/session';
 import { SessionEvent } from '@opencode/core/session/event';
@@ -14,8 +16,8 @@ export type { TranscriptEntry };
 
 const DATABASE_NAME = 'opencode';
 const SESSION_ID = 'ses_main' as Session.ID;
-// Neutral POSIX root: workerd sets EnvironmentHost.unavailableLayer so no host filesystem is read,
-// and Session.create stores this path instead of the process's working directory.
+// Without `directory`: a neutral POSIX root. workerd sets EnvironmentHost.unavailableLayer so no host filesystem is
+// read, and Session.create stores this path instead of the process's working directory.
 const SESSION_DIRECTORY = '/';
 
 export type OpenCodeMessage = SessionMessage.Info;
@@ -34,6 +36,13 @@ export interface OpenCodeOptions {
    * OpenCode's OpenAI provider uses by default, does not go through it.
    */
   fetch?: typeof globalThis.fetch;
+  /**
+   * The running key's directory, an absolute path on the machine the endpoint runs on, created if missing: OpenCode's
+   * built-in tools (read, write, edit, grep, glob, shell) work there, and the key's session moves there if it was
+   * elsewhere. Without it, every built-in tool call fails. The shell tool runs commands as the endpoint's user, with
+   * the endpoint's environment.
+   */
+  directory?: (ctx: restate.ActorContext) => string;
 }
 
 export interface AskOptions {
@@ -137,12 +146,18 @@ function extractAnswer(all: readonly SessionMessage.Info[], id: string): string 
   return reply ? reply.content.flatMap((part) => (part.type === 'text' ? [part.text] : [])).join('') : '';
 }
 
-function ensureSession(host: BootedHost, options: OpenCodeOptions) {
+/** Create `ses_main`, or move it to `directory` if it is set and the session is elsewhere. */
+function ensureSession(host: BootedHost, options: OpenCodeOptions, directory: string | undefined) {
   return host.session.get(SESSION_ID).pipe(
+    Effect.flatMap((session) =>
+      directory === undefined || session.location.directory === directory
+        ? Effect.void
+        : host.session.move({ sessionID: SESSION_ID, directory: directory as never }),
+    ),
     Effect.catchIf(isNotFound, () =>
       host.session.create({
         id: SESSION_ID,
-        location: { directory: SESSION_DIRECTORY as never },
+        location: { directory: (directory ?? SESSION_DIRECTORY) as never },
         ...(options.model && { model: options.model as never }),
         ...(options.agent && { agent: options.agent as never }),
       }),
@@ -151,8 +166,14 @@ function ensureSession(host: BootedHost, options: OpenCodeOptions) {
   );
 }
 
-/** Sweep cut-off turns, ensure `ses_main`, submit `id` unless stored, and wait for its answer. */
-function turn(host: BootedHost, id: SessionMessage.ID, message: string, options: OpenCodeOptions) {
+/** Ensure `ses_main` at its directory, sweep cut-off turns, submit `id` unless stored, and wait for its answer. */
+function turn(
+  host: BootedHost,
+  id: SessionMessage.ID,
+  message: string,
+  options: OpenCodeOptions,
+  directory: string | undefined,
+) {
   return Effect.scoped(
     Effect.gen(function* () {
       const done = yield* Queue.unbounded<void>();
@@ -168,8 +189,9 @@ function turn(host: BootedHost, id: SessionMessage.ID, message: string, options:
           Stream.runForEach(() => Queue.offer(done, undefined)),
           Effect.forkScoped({ startImmediately: true }),
         );
+      // Before the sweep, so that a resumed turn works in the configured directory too.
+      yield* ensureSession(host, options, directory);
       yield* host.sweep;
-      yield* ensureSession(host, options);
       if ((yield* host.session.message({ sessionID: SESSION_ID, messageID: id })) === undefined) {
         yield* host.session
           .prompt({ sessionID: SESSION_ID, id, text: message, delivery: 'queue', resume: true })
@@ -264,6 +286,13 @@ export function opencode(options: OpenCodeOptions = {}): OpenCodeAgent {
       if (existing === undefined) throw signal.reason;
     }
     const plugins = typeof options.plugins === 'function' ? options.plugins(ctx) : (options.plugins ?? []);
+    // An attempt that starts cancelled boots only to end a claimed turn: no tool runs, so it needs no directory.
+    const configured = signal.aborted ? undefined : options.directory?.(ctx);
+    if (configured !== undefined && !isAbsolute(configured)) {
+      throw new restate.TerminalError(`directory must be an absolute path: ${configured}`);
+    }
+    const directory = configured && resolve(configured);
+    if (directory !== undefined) await mkdir(directory, { recursive: true });
     const spans = new SpanTracker(ctx, signal);
     const host = await runWithContext(ctx, () =>
       bootOpenCode(ocDb, {
@@ -271,6 +300,7 @@ export function opencode(options: OpenCodeOptions = {}): OpenCodeAgent {
         plugins: [...plugins, spans.plugin()],
         fetch: options.fetch,
         signal,
+        local: directory !== undefined,
       }),
     );
 
@@ -302,7 +332,7 @@ export function opencode(options: OpenCodeOptions = {}): OpenCodeAgent {
       let running: Promise<string> | undefined;
       try {
         if (signal.aborted) throw signal.reason;
-        running = runWithContext(ctx, () => host.run(turn(host, id, message, options), { signal }));
+        running = runWithContext(ctx, () => host.run(turn(host, id, message, options, directory), { signal }));
         running.catch(() => undefined);
         return await Promise.race([running, stopped.promise]);
       } catch (error) {
