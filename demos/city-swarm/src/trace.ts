@@ -9,17 +9,24 @@
  *   <time> place   <agent key> <index> <building> <x> <y>              a builder placed (or moved) a building
  *   <time> reject  <agent key> <x> <y>                                 an inspector sent back the building at x, y
  */
-import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readSync, statSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readSync, statSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import { runDir } from './work.ts';
 
 const fileOf = (run: string) => join(runDir(run), 'trace.log');
 
+/** Each run's trace, open for appending: hundreds of agents write a line each a few times a second. */
+const open = new Map<string, number>();
+
 /** Appends a line to the trace of the run that `key` (an agent key, `<run>:<agent>`) belongs to. */
 export function trace(kind: string, key: string, ...fields: (string | number)[]) {
   const run = key.slice(0, key.indexOf(':'));
-  mkdirSync(runDir(run), { recursive: true });
-  appendFileSync(fileOf(run), `${[Date.now(), kind, key, ...fields].join(' ')}\n`);
+  let fd = open.get(run);
+  if (fd === undefined) {
+    mkdirSync(runDir(run), { recursive: true });
+    open.set(run, (fd = openSync(fileOf(run), 'a')));
+  }
+  writeSync(fd, `${[Date.now(), kind, key, ...fields].join(' ')}\n`);
 }
 
 /** A building placed, as `[building, x, y]`. */

@@ -11,7 +11,7 @@
 import { type ChildProcess, fork } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { copyFile, cp, mkdir, rename } from 'node:fs/promises';
+import { copyFile, mkdir, readdir, rename, stat } from 'node:fs/promises';
 import { dirname, join, relative, resolve } from 'node:path';
 import type { RunRequest, RunResult } from './runner.ts';
 import { trace } from './trace.ts';
@@ -29,11 +29,17 @@ export interface Sandbox {
   exec(command: string, signal?: AbortSignal): Promise<{ code: number; output: string }>;
   write(path: string, content: string): Promise<void>;
   read(path: string): Promise<string>;
-  /** Copies the run's volume into the sandbox: the files (by path in the volume) that `keep` keeps, or all of them. */
-  pull(keep?: (path: string) => boolean): Promise<void>;
-  /** Copies files of the sandbox to the run's volume. */
+  /**
+   * Copies the run's volume into the sandbox: all of it but the folders `except` names, then the files `plus` names
+   * (those on the volume).
+   */
+  pull(except?: string[], plus?: string[]): Promise<void>;
+  /** Copies files, or folders, of the sandbox to the run's volume. */
   push(paths: string[]): Promise<void>;
 }
+
+/** A path quoted for the shell. */
+const quote = (path: string) => `'${path.replaceAll("'", `'\\''`)}'`;
 
 /** The process that runs the sandboxes' commands ([`runner.ts`](./runner.ts)), started with the first command. */
 let runner: ChildProcess | undefined;
@@ -90,7 +96,7 @@ export function sandboxFor(run: string, agent: string): Sandbox {
     return full;
   };
   const shared = volume(run);
-  return {
+  const sandbox: Sandbox = {
     name: agent,
     exec: (command, signal) => execute(command, root, signal),
     write: async (path, content) => {
@@ -98,16 +104,32 @@ export function sandboxFor(run: string, agent: string): Sandbox {
       writeFileSync(inside(path), content);
     },
     read: async (path) => readFileSync(inside(path), 'utf8'),
-    // Copies off the event loop (fs/promises), so that hundreds of agents starting at once don't stall the process.
-    pull: async (keep) => {
+    // One `cp` in the runner's process, off the swarm's thread, which hundreds of agents starting at once share. A
+    // folder left out is never listed: at 1000 districts, `districts/` and `plots/` hold a thousand files each.
+    pull: async (except = [], plus = []) => {
       if (!existsSync(shared)) return;
-      const kept = (src: string) => !src.endsWith('.part') && (keep?.(relative(shared, src)) ?? true);
-      await cp(shared, root, { recursive: true, filter: kept });
+      const skip = [...except, '*.part'].join('|');
+      const copies = plus.map((path) => {
+        const [from, to] = [quote(join(shared, path)), quote(join(root, path))];
+        return `if [ -f ${from} ]; then mkdir -p ${quote(dirname(join(root, path)))} && cp ${from} ${to}; fi`;
+      });
+      const command = [
+        `cd ${quote(shared)} && set -- && for e in *; do case "$e" in ${skip}) ;; *) set -- "$@" "$e" ;; esac; done`,
+        `cp -R "$@" ${quote(root)}/`,
+        ...copies,
+      ].join(' && ');
+      const { code, output } = await execute(command, root);
+      if (code !== 0) throw new Error(`the pull into ${agent} failed: ${output}`);
     },
     // Each file is copied beside its place and renamed into it: a sandbox pulling at that moment gets the old file or
     // the new one, never a missing or half-written one.
     push: async (paths) => {
       for (const path of paths) {
+        if ((await stat(inside(path))).isDirectory()) {
+          const files = await readdir(inside(path), { recursive: true, withFileTypes: true });
+          await sandbox.push(files.filter((f) => f.isFile()).map((f) => relative(root, join(f.parentPath, f.name))));
+          continue;
+        }
         const to = join(shared, path);
         await mkdir(dirname(to), { recursive: true });
         const part = `${to}.${randomUUID()}.part`;
@@ -116,4 +138,5 @@ export function sandboxFor(run: string, agent: string): Sandbox {
       }
     },
   };
+  return sandbox;
 }

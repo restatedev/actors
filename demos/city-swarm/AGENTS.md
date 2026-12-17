@@ -21,14 +21,16 @@ The rules that matter most here:
 3. Agents send the board their results, and the board starts agents with `tx.send`: neither calls the other. Never
    let a callee call back into a key that waits on it.
 4. Slow work of your own (a sandbox command, a copy) goes in `ctx.working`. An actor has no `ctx.run`, `ctx.sleep`
-   or key/value state.
+   or key/value state. What one task must remember across its attempts, and no longer (that it pulled the volume),
+   goes in `ctx.invocation.storage`, not in a table.
 5. Every file an agent touches goes through `Sandbox` in `src/sandbox.ts`, so that Modal sandboxes can replace the
    local directories without changing the tools.
 6. Think of the run at a thousand districts: work that every agent does over what every other agent made (pulling
    every district's file, reading the whole board) grows with the square of the land. Keep what an agent pulls and
-   reads to what its task needs, and keep a tool's result under pi's cap (50 KB or 2,000 lines), or the model's
-   turn fails. Start no child process from the swarm itself: it forks the swarm's memory, gigabytes at that size.
-   Commands go through `Sandbox.exec`, which hands them to `src/runner.ts`.
+   reads to what its task needs (a builder reads its own district's survey, `plots/<id>.json`), and keep a tool's
+   result under pi's cap (50 KB or 2,000 lines), or the model's turn fails. Keep work off the swarm's one thread,
+   which pi already keeps busy: start no child process from the swarm itself (it forks the swarm's memory,
+   gigabytes at that size) and copy no files in it. Commands and pulls go through the sandbox to `src/runner.ts`.
 
 `src/chaos.ts` crashes agents mid-turn on purpose (the **Crash 10 agents** button): a turn's own work must stop with
 its attempt, so give slow work the abort signal pi or the attempt hands it.

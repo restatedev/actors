@@ -153,15 +153,19 @@
       main.down iframe {
         filter: grayscale(1) brightness(0.5);
       }
-      /* What the swarm is doing, on a strip of its own above the map; before there is a city, in the middle. */
+      /* What the swarm is doing, on a strip of its own above the map, with how crashed agents came back on its left;
+         before there is a city, in the middle. */
       #strip {
         flex: none;
         height: 54px;
-        display: flex;
+        padding: 0 20px;
+        display: grid;
+        grid-template-columns: 1fr auto 1fr;
         align-items: center;
-        justify-content: center;
+        gap: 16px;
       }
       #phase {
+        grid-column: 2;
         padding: 9px 20px;
         border-radius: 999px;
         background: var(--panel);
@@ -225,22 +229,28 @@
         border-color: var(--done);
       }
       #recovered {
-        position: absolute;
-        left: 20px;
-        bottom: 66px;
-        max-width: 420px;
-        padding: 12px 16px;
-        border-radius: 12px;
+        grid-column: 1;
+        justify-self: start;
+        padding: 5px 14px;
+        border-radius: 10px;
         background: var(--panel);
         border: 1px solid var(--done);
         font-size: 14px;
+        line-height: 1.35;
+        white-space: nowrap;
+      }
+      #recovered.down {
+        border-color: var(--failed);
+      }
+      #recovered.down b {
+        color: var(--failed);
       }
       #recovered b {
         color: var(--done);
       }
       #recovered div {
         color: var(--muted);
-        margin-top: 4px;
+        font-size: 12.5px;
         font-variant-numeric: tabular-nums;
       }
       [hidden] {
@@ -267,7 +277,13 @@
       </div>
     </header>
     <main id="main">
-      <div id="strip"><div id="phase"></div></div>
+      <div id="strip">
+        <div id="recovered" hidden>
+          <b id="recovered-title"></b>
+          <div id="recovered-what"></div>
+        </div>
+        <div id="phase"></div>
+      </div>
       <iframe id="stage" title="The city"></iframe>
 
       <div class="card" id="intro" hidden>
@@ -304,12 +320,8 @@
         <p id="live-what"></p>
         <div class="row">
           <a id="open" target="_blank"><button>Open the game ↗</button></a>
+          <button class="ghost" id="close-live">Close</button>
         </div>
-      </div>
-
-      <div id="recovered" hidden>
-        <b id="recovered-title"></b>
-        <div id="recovered-what"></div>
       </div>
     </main>
     <script>
@@ -319,7 +331,7 @@
       const run = params.get('run') ?? fresh();
       let districts = Number(params.get('districts') ?? 0);
       let crashed = false;
-      let liveSince = 0;
+      let liveClosed = false;
 
       function begin(n) {
         districts = n;
@@ -380,14 +392,14 @@
         const checked = /^\d+ districts, \d+ buildings/.exec(s.game.integrate?.result ?? '')?.[0];
         if (ask) $('ask-what').textContent = `The release check passed${checked ? `: ${checked}` : ''}.`;
 
-        if (live && !liveSince) liveSince = Date.now();
-        $('live').hidden = !live || Date.now() - liveSince > 8000;
+        $('live').hidden = !live || liveClosed;
         $('open').href = `/site/${run}/`;
         $('live-what').textContent =
           `${s.done} of ${s.tasks} tasks done, by ${c.sandboxes} agents, each in its own sandbox.`;
 
         // After a crash, of agents or of the whole process: how the agents came back.
         $('recovered').hidden = !(crashed || c.crashed > 0) || live;
+        $('recovered').classList.toggle('down', c.down > 0);
         $('recovered-title').textContent =
           c.down > 0
             ? `💥 ${count(c.down, 'agent')} down mid-turn; the other ${Math.max(0, s.working)} work on.`
@@ -417,6 +429,7 @@
         $('approve').disabled = $('reject').disabled = false;
       };
       $('approve').addEventListener('click', decide(true));
+      $('close-live').addEventListener('click', () => ($('live').hidden = liveClosed = true));
       $('reject').addEventListener('click', decide(false));
       $('crash').addEventListener('click', async () => {
         $('crash').disabled = true;

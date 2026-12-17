@@ -9,6 +9,7 @@ import * as restate from '@restatedev/actors';
 import { pi } from '@restatedev/agents/pi';
 import { z } from 'zod';
 import type { TaskMessage } from './board.ts';
+import { turns } from './chaos.ts';
 import { options } from './options.ts';
 import { sandboxFor } from './sandbox.ts';
 import { scriptedModels } from './scripted/model.ts';
@@ -40,31 +41,32 @@ const Task = z.object({
 });
 
 /**
- * The turns under way in this process, by agent key, each with the way to crash it ([`chaos.ts`](./chaos.ts)): a
- * crash fails the turn's attempt, as the death of the agent's machine would.
+ * `turn`, unless chaos ([`chaos.ts`](./chaos.ts)) crashes it first. Its model request and its command follow the
+ * attempt's abort signal.
  */
-export const turns = new Map<string, (error: Error) => void>();
-
-/** `turn`, unless chaos crashes it first. Its model request and its command follow the attempt's abort signal. */
 async function crashable<T>(key: string, turn: Promise<T>): Promise<T> {
   turn.catch(() => {});
   try {
-    return await Promise.race([turn, new Promise<never>((_, crash) => turns.set(key, crash))]);
+    return await Promise.race([turn, new Promise<never>((_, crash) => turns.set(key, { crash, placed: 0 }))]);
   } finally {
     turns.delete(key);
   }
 }
 
 /**
- * What of the volume an agent pulls: all of it but the districts' files, of which a builder and an inspector pull
- * their own district's, and the integrator, who simulates the whole land, every one. Were each sandbox to copy every
- * district, the copying would grow with the square of the land.
+ * What of the volume an agent pulls: all of it but the districts' folders (each district's survey, `plots/`, and its
+ * layout, `districts/`), of which a builder and an inspector pull their own district's files, and the integrator, who
+ * simulates the whole land, all. Were each sandbox to copy every district, the copying would grow with the square of
+ * the land.
  */
-function keeps(role: Role, key: string): ((path: string) => boolean) | undefined {
-  if (role === 'integrator') return undefined;
+function pulls(role: Role, key: string): [except: string[], plus: string[]] {
+  if (role === 'integrator') return [[], []];
   const own = /:(?:district|inspect):(d\d+)$/.exec(key)?.[1];
-  return (path) => !path.startsWith('districts/') || path === `districts/${own}.json`;
+  return [['districts', 'plots'], own ? [`plots/${own}.json`, `districts/${own}.json`] : []];
 }
+
+/** The invocation storage entry that says the task's start pulled the volume into the sandbox. */
+const PULLED = 'pulled';
 
 const brief = (role: Role, task: TaskMessage) =>
   [`Task: ${task.id}`, `Role: ${role}`, '', `${task.title}.`, ...(task.brief ? [task.brief] : [])].join('\n');
@@ -74,19 +76,17 @@ function agentActor(role: Exclude<Role, 'person'>, instructions: string, tools: 
   return restate.actor({
     name: role,
     options,
-    // The tasks whose start pulled the volume into the sandbox, by invocation (pi keeps its own tables beside it).
-    schema: ['CREATE TABLE pulls (invocation TEXT PRIMARY KEY)'],
     handlers: {
       run: {
         input: restate.serde.schema(Task),
         handler: async (ctx, task) => {
           trace('attempt', ctx.key, `${task.id}@${task.round}`, ctx.invocation.id, ctx.invocation.attempt);
-          // The volume, pulled into the sandbox once per task: a retry keeps what the agent wrote before the crash
-          // (pi does not run a completed tool call again), and a second pull would put older files back over it.
-          const pulled = await ctx.db.get('SELECT 1 FROM pulls WHERE invocation = ?', [ctx.invocation.id]);
-          if (role !== 'planner' && pulled === undefined) {
-            await ctx.working(() => sandboxFor(task.run, ctx.key).pull(keeps(role, ctx.key)));
-            await ctx.db.execute('INSERT INTO pulls (invocation) VALUES (?)', [ctx.invocation.id]);
+          // The volume, pulled into the sandbox once per task (an invocation, whose storage every attempt finds): a
+          // retry keeps what the agent wrote before the crash (pi does not run a completed tool call again), and a
+          // second pull would put older files back over it.
+          if (role !== 'planner' && !(await ctx.invocation.storage.get<boolean>(PULLED))) {
+            await ctx.working(() => sandboxFor(task.run, ctx.key).pull(...pulls(role, ctx.key)));
+            ctx.invocation.storage.set(PULLED, true);
           }
           let answer: string;
           try {
@@ -150,11 +150,12 @@ export const surveyor = agentActor(
 
 export const builder = agentActor(
   'builder',
-  'You lay out one district of a city-builder game. Look at its ground with node survey.js --plot <id>, then put ' +
-    'its buildings one at a time with place, each on a tile of the ground it stands on, and submit ' +
-    'districts/<id>.json. When an inspector sends notes, move the building they name with place, check the ' +
-    'district with node inspect.js <id>, and submit the fix task.',
-  [runCommand, place, submit],
+  'You lay out one district of a city-builder game. Read its survey, plots/<id>.json: its buildings, the ground ' +
+    'each one stands on, and the ground of its tiles. Then put its buildings one at a time with place, each on a ' +
+    'tile of the ground it stands on, and submit districts/<id>.json. When an inspector sends notes, read your ' +
+    'layout too, move the building they name with place, check the district with node inspect.js <id>, and submit ' +
+    'the fix task.',
+  [readFile, runCommand, place, submit],
 );
 
 export const inspector = agentActor(

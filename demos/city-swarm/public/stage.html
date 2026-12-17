@@ -401,7 +401,9 @@
       const plot = (id) => plots?.get(id);
       const center = (p) => ({ x: p.x + p.w / 2, y: p.y + p.h / 2 });
       const placedOf = (site) => site.placed.filter(Boolean);
-      const BACK_MS = 5000;
+      const BACK_MS = 6000;
+      // Each district whose agent came back after a crash: when the page saw it, and how many buildings it kept.
+      const backSeen = new Map();
       // The stage's clock in the dashboard's time, for when Restate retries a crashed agent.
       const now_ = () => Date.now() + clock;
 
@@ -432,7 +434,7 @@
             // A building new on its tile, placed or moved: it pops up, and the builder walks to it.
             if (!was || was.x !== q[1] || was.y !== q[2]) {
               placedAt.set(`${id}:${i}`, { x: q[1], y: q[2], at: now });
-              lastPlaced.set(id, { x: q[1], y: q[2] });
+              lastPlaced.set(id, { x: q[1], y: q[2], at: now });
             }
             kind(q[0]);
           });
@@ -440,6 +442,9 @@
           const p = plot(id);
           if (p && loaded && site.crashed && !was?.crashed) effects.push({ kind: 'crash', at: now, ...center(p), p });
           if (p && loaded && site.back && was?.crashed) effects.push({ kind: 'back', at: now, ...center(p), p });
+          // A comeback, from when this page first sees it, with what the agent had placed then.
+          if (site.back && backSeen.get(id)?.back !== site.back)
+            backSeen.set(id, { back: site.back, at: now, placed: placedOf(site).length });
         }
         tree(stage.swarm);
         bar(stage.approved, stage.work);
@@ -714,12 +719,15 @@
           if (settled.has(follow.id) ? now - follow.changed < 3500 : now - follow.changed < (site ? STALE_MS : 2500))
             return;
         }
-        // A district just sent back (its building crossed out, its builder moving it), else one just started.
+        // A district just sent back (its building crossed out, its builder moving it); else the builder that placed a
+        // building last, with at least two still to place; else any builder.
         const sent = ids.find((id) => sites[id].state === 'fixing' && sites[id].bad.length > 0);
-        const fresh = ids
-          .filter((id) => sites[id].state === 'building' && id !== follow?.id)
-          .sort((a, b) => placedOf(sites[a]).length - placedOf(sites[b]).length);
-        const next = sent ?? fresh[0];
+        const building = ids.filter((id) => sites[id].state === 'building' && !sites[id].crashed && id !== follow?.id);
+        const toPlace = (id) => (plot(id)?.buildings.length ?? 5) - placedOf(sites[id]).length;
+        const busy = building
+          .filter((id) => placedOf(sites[id]).length > 0 && toPlace(id) >= 2)
+          .sort((a, b) => (lastPlaced.get(b)?.at ?? 0) - (lastPlaced.get(a)?.at ?? 0));
+        const next = sent ?? busy[0] ?? building[0];
         if (next !== undefined && next !== follow?.id) follow = { id: next, changed: now };
       }
 
@@ -806,9 +814,13 @@
         const placed = placedOf(site).length;
         if (site.crashed) {
           const left = Math.ceil((site.crashed - now_()) / 1000);
-          return [`😵 Its ${who} crashed. Restate retries it ${left > 0 ? `in ${left} s` : 'now'}.`, 'down'];
+          return left > 0
+            ? [`😵 Its ${who} crashed. Restate retries it in ${left} s.`, 'down']
+            : [`😵 Its ${who} crashed. Restate starts attempt ${(site.attempt ?? 1) + 1}…`, 'down'];
         }
-        if (site.back && now_() - site.back < BACK_MS) {
+        const back = backSeen.get(p.id);
+        if (site.back && back && performance.now() - back.at < BACK_MS) {
+          const placed = back.placed;
           const kept =
             who === 'inspector'
               ? 'it goes on with its inspection'
@@ -822,7 +834,7 @@
           return site.bad.length > 0
             ? ['🔧 Sent back: its builder moves the building the inspector crossed out.', '']
             : ['🔧 Its builder checks the fix against the zoning rules.', ''];
-        if (placed === 0) return ['👷 Its builder surveys the ground.', ''];
+        if (placed === 0) return ['👷 Its builder reads the survey of its district.', ''];
         if (placed < total) return [`👷 Its builder places building ${placed + 1} of ${total}.`, ''];
         return ['👷 Its builder submits the district.', ''];
       }

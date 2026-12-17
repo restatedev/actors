@@ -2,9 +2,12 @@
 // or a mine, shore a riverside, woods a forestry district, open grass farmland; the plots in the middle of the land
 // are the town center.
 //
-//   node survey.js 200          # writes plots.json and zones.txt, and says how many districts of each zone
-//   node survey.js --plot d17   # one district, with its ground: g grass, s shore, f forest, r rock, w water
-import { readFileSync, writeFileSync } from 'node:fs';
+//   node survey.js 200   # writes plots.json, zones.txt and a file per district, and says how many of each zone
+//
+// A district's file, plots/d17.json, is what its builder reads: the buildings of its zone, the ground each one
+// stands on, and the district's own ground, a row of letters per row of tiles (g grass, s shore, f forest, r rock,
+// w water).
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { newLand } from './engine.js';
 
 /** What each zone builds, one entry per building. */
@@ -17,10 +20,14 @@ export const ZONES = {
   center: ['market', 'monument', 'house', 'house'],
 };
 
+/** The ground a building stands on, as the zoning rules have it: the others stand on grass (or shore). */
+const ON = { lumberjack: 'forest', quarry: 'rock', mine: 'rock', well: 'shore' };
+
 const SEED = 11;
 const FILE = new URL('./plots.json', import.meta.url);
 
-const tiles = (land, p) => land.terrain.slice(p.y, p.y + p.h).flatMap((row) => row.slice(p.x, p.x + p.w));
+const rowsOf = (land, p) => land.terrain.slice(p.y, p.y + p.h).map((row) => row.slice(p.x, p.x + p.w));
+const LETTER = { grass: 'g', shore: 's', forest: 'f', rock: 'r', water: 'w' };
 
 function survey(n) {
   const land = newLand({ n, seed: SEED });
@@ -33,7 +40,7 @@ function survey(n) {
   );
   let rocky = 0;
   const plots = land.plots.map((p) => {
-    const ground = tiles(land, p);
+    const ground = rowsOf(land, p).flat();
     const has = (kind, least) => ground.filter((t) => t === kind).length >= least;
     const zone = centers.has(p.id)
       ? 'center'
@@ -46,45 +53,33 @@ function survey(n) {
           : has('forest', 3)
             ? 'forestry'
             : 'farmland';
-    return { ...p, zone, buildings: ZONES[zone] };
+    const buildings = ZONES[zone];
+    const on = Object.fromEntries(buildings.map((b) => [b, ON[b] ?? 'grass']));
+    const rows = rowsOf(land, p).map((row) => row.map((t) => LETTER[t]).join(''));
+    return { ...p, zone, buildings, on, ground: rows };
   });
   return { n, seed: SEED, w: land.w, h: land.h, plots };
 }
 
-if (process.argv[2] === '--plot') {
-  const { n, seed, plots } = JSON.parse(readFileSync(FILE, 'utf8'));
-  const plot = plots.find((p) => p.id === process.argv[3]);
-  if (plot === undefined) throw new Error(`no district ${process.argv[3]}`);
-  const land = newLand({ n, seed });
-  const letter = { grass: 'g', shore: 's', forest: 'f', rock: 'r', water: 'w' };
-  const ground = land.terrain.slice(plot.y, plot.y + plot.h).map((row) =>
-    row
-      .slice(plot.x, plot.x + plot.w)
-      .map((t) => letter[t])
-      .join(''),
-  );
-  // The ground each of its buildings stands on, from the buildings' own code.
-  const on = {};
-  for (const id of new Set(plot.buildings)) on[id] = (await import(`./buildings/${id}.js`)).default.on;
-  console.log(JSON.stringify({ ...plot, on, ground }));
-} else {
-  const result = survey(Number(process.argv[2] ?? 200));
-  writeFileSync(FILE, JSON.stringify(result));
-  // The districts of each zone, short enough to read whole at any size of land.
-  const lines = Object.entries(ZONES).map(
-    ([zone, buildings]) =>
-      `${zone} (${buildings.join(', ')}): ${result.plots
-        .filter((p) => p.zone === zone)
-        .map((p) => p.id)
-        .join(' ')}`,
-  );
-  writeFileSync(new URL('./zones.txt', import.meta.url), `${lines.join('\n')}\n`);
-  const zones = {};
-  for (const p of result.plots) zones[p.zone] = (zones[p.zone] ?? 0) + 1;
-  console.log(
-    `${result.plots.length} districts on a ${result.w}×${result.h} land: ` +
-      Object.entries(zones)
-        .map(([z, c]) => `${c} ${z}`)
-        .join(', '),
-  );
-}
+const result = survey(Number(process.argv[2] ?? 200));
+// The whole land for the inspectors and the release check, without each district's ground; and a file per district.
+writeFileSync(FILE, JSON.stringify({ ...result, plots: result.plots.map(({ on, ground, ...p }) => p) }));
+mkdirSync(new URL('./plots/', import.meta.url), { recursive: true });
+for (const p of result.plots) writeFileSync(new URL(`./plots/${p.id}.json`, import.meta.url), JSON.stringify(p));
+// The districts of each zone, short enough to read whole at any size of land.
+const lines = Object.entries(ZONES).map(
+  ([zone, buildings]) =>
+    `${zone} (${buildings.join(', ')}): ${result.plots
+      .filter((p) => p.zone === zone)
+      .map((p) => p.id)
+      .join(' ')}`,
+);
+writeFileSync(new URL('./zones.txt', import.meta.url), `${lines.join('\n')}\n`);
+const zones = {};
+for (const p of result.plots) zones[p.zone] = (zones[p.zone] ?? 0) + 1;
+console.log(
+  `${result.plots.length} districts on a ${result.w}×${result.h} land: ` +
+    Object.entries(zones)
+      .map(([z, c]) => `${c} ${z}`)
+      .join(', '),
+);

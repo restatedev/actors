@@ -13,7 +13,7 @@
  *   node src/dashboard.ts          # http://localhost:3000
  *
  * RESTATE_INGRESS (default http://localhost:8080), SWARM and BOARD (the agents' and the board's processes, default
- * http://localhost:9080 and :9081), RESTATE_UI (default http://localhost:9070/ui).
+ * http://localhost:9080 and :9081), and RESTATE_UI (default http://localhost:9070/ui).
  */
 import { existsSync, readFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
@@ -249,7 +249,8 @@ async function stage(name: string) {
     if (b !== undefined && t.status === 'running') work[b] = kind!;
   }
   // Each district at work: what it is going through, its agent and that agent's latest attempt, and the buildings
-  // placed so far. `crashed` is when Restate retries an agent that is down; `back`, when a crashed agent came back.
+  // placed so far. `crashed` is when Restate retries an agent that is down (the crash gave Restate that delay);
+  // `back`, when a crashed agent came back.
   const sites: Record<string, unknown> = {};
   for (const [d, { state }] of look.districts) {
     const key = atWork(d, state);

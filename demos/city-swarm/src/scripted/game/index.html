@@ -119,19 +119,20 @@
         const manifest = await (await fetch(`manifest.json?t=${Date.now()}`)).json();
         for (const id of manifest.buildings) await kind(id);
         if (manifest.land && !city.plots) {
+          // The land, fitted to the page and drawn bare at once; its districts' buildings come next.
           city = newLand(manifest.land);
           const box = $('box').getBoundingClientRect();
           T = Math.max(6, Math.floor(Math.min(box.width / city.w, box.height / city.h)));
+          paint();
         }
-        let changed = !ground;
-        for (const id of manifest.districts ?? []) {
-          if (districts.has(id)) continue;
-          districts.add(id);
-          for (const p of (await (await fetch(`districts/${id}.json`)).json()).placements)
-            city.placed.push({ b: await kind(p.building), x: p.x, y: p.y, at: 0 });
-          changed = true;
+        // The districts approved since, fetched side by side, and drawn together.
+        const fresh = (manifest.districts ?? []).filter((id) => !districts.has(id));
+        const files = await Promise.all(fresh.map(async (id) => (await fetch(`districts/${id}.json`)).json()));
+        for (const [i, { placements }] of files.entries()) {
+          districts.add(fresh[i]);
+          for (const p of placements) city.placed.push({ b: await kind(p.building), x: p.x, y: p.y, at: 0 });
         }
-        if (changed) paint();
+        if (fresh.length > 0) paint();
         $('bar').innerHTML = [...kinds.values()]
           .map(
             ({ b, arrived }) => `<span class="${Date.now() - arrived < 2400 ? 'new' : ''}">${b.icon} ${b.name}</span>`,

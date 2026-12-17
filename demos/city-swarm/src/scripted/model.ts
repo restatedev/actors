@@ -72,6 +72,15 @@ const exitOf = (result: string | undefined) => Number(/^exit (\d+)/.exec(result 
 /** A tool call's arguments, as JSON: the form a model's tool call has. */
 const json = (value: unknown) => JSON.parse(JSON.stringify(value)) as ToolCall['arguments'];
 
+/** A file read as JSON, or undefined if it is not (an error, for a file that is missing). */
+function parsed<T>(text: string | undefined): T | undefined {
+  try {
+    return JSON.parse(text ?? '') as T;
+  } catch {
+    return undefined;
+  }
+}
+
 /** What a command printed, after the `exit N` line the run tool puts first. */
 const printed = (result: string | undefined) => (result ?? '').slice((result ?? '').indexOf('\n') + 1);
 
@@ -144,7 +153,12 @@ function surveyor(t: Turn): AssistantMessage {
       ];
     });
     return call(
-      [['post_tasks', { task: t.task, tasks: tasks.map(json), files: ['survey.js', 'inspect.js', 'plots.json'] }]],
+      [
+        [
+          'post_tasks',
+          { task: t.task, tasks: tasks.map(json), files: ['survey.js', 'inspect.js', 'plots.json', 'plots'] },
+        ],
+      ],
       `${plots.length} districts: a builder and an inspector for each, ${tasks.length} tasks.`,
     );
   }
@@ -153,7 +167,7 @@ function surveyor(t: Turn): AssistantMessage {
 
 const GROUND: Record<string, string[]> = { grass: ['g', 's'], shore: ['s'], forest: ['f'], rock: ['r'] };
 
-/** A district as `node survey.js --plot` prints it: with the ground each building needs, and the ground of each tile. */
+/** A district's survey, `plots/<id>.json`: with the ground each building needs, and the ground of each tile. */
 type Survey = Plot & { on: Record<string, string>; ground: string[] };
 type Placement = { building: string; x: number; y: number };
 
@@ -231,24 +245,27 @@ function builder(t: Turn): AssistantMessage {
   const fix = t.task.startsWith('fix:');
   const id = fix ? t.task.slice('fix:'.length).replace(/#\d+$/, '') : t.task.slice('district:'.length);
   const path = `districts/${id}.json`;
-  const looked = t.calls.find((c) => c.name === 'run' && String(c.args.command).startsWith('node survey.js'));
-  if (looked === undefined) {
-    // Sent back, the builder looks at the layout it made too.
+  const survey = `plots/${id}.json`;
+  const read = (file: string) => t.calls.find((c) => c.name === 'read_file' && c.args.path === file)?.result;
+  if (read(survey) === undefined) {
+    // Sent back, the builder reads the layout it made too.
     return fix
       ? call(
           [
-            ['run', { command: `node survey.js --plot ${id}` }],
-            ['run', { command: `cat ${path}` }],
+            ['read_file', { path: survey }],
+            ['read_file', { path }],
           ],
           `The inspector is right. ${t.brief.split('\n').at(-1)}`,
         )
-      : call([['run', { command: `node survey.js --plot ${id}` }]], `Looking at the ground of district ${id}.`);
+      : call([['read_file', { path: survey }]], `Reading the survey of district ${id}.`);
   }
-  if (exitOf(looked.result) !== 0) return say(`I cannot read the district:\n${looked.result}`);
-  const plot = JSON.parse(printed(looked.result)) as Survey;
+  const plot = parsed<Survey>(read(survey));
+  if (plot === undefined) return say(`I cannot read the survey of district ${id}:\n${read(survey)}`);
   const summary = `District ${id}, ${plot.zone}: ${plot.buildings.length} buildings, each on ground that suits it.`;
   // One building at a time, each a tool call of its own: those that need ground of their own first.
-  const steps = fix ? moves(plot, layoutIn(t, path)) : layout(plot, forgets(plot)).map((p, index) => ({ index, ...p }));
+  const steps = fix
+    ? moves(plot, parsed<{ placements: Placement[] }>(read(path))?.placements ?? [])
+    : layout(plot, forgets(plot)).map((p, index) => ({ index, ...p }));
   const placed = t.calls.filter((c) => c.name === 'place').length;
   if (placed < steps.length) {
     const { index, building, x, y } = steps[placed]!;
@@ -264,12 +281,6 @@ function builder(t: Turn): AssistantMessage {
   }
   if (!t.last('submit')) return call([['submit', { task: t.task, files: [path], summary }]]);
   return say(summary);
-}
-
-/** The placements in the district's file, as `cat` printed them. */
-function layoutIn(t: Turn, path: string): Placement[] {
-  const shown = t.calls.find((c) => c.name === 'run' && c.args.command === `cat ${path}`);
-  return (JSON.parse(printed(shown?.result)) as { placements: Placement[] }).placements;
 }
 
 function inspector(t: Turn): AssistantMessage {

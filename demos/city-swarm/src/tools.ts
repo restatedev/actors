@@ -11,6 +11,7 @@ import * as restate from '@restatedev/actors';
 import type { board as boardDefinition } from './board.ts';
 import { sandboxFor, site, volume } from './sandbox.ts';
 import { ROLES } from './spec.ts';
+import { turns } from './chaos.ts';
 import { trace } from './trace.ts';
 
 /** The board, served by another process (`board-main.ts`): named and typed here, its code not loaded. */
@@ -105,6 +106,9 @@ export const place = defineTool({
       return file.placements.filter(Boolean).length;
     });
     trace('place', restate.ctx.key, index, building, x, y);
+    // For chaos, which crashes builders halfway first.
+    const turn = turns.get(restate.ctx.key);
+    if (turn) turn.placed = index + 1;
     return text(`placed the ${building} at (${x}, ${y}): ${placed} placed`);
   },
 });
