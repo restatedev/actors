@@ -10,6 +10,7 @@ import {
   readFileSync,
   rmSync,
   symlinkSync,
+  realpathSync,
   writeFileSync,
 } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
@@ -263,6 +264,12 @@ describe.skipIf(!linux)('the built-in tools with `directory`', () => {
     // The model is told its working directory, and the workspace's AGENTS.md (not a parent directory's).
     const system = script.requests[0]!.prompt.flatMap((m) => (m.role === 'system' ? [m.content] : [])).join('\n');
     expect(system).toContain(`Working directory: ${ws}`);
+    expect(system).toContain(`Workspace root folder: ${ws}`);
+    expect(system).toContain('Is directory a git repo: no');
+    expect(system).toContain(`Platform: ${process.platform}`);
+    expect(system).toContain(
+      `Prefer ${realpathSync(join(tmpdir(), 'opencode'))} over generic system temporary directories such as /tmp; it is pre-created and approved for external access.`,
+    );
     expect(system).toContain('WORKSPACE_AGENTS_MARKER');
     expect(system).not.toContain('PARENT_AGENTS_MARKER');
 
@@ -367,7 +374,7 @@ describe.skipIf(!linux)('the built-in tools with `directory`', () => {
     30_000,
   );
 
-  it("[T-46] a workspace inside a git repository: the repository's AGENTS.md reaches the model", async () => {
+  it("[T-46] a workspace inside a git repository: the repository's AGENTS.md reaches the model, and its root as the workspace root", async () => {
     const ws = nested();
     const before = files(`${DATA}/snapshot`);
     const results = steps(['write', { path: 'b.txt', content: 'b\n' }]);
@@ -376,8 +383,16 @@ describe.skipIf(!linux)('the built-in tools with `directory`', () => {
     expect({
       results,
       repoAgents: told.includes('REPO_AGENTS_MARKER'),
+      root: told.includes(`Workspace root folder: ${join(root, 'repo')}`),
+      git: told.includes('Is directory a git repo: yes'),
       snapshot: files(`${DATA}/snapshot`).some((p) => !before.includes(p)),
-    }).toEqual({ results: ['Created file successfully: b.txt'], repoAgents: true, snapshot: true });
+    }).toEqual({
+      results: ['Created file successfully: b.txt'],
+      repoAgents: true,
+      root: true,
+      git: true,
+      snapshot: true,
+    });
   }, 30_000);
 
   it.skipIf(!hasRipgrep)(
@@ -559,6 +574,40 @@ describe.skipIf(!linux)('the built-in tools with `directory`', () => {
     expect(results).toEqual(['Created file successfully: a.txt']);
     expect(readFileSync(join(real, 'a.txt'), 'utf8')).toBe('a\n');
     expect(moved.count()).toBe(0);
+  }, 30_000);
+
+  it('[T-50] an attempt that starts cancelled does not call `directory`: it ends the claimed turn and creates nothing', async () => {
+    const ws = join(root, 'ws');
+    const o = actorOf(coder, async () => undefined);
+    const inModel = Promise.withResolvers<void>();
+    script.response = 'waits';
+    script.reply = (_request, signal) =>
+      new Promise((_resolve, reject) => {
+        inModel.resolve();
+        signal?.addEventListener('abort', () => reject(new Error('killed')), { once: true });
+      });
+    const first = o.run('inv1', (ctx) => agentOf().ask(ctx, 'go'));
+    await inModel.promise;
+    first.kill();
+    await first.result.catch(() => {});
+
+    let called = 0;
+    const refusing = () => {
+      called++;
+      throw new restate.TerminalError('no directory for this key');
+    };
+    const requests = script.requests.length;
+    await expect(
+      o.run('inv1', (ctx) => agentOf({ directory: refusing }).ask(ctx, 'go'), { cancelled: true }).result,
+    ).rejects.toBeInstanceOf(restate.CancelledError);
+    expect(called).toBe(0);
+    expect(existsSync(ws)).toBe(false);
+
+    // The claim was released: the next message is answered alone, with one model request.
+    script.response = 'streams';
+    script.reply = () => ({ text: 'hi' });
+    expect(await o.run('inv2', (ctx) => agentOf().ask(ctx, 'hello')).result).toBe('hi');
+    expect(script.requests.length).toBe(requests + 1);
   }, 30_000);
 
   it('[T-50] a relative directory, or a directory function that throws, fails the turn before the model is asked', async () => {

@@ -286,7 +286,8 @@ export function opencode(options: OpenCodeOptions = {}): OpenCodeAgent {
       if (existing === undefined) throw signal.reason;
     }
     const plugins = typeof options.plugins === 'function' ? options.plugins(ctx) : (options.plugins ?? []);
-    const configured = options.directory?.(ctx);
+    // An attempt that starts cancelled boots only to end a claimed turn: no tool runs, so it needs no directory.
+    const configured = signal.aborted ? undefined : options.directory?.(ctx);
     if (configured !== undefined && !isAbsolute(configured)) {
       throw new restate.TerminalError(`directory must be an absolute path: ${configured}`);
     }

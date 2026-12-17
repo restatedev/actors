@@ -251,8 +251,11 @@ const agent = opencode({
   new working directory. Without the option, every built-in tool call fails again, whatever the key's session holds.
 - **History:** `messages` and `transcript` read the session without calling `directory`, in a handler or a view, and
   create or move nothing.
-- **What the model is shown:** the working directory (OpenCode's environment block), the directory's `AGENTS.md` and
-  `CLAUDE.md`, and the `AGENTS.md` of a git repository the directory is in. Its `opencode.json`, global instructions,
+- **What the model is shown:** OpenCode's environment block, which gives the working directory, the workspace root
+  folder (the root of a git repository the directory is in, or the directory), whether the directory is in a git
+  repository, the platform, and a line telling the model to prefer OpenCode's temporary directory
+  (`<os.tmpdir()>/opencode`) over `/tmp`, as "pre-created and approved for external access"; the directory's
+  `AGENTS.md` and `CLAUDE.md`, and the `AGENTS.md` of a git repository the directory is in. Its `opencode.json`, global instructions,
   `auth.json`, and skills stay off (a `skill` call fails with `Unable to load skill <id>`).
 - **Two waits:** OpenCode's `question` tool waits for the user's answer, and the `build` agent asks the user's approval
   before it reads a `.env` file. With nobody to answer, the turn waits until it is cancelled. The example's two rules
@@ -267,6 +270,10 @@ const agent = opencode({
 > endpoint, a model API key included.** The directory is where the tools start, not a boundary: `cat ../bob/notes.txt`,
 > `printenv OPENAI_API_KEY`, and `read` or `write` with an absolute path elsewhere all succeed. Run a coding agent only
 > where the agent may do what the endpoint's process may do: in a container or a sandbox.
+
+OpenCode's temporary directory, which the model is told to prefer for scratch files, belongs to the endpoint's process,
+not to a key: every key's turns are steered to the same one. OpenCode derives it from `os.tmpdir()` when it loads, and
+has no setting of its own for it.
 
 ### A command when a turn stops
 
@@ -293,7 +300,8 @@ Without `directory` ([a coding agent](#a-coding-agent)), discovery of machine an
 option turns it on: OpenCode does not read `opencode.json`, `AGENTS.md`, `CLAUDE.md`, `SKILL.md`, `auth.json`, `/etc/opencode`, or `~/.claude`. Its
 `core/environment` system prompt block is omitted so model requests carry no host working directory, platform, date, or
 git status, and `ses_main` is created with the fixed location `'/'` (never `process.cwd()`) so nothing of the process
-working directory is stored in the `opencode` database.
+working directory is stored in the `opencode` database. With `directory`, the environment block and the project's
+instructions reach the model ([a coding agent](#a-coding-agent)).
 
 Observed under `strace` on Linux, OpenCode 2.4.5's runtime still performs three host interactions:
 

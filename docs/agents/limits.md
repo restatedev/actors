@@ -162,7 +162,8 @@ for the limits that have one.
   `/tmp/opencode`). Today: run the service in a container or restricted environment if those paths must not be touched.
 - **With `directory`, the shell tool reaches everything the endpoint's process reaches** (T-53). It runs commands as the
   endpoint's user with the endpoint's environment: other keys' directories, every file the process can read or write,
-  and every environment variable, a model API key included. Today: run a coding agent in a container or a sandbox
+  and every environment variable, a model API key included. OpenCode also tells every key's model to prefer one
+  temporary directory, the process's (`<os.tmpdir()>/opencode`). Today: run a coding agent in a container or a sandbox
   ([what the shell can reach](../integrations/opencode.md#what-the-shell-can-reach)).
 - **A key's files are on one machine's disk; its conversation is in Restate** (T-50). An attempt on another machine,
   or after the disk is cleaned, finds the directory missing or empty while the conversation refers to its files. Today:
