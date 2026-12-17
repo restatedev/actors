@@ -8,7 +8,7 @@ import type { Session } from '@opencode/core/session';
 import type { SessionMessage } from '@opencode/core/session/message';
 import type { Plugin } from '@opencode/plugin';
 import * as restate from '@restatedev/actors';
-import { database } from '@restatedev/actors/internal';
+import { database, withSessionWrites } from '@restatedev/actors/internal';
 import { messages, opencode, type OpenCodeMessage } from '@restatedev/agents/opencode';
 import { bootOpenCode } from '../src/opencode/host.ts';
 import { sqlClientLayer, unwrapTerminal } from '../src/opencode/sql.ts';
@@ -852,5 +852,191 @@ describe('cancellation', () => {
     const reply = await actor.run('inv-ambient', () => agent.ask(restate.ctx, 'Please move 5 from 1 to 2')).result;
     expect(reply).toBe('Done: moved 5');
     expect(calls).toHaveLength(1);
+  }, 30_000);
+});
+
+/** The actor's state as stored, for comparing byte for byte. */
+const storedState = (map: Map<string, Uint8Array>) =>
+  new Map([...map].map(([k, v]) => [k, Buffer.from(v).toString('hex')]));
+
+/** Every statement through `db`, and through its transactions, given to `log`. */
+function traced(db: restate.Database, log: (sql: string) => void): restate.Database {
+  const over = (target: restate.DatabaseWriter): restate.DatabaseWriter => ({
+    query: (sql, params) => (log(sql), target.query(sql, params)),
+    get: (sql, params) => (log(sql), target.get(sql, params)),
+    values: (sql, params) => (log(sql), target.values(sql, params)),
+    execute: (sql, params) => (log(sql), target.execute(sql, params)),
+  });
+  return { ...over(db), transaction: (body) => db.transaction((tx) => body({ ...over(tx), send: tx.send })) };
+}
+
+const writes = (log: string[]) =>
+  log.filter((sql) => !/^\s*(SELECT|WITH)\b/i.test(sql)).map((sql) => sql.replace(/\s+/g, ' ').trim());
+
+/** Each tool of the assistant's messages, with its state. */
+const toolStates = (all: OpenCodeMessage[]) =>
+  all.flatMap((m) =>
+    m.type === 'assistant' ? m.content.flatMap((c) => (c.type === 'tool' ? [`${c.name}: ${c.state.status}`] : [])) : [],
+  );
+
+describe('messages() and transcript() in a view', () => {
+  it('[T-7][T-44][S-47][A-53] [] on a key never written; after a turn, what a handler reads; nothing stored; and what booting writes', async () => {
+    const { actor } = bankDyingIn(bank, []);
+    const agent = agentOf();
+    expect(await actor.read((view) => agent.messages(view))).toEqual([]);
+    expect(actor.map.size).toBe(0);
+
+    expect(await actor.run('inv1', (ctx) => agent.ask(ctx, 'Please move 5 from 1 to 2')).result).toBe('Done: moved 5');
+    const inHandler = await actor.run('read', (ctx) => agent.messages(ctx)).result;
+    const requests = script.requests.length;
+    script.reply = () => {
+      throw new Error('a view must not ask the model');
+    };
+    const before = storedState(actor.map);
+    const inView = await actor.read((view) => agent.messages(view));
+    expect(inView).toEqual(inHandler);
+    expect(summary(inView)).toEqual([
+      'user: Please move 5 from 1 to 2',
+      'assistant: On it.',
+      'assistant: Done: moved 5',
+      'idle: succeeded',
+    ]);
+    expect(await actor.read((view) => agent.transcript(view))).toEqual([
+      { role: 'user', text: 'Please move 5 from 1 to 2' },
+      { role: 'assistant', text: 'On it.' },
+      { role: 'tool call', text: 'transfer' },
+      { role: 'assistant', text: 'Done: moved 5' },
+    ]);
+
+    // OpenCode's own read path, traced: what booting writes (in the view's session), then reading and closing.
+    const booting: string[] = [];
+    const reading: string[] = [];
+    let log = booting;
+    let fetched = 0;
+    const count = await actor.read(async (view) => {
+      const host = await withSessionWrites(database(view.db, 'opencode'), (db) =>
+        bootOpenCode(
+          traced(db, (sql) => log.push(sql)),
+          {
+            config: { default_agent: 'build' },
+            fetch: async () => {
+              fetched++;
+              throw new Error('a view must not fetch');
+            },
+          },
+        ),
+      );
+      log = reading;
+      const all = await host.run(host.session.messages({ sessionID: 'ses_main' as Session.ID, order: 'asc' }));
+      // Not caught, unlike in messages(): a write as the host closes would fail here.
+      await host.close();
+      return all.length;
+    });
+    // On a database at OpenCode's current migrations, booting writes two statements that change nothing there: the
+    // migrations' table, and the space epoch (`SpaceRows.epoch`, an insert if absent of a random id).
+    expect(writes(booting)).toEqual([
+      expect.stringMatching(/^CREATE TABLE IF NOT EXISTS "migration"/),
+      expect.stringMatching(/^insert into "space" .* on conflict do nothing/i),
+    ]);
+    expect(count).toBe(inHandler.length);
+    expect(writes(reading)).toEqual([]);
+    expect(fetched).toBe(0);
+    expect(script.requests.length).toBe(requests);
+    expect(storedState(actor.map)).toEqual(before);
+  }, 30_000);
+
+  it('[T-49] a turn in flight, in its model request and then in its tool: the view answers at once, asks nothing, and the turn goes on unchanged', async () => {
+    const inModel = Promise.withResolvers<void>();
+    const modelGoes = Promise.withResolvers<void>();
+    const inTool = Promise.withResolvers<void>();
+    const toolGoes = Promise.withResolvers<void>();
+    script.reply = async (request) => {
+      if (script.requests.length === 1) {
+        inModel.resolve();
+        await modelGoes.promise;
+      }
+      return teller(request);
+    };
+    const actor = actorOf(bank, async (call) => {
+      inTool.resolve();
+      await toolGoes.promise;
+      return `moved ${(call.parameter as { amount: number }).amount}`;
+    });
+    const agent = agentOf();
+    const turn = actor.run('inv1', (ctx) => agent.ask(ctx, 'Please move 5 from 1 to 2'));
+    // The turn commits meanwhile (OpenCode stores progress while its model request runs), so the state is not
+    // compared here: the other tests show a view stores nothing.
+    const read = async () => {
+      const requests = script.requests.length;
+      const all = await actor.read((view) => agent.messages(view));
+      expect(script.requests.length).toBe(requests);
+      return all;
+    };
+
+    await inModel.promise;
+    const inRequest = await read();
+    expect(summary(inRequest)).toEqual(['user: Please move 5 from 1 to 2']);
+    modelGoes.resolve();
+
+    await inTool.promise;
+    const inItsTool = await read();
+    expect(summary(inItsTool)).toEqual(['user: Please move 5 from 1 to 2', 'assistant: On it.']);
+    expect(toolStates(inItsTool)).toEqual(['transfer: running']);
+    toolGoes.resolve();
+
+    expect(await turn.result).toBe('Done: moved 5');
+    const after = await read();
+    expect(summary(after)).toEqual([
+      'user: Please move 5 from 1 to 2',
+      'assistant: On it.',
+      'assistant: Done: moved 5',
+      'idle: succeeded',
+    ]);
+    expect(toolStates(after)).toEqual(['transfer: completed']);
+  }, 30_000);
+
+  it('[T-44][S-47][A-53] a key that lacks OpenCode latest migration: the view runs it in its session only, and the next handler stores it', async () => {
+    const LATEST = '20261203211648_session_parent_time_updated';
+    const { actor } = bankDyingIn(bank, []);
+    const agent = agentOf();
+    await actor.run('inv1', (ctx) => agent.ask(ctx, 'Hello')).result;
+    const current = await actor.run('read', (ctx) => agent.messages(ctx)).result;
+    await actor.run('older', async (ctx) => {
+      const oc = database(ctx.db, 'opencode');
+      await oc.execute('DROP INDEX session_v2_parent_time_updated_idx');
+      await oc.execute('DELETE FROM migration WHERE id = ?', [LATEST]);
+    }).result;
+    const latest = (db: restate.DatabaseReader) =>
+      db.values(
+        "SELECT (SELECT count(*) FROM migration WHERE id = ?), (SELECT count(*) FROM sqlite_master WHERE name = 'session_v2_parent_time_updated_idx')",
+        [LATEST],
+      );
+    const before = storedState(actor.map);
+    const inView = await actor.read(async (view) => {
+      const all = await agent.messages(view);
+      return { all, latest: await latest(database(view.db, 'opencode')) };
+    });
+    expect(inView).toEqual({ all: current, latest: [[1, 1]] });
+    expect(storedState(actor.map)).toEqual(before);
+    expect(await actor.read((view) => latest(database(view.db, 'opencode')))).toEqual([[0, 0]]);
+    expect(await actor.run('migrates', (ctx) => agent.messages(ctx)).result).toEqual(current);
+    expect(await actor.read((view) => latest(database(view.db, 'opencode')))).toEqual([[1, 1]]);
+  }, 30_000);
+
+  it('[T-44][T-49] a turn cut off by a kill in its tool: the view reads it without resuming it, asks nothing, stores nothing; the next handler resumes it', async () => {
+    const { actor, inTool } = bankDyingIn(bank, [1]);
+    const agent = agentOf();
+    const run = actor.run('inv1', (ctx) => agent.ask(ctx, 'Please move 5 from 1 to 2'));
+    await inTool(1);
+    run.kill();
+    await run.result.catch(() => {});
+    const requests = script.requests.length;
+    const before = storedState(actor.map);
+    const inView = await actor.read((view) => agent.messages(view));
+    expect(script.requests.length).toBe(requests);
+    expect(storedState(actor.map)).toEqual(before);
+    expect(summary(inView)).toEqual(['user: Please move 5 from 1 to 2', 'assistant: On it.']);
+    expect(inView.some((m) => m.type === 'idle')).toBe(false);
+    expect(await actor.run('inv1', (ctx) => agent.ask(ctx, 'Please move 5 from 1 to 2')).result).toBe('Done: moved 5');
   }, 30_000);
 });
