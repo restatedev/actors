@@ -225,7 +225,6 @@ an assistant with no tool of its own:
 const agent = opencode({
   config: {
     default_agent: 'build',
-    provider: { openai: { options: { apiKey: '{env:OPENAI_API_KEY}' } } },
     // OpenCode waits for a person in two places. Nobody is here to answer, so the turn would wait until cancelled:
     permissions: [
       // Its question tool, which asks the user to choose: removed, so the model decides by itself.
@@ -266,7 +265,7 @@ const agent = opencode({
 
 > **The `shell` tool runs commands as the endpoint's user, with the endpoint's environment. It can reach every file the
 > endpoint's process can reach, other keys' directories included, and read every environment variable of the
-> endpoint, a model API key included.** The directory is where the tools start, not a boundary: `cat ../bob/notes.txt`,
+> endpoint, the model's API key included ([the model's key](#the-models-key)).** The directory is where the tools start, not a boundary: `cat ../bob/notes.txt`,
 > `printenv OPENAI_API_KEY`, and `read` or `write` with an absolute path elsewhere all succeed. Run a coding agent only
 > where the agent may do what the endpoint's process may do: in a container or a sandbox.
 

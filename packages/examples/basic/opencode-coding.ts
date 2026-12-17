@@ -40,7 +40,6 @@ function workspace(key: string): string {
 const agent = opencode({
   config: {
     default_agent: 'build',
-    provider: { openai: { options: { apiKey: '{env:OPENAI_API_KEY}' } } },
     // OpenCode waits for a person in two places. Nobody is here to answer, so the turn would wait until cancelled:
     permissions: [
       // Its question tool, which asks the user to choose: removed, so the model decides by itself.
