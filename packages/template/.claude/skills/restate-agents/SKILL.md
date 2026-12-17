@@ -32,11 +32,11 @@ const agent = pi({
 
 // Once per invocation: a retry finds this message again, by the request's id.
 chat: { input: restate.serde.schema(Message), handler: (ctx, message) => agent.ask(ctx, message) },
-// Read-only: it resumes no work, and asks no model. Use `agent.messages(ctx)` for raw pi messages.
+// A view: it resumes no work, and asks no model. Use `agent.messages(ctx)` for raw pi messages.
 history: (ctx) => agent.transcript(ctx),
 ```
 
-- `transcript` and `messages` run in a handler, not a view (once pi's tables exist, opening pi's storage runs its migrations transaction), so they wait while a turn runs.
+- Read `transcript` and `messages` in a view, which answers while a turn runs (pi's migrations, run as its storage opens, stay in the view's session); in a handler they wait for the turn.
 - `model` / `instructions` / `agent` apply when a key's first `ask` creates the conversation, not to keys that chatted; use `await using session = await agent.open(ctx)` to call `root.configure(...)` or run multiple turns on one session.
 
 ## Tools (from `src/09_pi.ts`)

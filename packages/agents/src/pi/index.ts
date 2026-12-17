@@ -18,7 +18,7 @@ import {
   type UserInput,
 } from '@earendil-works/pi-durable';
 import * as restate from '@restatedev/actors';
-import { runWithContext, unwrapContext } from '@restatedev/actors/internal';
+import { runWithContext, unwrapContext, withSessionWrites } from '@restatedev/actors/internal';
 import { DEFAULT_PREFIX, hasStorageTables, openStorage } from './storage.ts';
 import { createTelemetry } from './telemetry.ts';
 import type { TranscriptEntry } from '../transcript.ts';
@@ -197,10 +197,10 @@ export interface PiAgent {
   ask(ctx: restate.ActorContext, message: UserInput, options?: AskOptions): Promise<string>;
   /** Open a Restate-wired pi Harness on `ctx.db` (`await using session = await agent.open(ctx)`). */
   open(ctx: restate.ActorContext): Promise<PiSession>;
-  /** Read the root conversation's messages (`[]` before its first turn) without resuming any work. */
-  messages(ctx: restate.ActorContext): Promise<readonly Message[]>;
-  /** Read the root conversation as plain `{ role, text }` transcript rows (`[]` before its first turn). */
-  transcript(ctx: restate.ActorContext): Promise<TranscriptEntry[]>;
+  /** Read the root conversation's messages (`[]` before its first turn) without resuming any work, in a handler or a view. */
+  messages(ctx: restate.ActorContext | restate.ViewContext): Promise<readonly Message[]>;
+  /** Read the root conversation as plain `{ role, text }` transcript rows (`[]` before its first turn), in a handler or a view. */
+  transcript(ctx: restate.ActorContext | restate.ViewContext): Promise<TranscriptEntry[]>;
 }
 
 async function runTurn(
@@ -248,12 +248,18 @@ function toTranscript(conversation: readonly Message[]): TranscriptEntry[] {
   return rows;
 }
 
-/** Read the root conversation's messages (`[]` before its first turn) without resuming any work. */
-export async function messages(ctx: restate.ActorContext, options?: { prefix?: string }): Promise<readonly Message[]> {
+/**
+ * Read the root conversation's messages (`[]` before its first turn) without resuming any work. In a view, pi's
+ * migrations, which run as its storage opens, stay in the view's session and are never stored.
+ */
+export async function messages(
+  ctx: restate.ActorContext | restate.ViewContext,
+  options?: { prefix?: string },
+): Promise<readonly Message[]> {
   const prefix = options?.prefix ?? DEFAULT_PREFIX;
   if (!(await hasStorageTables(ctx.db, prefix))) return [];
   const harness = await Harness.open(
-    await openStorage(ctx.db, prefix),
+    await withSessionWrites(ctx.db, (db) => openStorage(db, prefix)),
     { models: EMPTY_MODELS, registry: createRegistry(), readOnly: true },
     BACKGROUND_CONTEXT,
   );
@@ -265,8 +271,11 @@ export async function messages(ctx: restate.ActorContext, options?: { prefix?: s
   }
 }
 
-/** Read the root conversation as plain `{ role, text }` transcript rows (`[]` before its first turn). */
-export async function transcript(ctx: restate.ActorContext, options?: { prefix?: string }): Promise<TranscriptEntry[]> {
+/** Read the root conversation as plain `{ role, text }` transcript rows (`[]` before its first turn), in a handler or a view. */
+export async function transcript(
+  ctx: restate.ActorContext | restate.ViewContext,
+  options?: { prefix?: string },
+): Promise<TranscriptEntry[]> {
   return toTranscript(await messages(ctx, options));
 }
 

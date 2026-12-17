@@ -162,11 +162,10 @@ history: (ctx) => agent.transcript(ctx),
 unwritten key), open a read-only Harness (`readOnly: true`), read the root conversation, and close the Harness without
 making a model request or resuming a run.
 
-Call `messages` in a handler, not a view: once pi's tables exist, `SqliteStorage.open` runs its migrations transaction
-when opening, which a view's read-only database refuses. Because a handler queues behind any running or suspended turn
-on the key, `history` waits until that turn finishes. To expose progress in a view while a turn runs, record turn rows
-in your own table from the handler and read them in a view, as the Stop example in
-[turns](../agents/turns.md#what-a-turn-is) does.
+Read history in a view. A view does not wait for a turn running on the key, so a chat UI sees the conversation while
+the agent works on it: the user's message, then the assistant's message with its tool call. pi runs its migrations as
+its storage opens; in a view they apply to the view's session only and are never stored. The same calls work in a
+handler, which waits until a running or suspended turn on the key finishes.
 
 ## The agent of a conversation
 
@@ -258,11 +257,11 @@ See [turns](../agents/turns.md) for a comparison with LangGraph and OpenCode.
 
 ## Exports
 
-| Name                            | What it is                                                                                                                            |
-| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `pi(options?)`                  | Configure a pi-durable agent once at module scope; returns `{ ask(ctx, message, opts?), open(ctx), messages(ctx), transcript(ctx) }`. |
-| `messages(ctx, { prefix? }?)`   | Read the root conversation's native pi `Message[]` (`[]` before its first turn) without needing an agent config or resuming any work. |
-| `transcript(ctx, { prefix? }?)` | Read the root conversation as plain `{ role, text }` `TranscriptEntry[]` (`[]` before its first turn) without resuming any work.      |
+| Name                            | What it is                                                                                                                                                    |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pi(options?)`                  | Configure a pi-durable agent once at module scope; returns `{ ask(ctx, message, opts?), open(ctx), messages(ctx), transcript(ctx) }`.                         |
+| `messages(ctx, { prefix? }?)`   | Read the root conversation's native pi `Message[]` (`[]` before its first turn) in a handler or a view, without needing an agent config or resuming any work. |
+| `transcript(ctx, { prefix? }?)` | Read the root conversation as plain `{ role, text }` `TranscriptEntry[]` (`[]` before its first turn) in a handler or a view, without resuming any work.      |
 
 Types: `PiOptions`, `PiAgent`, `PiSession`, `PiAgentConfig`, `ModelSpec`, `TranscriptEntry`, and `AskOptions`.
 `PiOptions` includes pi's `Harness.open` options (excluding `registry` and `readOnly`; `models` is optional and defaults

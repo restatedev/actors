@@ -28,9 +28,8 @@ returns the answer's text. A turn ends answered, cut off by the attempt's end, c
   framework, and in pi also the agent configuration created on the first turn
   ([pi](../integrations/pi.md#the-agent-of-a-conversation)). Use separate keys for separate conversations.
 
-Any handler on the key — including pi's and OpenCode's `history` — waits while a turn runs or is suspended. Views do
-not wait, and LangGraph's `history` can run in a view. Record turns in your own table to list or cancel them from views
-while a turn runs:
+Any handler on the key waits while a turn runs or is suspended. Views do not wait: each integration's `history` runs in
+a view. Record turns in your own table to list or cancel them from views while a turn runs:
 
 <!-- from: packages/examples/docs/turns-stop.ts#actor -->
 
@@ -48,7 +47,7 @@ const assistant = restate.actor({
     },
   },
   views: {
-    // A view runs beside the turn; a handler (pi's `messages()` is read in one) waits for it.
+    // A view runs beside the turn; a handler waits for it.
     turns: (ctx) => ctx.db.query('SELECT id, message, answer FROM turns ORDER BY rowid'),
     // Only a turn of this key that has no answer yet: not any invocation id a caller names.
     stop: async (ctx, id: string) => {

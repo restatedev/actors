@@ -23,7 +23,7 @@ import {
 import type { AttemptHost } from './host.ts';
 import type { VmGroupSend } from './vm.ts';
 import { Link } from './link.ts';
-import { apply, ensureOf, ensuring, type Schema } from './schema.ts';
+import { apply, ensureOf, ensuring, type Schema, writingInReader } from './schema.ts';
 import { type Send, sendOf } from './calls.ts';
 
 export type { DatabaseReader, DatabaseWriter, Row, SqlParam, SqlValue };
@@ -253,18 +253,60 @@ type Outcome<T> = { value: T } | { error: unknown };
 /** The attempt behind a `ctx.db`, for {@link database}. */
 const ATTEMPT = new Link<Attempt>('database');
 
+/** The session a database of an attempt is (`ctx.db`, or a database beside it), for {@link withSessionWrites}. */
+const SESSION = new Link<Attempt>('session');
+
+/** `reader`, the reads of `db` (a view's `ctx.db`), linked as `db` is: {@link database} and {@link withSessionWrites} take it. */
+export function linkedAs<D extends object>(reader: D, db: object): D {
+  const root = ATTEMPT.of(db);
+  const session = SESSION.of(db);
+  if (root !== undefined) ATTEMPT.on(reader, root);
+  if (session !== undefined) SESSION.on(reader, session);
+  return reader;
+}
+
 const DATABASE_NAME = /^[\w.-]{1,64}$/;
 
 /**
  * The key's database `name`, separate from `ctx.db` (`db`): for a library
  * whose tables must be alone. It opens on first use and
  * ends with the attempt. A name is 1 to 64 letters, digits, `_`, `-` or `.`.
+ * In a view it reads only, as the view's `ctx.db` does.
  */
-export function database(db: Database, name: string): Database {
+export function database(db: Database, name: string): Database;
+export function database(db: DatabaseReader, name: string): DatabaseReader;
+export function database(db: Database | DatabaseReader, name: string): Database | DatabaseReader;
+export function database(db: Database | DatabaseReader, name: string): Database | DatabaseReader {
   if (!DATABASE_NAME.test(name)) throw new TerminalError(`database: ${JSON.stringify(name)} is not a database name`);
   const attempt = ATTEMPT.of(db);
-  if (attempt === undefined) throw new TerminalError("database takes a handler's ctx.db");
+  if (attempt === undefined) throw new TerminalError("database takes an actor's ctx.db");
   return attempt.database(name);
+}
+
+/** What a database of {@link withSessionWrites} fails with once the view's session it wrote in has ended. */
+const SESSION_ENDED = "the view's session ended, and what it wrote with it";
+const sessionEnded = () => Promise.reject(new Error(SESSION_ENDED));
+
+/**
+ * Run `body` with a {@link Database} of the session of `db` (`ctx.db`, or a
+ * database beside it) that may write until `body` settles: for a library that
+ * opens another framework's storage, which migrates its tables as it opens.
+ * In a handler, `body` gets `db` itself, and what it writes is stored. In a
+ * view, each of its statements and transactions runs in a transaction of the
+ * view's session with `PRAGMA query_only` lifted (`writingInReader`): the
+ * view's later reads see what it wrote, and nothing is stored, as the schema
+ * steps a view applies (`apply`). Once `body` settles, it reads only, as the
+ * view's `ctx.db` does: a write then fails. Once that session ends (a storage
+ * error), every call of it fails with a plain `Error`, which Restate retries:
+ * a new session lacks what it wrote. Once the attempt ends, a call fails as
+ * any call of the attempt then does.
+ */
+export function withSessionWrites<T>(db: Database | DatabaseReader, body: (db: Database) => Promise<T>): Promise<T> {
+  const session = SESSION.of(db);
+  if (session !== undefined) return session.withWrites(body);
+  // A database of `asDatabase` or `lazyDatabase`: a test's, which stores what it writes.
+  if ('transaction' in db) return body(db);
+  return Promise.reject(new TerminalError("withSessionWrites takes an actor's ctx.db, or a database beside it"));
 }
 
 /** The sends a transaction body makes (`tx.send`), until the body ends. */
@@ -403,6 +445,34 @@ export class Attempt {
     };
     ensuring(this.db, (schemas) => this.call((db) => this.ensureSchemas(db, schemas)));
     ATTEMPT.on(this.db, root ?? this);
+    SESSION.on(this.db, this);
+  }
+
+  /** See {@link withSessionWrites}. */
+  async withWrites<T>(body: (db: Database) => Promise<T>): Promise<T> {
+    if (!this.view) return body(this.db);
+    const session = this.current();
+    let writing = true;
+    // Once the session it wrote in has ended, a call fails: a new session lacks what it wrote. Once the attempt has
+    // ended, a call fails as any call of the attempt then does.
+    const gone = () => !session.closed && (this.session !== session || session.retired || session.ended);
+    const written = <R>(run: (tx: ConnectionTransaction) => Promise<R>) =>
+      gone() ? sessionEnded() : this.call((connection) => writingInReader(connection, run));
+    const db: Database = {
+      ...sqlOver((sql, params) => {
+        if (writing) return written(async (tx) => tx.queryColumnsNow(sql, params));
+        return gone() ? sessionEnded() : this.callNow((connection) => connection.queryColumnsNow(sql, params));
+      }, handlerError),
+      transaction: (fn) => {
+        if (writing) return written((tx) => fn({ ...forBody(tx), send: refusedSend }));
+        return gone() ? sessionEnded() : this.transaction(fn);
+      },
+    };
+    try {
+      return await body(db);
+    } finally {
+      writing = false;
+    }
   }
 
   /**

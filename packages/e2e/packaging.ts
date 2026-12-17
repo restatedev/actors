@@ -148,22 +148,22 @@ export const agent = restate.actor({
   name: 'agent',
   handlers: {
     chat: (ctx, message: string) => runner.ask(ctx, message),
-    history: async (ctx) => (await runner.messages(ctx)).map((m) => m.role),
-    rawHistory: async (ctx) => (await messages(ctx)).map((m) => m.role),
     inspect: async (ctx) => {
       await using session = await runner.open(ctx);
       return (await session.messages()).length;
     },
   },
+  views: {
+    history: async (ctx) => (await runner.messages(ctx)).map((m) => m.role),
+    rawHistory: async (ctx) => (await messages(ctx)).map((m) => m.role),
+  },
 });
 const loaded = [pi, messages].every((f) => typeof f === 'function');
 console.log(loaded && Object.keys(agent).length > 0 ? '@restatedev/agents/pi runs' : 'no pi integration');
 
-// Types, not run: a view's context cannot be passed to \`ask\` or \`messages\`, and \`tools\` requires pi tools.
+// Types, not run: a view's context cannot be passed to \`ask\`, and \`tools\` requires pi tools.
 // @ts-expect-error
 export const noAsk = (ctx: restate.ViewContext) => runner.ask(ctx, 'hi');
-// @ts-expect-error
-export const noMessages = (ctx: restate.ViewContext) => messages(ctx);
 // @ts-expect-error
 export const notTools = () => pi({ models: createModels(), tools: [42] });
 `,
@@ -403,22 +403,22 @@ export const teller = restate.actor({
   name: 'opencode_teller',
   handlers: {
     chat: (ctx, message: string) => agent.ask(ctx, message, { requestId: ctx.invocation.id }),
-    history: async (ctx) => (await agent.messages(ctx)).map((m) => m.type),
-    rawHistory: async (ctx) => (await messages(ctx)).map((m) => m.type),
     inspect: async (ctx) => {
       await using session = await agent.open(ctx);
       return (await session.messages()).length;
     },
   },
+  views: {
+    history: async (ctx) => (await agent.messages(ctx)).map((m) => m.type),
+    rawHistory: async (ctx) => (await messages(ctx)).map((m) => m.type),
+  },
 });
 const loaded = [opencode, messages].every((f) => typeof f === 'function');
 console.log(loaded && Object.keys(teller).length > 0 ? '@restatedev/agents/opencode runs' : 'no OpenCode integration');
 
-// Types, not run: a view's context cannot be passed to \`ask\` or \`messages\`.
+// Types, not run: a view's context cannot be passed to \`ask\`.
 // @ts-expect-error
 export const noAsk = (ctx: restate.ViewContext) => agent.ask(ctx, 'Hello');
-// @ts-expect-error
-export const noMessages = (ctx: restate.ViewContext) => messages(ctx);
 `,
 );
 run(process.execPath, ['opencode.ts'], { cwd: app });

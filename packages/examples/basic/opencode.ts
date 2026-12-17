@@ -82,7 +82,8 @@ const assistant = restate.actor({
   name: 'assistant',
   handlers: {
     chat: (ctx, message: string) => agent.ask(ctx, message),
-    // A handler, not a view: once OpenCode's tables exist, booting OpenCode runs migrations, which a view refuses.
+  },
+  views: {
     history: (ctx) => agent.transcript(ctx),
   },
 });

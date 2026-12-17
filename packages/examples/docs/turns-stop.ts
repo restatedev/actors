@@ -28,7 +28,7 @@ const assistant = restate.actor({
     },
   },
   views: {
-    // A view runs beside the turn; a handler (pi's `messages()` is read in one) waits for it.
+    // A view runs beside the turn; a handler waits for it.
     turns: (ctx) => ctx.db.query('SELECT id, message, answer FROM turns ORDER BY rowid'),
     // Only a turn of this key that has no answer yet: not any invocation id a caller names.
     stop: async (ctx, id: string) => {

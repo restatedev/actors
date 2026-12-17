@@ -37,11 +37,10 @@
  *   actor's key and the call id (`${ctx.key}:${callId}`), which stay the
  *   same in every invocation, and the money arrives once.
  *
- * `history` reads the conversation through `messages`, which opens a read-only
- * Harness and resumes nothing. It is a handler, not a view (03), since
- * pi-durable's storage runs its migrations transaction as it opens, which a
- * view's read-only database refuses; so it waits while a turn of the same key
- * runs or is suspended.
+ * `history` is a view (03): it reads the conversation through `messages`, which
+ * opens a read-only Harness and resumes nothing, and it answers at once while a
+ * turn of the same key runs. pi-durable's storage runs its migrations as it
+ * opens; in a view they stay in the view's session and are never stored.
  *
  *   OPENAI_API_KEY=… node src/09_pi.ts                                                   # and register it (see 01)
  *   curl localhost:8080/assistant/alice/chat --json '"Please put 20 in my wallet"'
@@ -118,7 +117,9 @@ const assistant = restate.actor({
   handlers: {
     // Once per invocation: a retry finds this message again, by the request's id.
     chat: { input: restate.serde.schema(Message), handler: (ctx, message) => agent.ask(ctx, message) },
-    // Read-only: it resumes no work, and asks no model. Use `agent.messages(ctx)` for raw pi messages.
+  },
+  views: {
+    // Resumes no work, and asks no model. Use `agent.messages(ctx)` for raw pi messages.
     history: (ctx) => agent.transcript(ctx),
   },
 });

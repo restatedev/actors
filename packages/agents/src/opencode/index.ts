@@ -4,7 +4,7 @@ import { SessionEvent } from '@opencode/core/session/event';
 import type { SessionMessage } from '@opencode/core/session/message';
 import type { Plugin } from '@opencode/plugin';
 import * as restate from '@restatedev/actors';
-import { database, runWithContext, unwrapContext } from '@restatedev/actors/internal';
+import { database, runWithContext, unwrapContext, withSessionWrites } from '@restatedev/actors/internal';
 import { Effect, Option, Queue, Stream } from 'effect';
 import { type BootedHost, bootOpenCode } from './host.ts';
 import { SpanTracker } from './spans.ts';
@@ -62,10 +62,10 @@ export interface OpenCodeAgent {
   ask(ctx: restate.ActorContext, message: string, options?: AskOptions): Promise<string>;
   /** Boot a scoped, Restate-wired OpenCode host (`await using session = await agent.open(ctx)`). */
   open(ctx: restate.ActorContext): Promise<OpenCodeSession>;
-  /** Read `ses_main`'s stored messages oldest first without sweeping (`[]` before the first turn). */
-  messages(ctx: restate.ActorContext): Promise<OpenCodeMessage[]>;
-  /** Read `ses_main` as plain `{ role, text }` transcript rows without sweeping (`[]` before the first turn). */
-  transcript(ctx: restate.ActorContext): Promise<TranscriptEntry[]>;
+  /** Read `ses_main`'s stored messages oldest first without sweeping (`[]` before the first turn), in a handler or a view. */
+  messages(ctx: restate.ActorContext | restate.ViewContext): Promise<OpenCodeMessage[]>;
+  /** Read `ses_main` as plain `{ role, text }` transcript rows without sweeping (`[]` before the first turn), in a handler or a view. */
+  transcript(ctx: restate.ActorContext | restate.ViewContext): Promise<TranscriptEntry[]>;
 }
 
 const hasTag = (err: unknown, tag: string) =>
@@ -219,15 +219,20 @@ function toTranscript(session: readonly OpenCodeMessage[]): TranscriptEntry[] {
   return rows;
 }
 
-/** Read the session's stored messages oldest first without resuming any cut-off turn; `[]` if never written. */
+/**
+ * Read the session's stored messages oldest first without resuming any cut-off turn; `[]` if never written. In a
+ * view, what booting OpenCode writes (its migrations) stays in the view's session and is never stored.
+ */
 export async function messages(
-  ctx: restate.ActorContext,
+  ctx: restate.ActorContext | restate.ViewContext,
   options: Pick<OpenCodeOptions, 'config' | 'fetch'> = {},
 ): Promise<OpenCodeMessage[]> {
   const ocDb = database(ctx.db, DATABASE_NAME);
   const existing = await ocDb.get("SELECT 1 FROM sqlite_master WHERE type = 'table' LIMIT 1");
   if (existing === undefined) return [];
-  const host = await bootOpenCode(ocDb, { config: options.config, fetch: options.fetch });
+  const host = await withSessionWrites(ocDb, (db) =>
+    bootOpenCode(db, { config: options.config, fetch: options.fetch }),
+  );
   try {
     return await host.run(host.session.messages({ sessionID: SESSION_ID, order: 'asc' }));
   } catch (err) {
@@ -240,7 +245,7 @@ export async function messages(
 
 /** Read the session as plain `{ role, text }` transcript rows without resuming any cut-off turn; `[]` if never written. */
 export async function transcript(
-  ctx: restate.ActorContext,
+  ctx: restate.ActorContext | restate.ViewContext,
   options: Pick<OpenCodeOptions, 'config' | 'fetch'> = {},
 ): Promise<TranscriptEntry[]> {
   return toTranscript(await messages(ctx, options));

@@ -1,17 +1,22 @@
 import type { AssistantMessage, TranscriptContext } from '@earendil-works/pi-ai';
 import { createModels } from '@earendil-works/pi-ai/models';
 import { fauxProvider } from '@earendil-works/pi-ai/providers/faux';
+import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import {
+  createRegistry,
   defineExtension,
   defineTool,
   Harness,
   type HarnessOptions,
+  ROOT_CONVERSATION_ID,
   type ToolRegistration,
 } from '@earendil-works/pi-durable';
 import { int, obj } from '@earendil-works/pi-schema';
 import * as restate from '@restatedev/actors';
+import { withSessionWrites } from '@restatedev/actors/internal';
 import { describe, expect, it, vi } from 'vitest';
-import { messages, pi, type PiOptions } from '@restatedev/agents/pi';
+import { messages, pi, type PiOptions, transcript } from '@restatedev/agents/pi';
+import { openStorage } from '../src/pi/storage.ts';
 import { createTelemetry } from '../src/pi/telemetry.ts';
 import { bankDyingIn, actorOf, type Span, until } from './attempt.ts';
 import { callTools, fakeProvider, say, teller, textOf, unavailable } from './fakes/pi.ts';
@@ -1032,5 +1037,256 @@ describe('pi() ergonomics: restate.ctx, extensions, open(), messages(), and tele
       };
     }).result;
     expect(defaultCheck).toEqual({ model: { provider: 'openai', modelId: 'gpt-6-sol' }, hasOpenAi: true });
+  });
+});
+
+/** The actor's state as stored, for comparing byte for byte. */
+const storedState = (map: Map<string, Uint8Array>) =>
+  new Map([...map].map(([k, v]) => [k, Buffer.from(v).toString('hex')]));
+
+/** The user and assistant messages as [role, text], and the tool calls and results by name. */
+const shape = (all: readonly { role: string; content: unknown }[]) =>
+  all.map((m) =>
+    m.role === 'toolResult'
+      ? ['toolResult', textOf(m.content as never)]
+      : m.role === 'assistant'
+        ? [
+            'assistant',
+            textOf(m.content as never),
+            ...(m.content as { type: string; name?: string }[]).flatMap((c) => (c.type === 'toolCall' ? [c.name] : [])),
+          ]
+        : [m.role, textOf(m.content as never)],
+  );
+
+/** Every statement through `db`, and through its transactions, given to `log`. */
+function traced(db: restate.Database, log: (sql: string) => void): restate.Database {
+  const over = (target: restate.DatabaseWriter): restate.DatabaseWriter => ({
+    query: (sql, params) => (log(sql), target.query(sql, params)),
+    get: (sql, params) => (log(sql), target.get(sql, params)),
+    values: (sql, params) => (log(sql), target.values(sql, params)),
+    execute: (sql, params) => (log(sql), target.execute(sql, params)),
+  });
+  return { ...over(db), transaction: (body) => db.transaction((tx) => body({ ...over(tx), send: tx.send })) };
+}
+
+const isRead = (sql: string) => /^\s*(SELECT|WITH)\b/i.test(sql);
+
+/** pi's tables as a key at pi-durable's schema version 1 has them: the table `tasks` before 2, the strings before 3. */
+const DOWNGRADE_TO_1 = [
+  `CREATE TABLE restate_pi_tasks_v1 (
+    id INTEGER PRIMARY KEY,
+    conversation_id INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('pending', 'running', 'waiting', 'completing', 'terminal')),
+    abort_requested INTEGER NOT NULL CHECK (abort_requested IN (0, 1)),
+    background INTEGER NOT NULL CHECK (background IN (0, 1)),
+    record TEXT NOT NULL CHECK (json_valid(record))
+  ) STRICT`,
+  `INSERT INTO restate_pi_tasks_v1 SELECT id, conversation_id, json_quote(kind), status, abort_requested, background, record
+    FROM restate_pi_tasks`,
+  'DROP TABLE restate_pi_tasks',
+  'ALTER TABLE restate_pi_tasks_v1 RENAME TO restate_pi_tasks',
+  'CREATE INDEX restate_pi_tasks_by_status ON restate_pi_tasks (status, id)',
+  'CREATE INDEX restate_pi_tasks_by_conversation ON restate_pi_tasks (conversation_id, id)',
+  'CREATE INDEX restate_pi_tasks_by_kind ON restate_pi_tasks (kind, id)',
+  'CREATE INDEX restate_pi_tasks_by_abort_requested ON restate_pi_tasks (abort_requested, id)',
+  'CREATE INDEX restate_pi_tasks_by_background ON restate_pi_tasks (background, id)',
+  'UPDATE restate_pi_submissions SET request_id = json_quote(request_id) WHERE request_id IS NOT NULL',
+  'UPDATE restate_pi_documents SET kind = json_quote(kind), key_value = json_quote(key_value)',
+  'UPDATE restate_pi_durable_schema SET version = 1',
+];
+
+const VERSION = 'SELECT version FROM restate_pi_durable_schema';
+
+describe('messages() and transcript() in a view', () => {
+  it('[T-6][T-7] a key never written: [] in a view, and the key stays empty', async () => {
+    const { models } = tellerModels();
+    const agent = agentOf(models);
+    const actor = actorOf(bank, async () => undefined);
+    expect(await actor.read((view) => agent.messages(view))).toEqual([]);
+    expect(await actor.read((view) => agent.transcript(view))).toEqual([]);
+    expect(await actor.read((view) => messages(view))).toEqual([]);
+    expect(actor.map.size).toBe(0);
+  });
+
+  it('[T-6][T-7][S-47] a finished turn with a tool call: the view reads what the handler reads, and stores nothing', async () => {
+    const { models } = tellerModels();
+    const agent = agentOf(models);
+    const { actor } = bankDyingIn(bank, []);
+    expect(await actor.run('inv1', (ctx) => agent.ask(ctx, 'Please move 5 from 1 to 2')).result).toBe('Done: moved 5');
+    const inHandler = await actor.run('read', (ctx) => agent.messages(ctx)).result;
+    const before = storedState(actor.map);
+    const inView = await actor.read((view) => agent.messages(view));
+    expect(inView).toEqual(inHandler);
+    // pi's context starts with the system prompt, empty here, when the agent has tools.
+    expect(shape(inView)).toEqual([
+      ['system', ''],
+      ['user', 'Please move 5 from 1 to 2'],
+      ['assistant', 'On it.', 'transfer'],
+      ['toolResult', 'moved 5'],
+      ['assistant', 'Done: moved 5'],
+    ]);
+    expect(await actor.read((view) => transcript(view))).toEqual([
+      { role: 'user', text: 'Please move 5 from 1 to 2' },
+      { role: 'assistant', text: 'On it.' },
+      { role: 'tool call', text: 'transfer' },
+      { role: 'assistant', text: 'Done: moved 5' },
+    ]);
+    expect(storedState(actor.map)).toEqual(before);
+  });
+
+  it('[T-49] a turn inside its model request: the view answers at once with the user message, and the turn goes on unchanged', async () => {
+    const inModel = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const { models, requests } = scripted(async (context, _signal, n) => {
+      if (n === 1) {
+        inModel.resolve();
+        await release.promise;
+      }
+      return teller(context);
+    });
+    const agent = agentOf(models, [], { settings: NO_RETRY });
+    const actor = actorOf(bank, async () => undefined);
+    const turn = actor.run('inv1', (ctx) => agent.ask(ctx, 'Hello'));
+    await inModel.promise;
+    const before = storedState(actor.map);
+    // Answers while the model request is held: it does not wait for the turn.
+    const during = await actor.read((view) => agent.messages(view));
+    expect(storedState(actor.map)).toEqual(before);
+    expect(shape(during)).toEqual([['user', 'Hello']]);
+    release.resolve();
+    expect(await turn.result).toContain('Ask me');
+    expect(requests).toHaveLength(1);
+    const after = await actor.read((view) => agent.messages(view));
+    expect(shape(after)).toEqual([
+      ['user', 'Hello'],
+      ['assistant', 'Ask me to "move 5 from 1 to 2", or to "audit" the books.'],
+    ]);
+  });
+
+  it('[T-49] a turn inside its tool: the view answers at once with the user message and the tool call, whose result pi gives as unavailable', async () => {
+    const { models, asked } = tellerModels();
+    const agent = agentOf(models);
+    const inTool = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const actor = actorOf(bank, async (call) => {
+      inTool.resolve();
+      await release.promise;
+      return `moved ${(call.parameter as { amount: number }).amount}`;
+    });
+    const turn = actor.run('inv1', (ctx) => agent.ask(ctx, 'Please move 5 from 1 to 2'));
+    await inTool.promise;
+    const before = storedState(actor.map);
+    const during = await actor.read((view) => agent.messages(view));
+    expect(storedState(actor.map)).toEqual(before);
+    // pi's context() closes the call that has no result yet with a placeholder of its own, which is not stored.
+    expect(shape(during)).toEqual([
+      ['system', ''],
+      ['user', 'Please move 5 from 1 to 2'],
+      ['assistant', 'On it.', 'transfer'],
+      ['toolResult', 'Tool result unavailable: history ends before this call completed.'],
+    ]);
+    expect(await actor.read((view) => agent.transcript(view))).toEqual([
+      { role: 'user', text: 'Please move 5 from 1 to 2' },
+      { role: 'assistant', text: 'On it.' },
+      { role: 'tool call', text: 'transfer' },
+    ]);
+    release.resolve();
+    expect(await turn.result).toBe('Done: moved 5');
+    expect(asked).toEqual(['Please move 5 from 1 to 2', 'moved 5']);
+  });
+
+  it('[T-49] a turn cut off by a kill in its tool: the view reads it without resuming it, asks nothing, stores nothing; the next handler resumes it', async () => {
+    const { models, asked } = tellerModels();
+    const agent = agentOf(models);
+    const { actor, calls, inTool } = bankDyingIn(bank, [1]);
+    const first = actor.run('inv1', (ctx) => agent.ask(ctx, 'Please move 5 from 1 to 2'));
+    await inTool(1);
+    first.kill();
+    await first.result.catch(() => {});
+    const before = storedState(actor.map);
+    expect(await actor.read((view) => agent.transcript(view))).toEqual([
+      { role: 'user', text: 'Please move 5 from 1 to 2' },
+      { role: 'assistant', text: 'On it.' },
+      { role: 'tool call', text: 'transfer' },
+    ]);
+    expect(storedState(actor.map)).toEqual(before);
+    expect(asked).toEqual(['Please move 5 from 1 to 2']);
+    expect(calls).toHaveLength(1);
+    expect(await actor.run('inv1', (ctx) => agent.ask(ctx, 'Please move 5 from 1 to 2')).result).toBe('Done: moved 5');
+  });
+
+  it('[T-6][S-47] a key at pi schema version 1: the view migrates in its session (2, 3) and reads, storing nothing; the next handler migrates', async () => {
+    const { models } = tellerModels();
+    const agent = agentOf(models);
+    const { actor } = bankDyingIn(bank, []);
+    await actor.run('inv1', (ctx) => agent.ask(ctx, 'Please move 5 from 1 to 2')).result;
+    const current = await actor.run('read', (ctx) => agent.messages(ctx)).result;
+    await actor.run('downgrade', (ctx) =>
+      ctx.db.transaction(async (tx) => {
+        for (const statement of DOWNGRADE_TO_1) await tx.execute(statement);
+      }),
+    ).result;
+    const before = storedState(actor.map);
+    const seen = await actor.read(async (view) => ({
+      messages: await agent.messages(view),
+      // The view's session holds pi's tables as migrated.
+      version: await view.db.values(VERSION),
+    }));
+    expect(seen).toEqual({ messages: current, version: [[3]] });
+    expect(storedState(actor.map)).toEqual(before);
+    expect(await actor.read((view) => view.db.values(VERSION))).toEqual([[1]]);
+    // A handler migrates for real.
+    expect(await actor.run('read-again', (ctx) => agent.messages(ctx)).result).toEqual(current);
+    expect(await actor.read((view) => view.db.values(VERSION))).toEqual([[3]]);
+    expect(await actor.read((view) => agent.messages(view))).toEqual(current);
+  });
+
+  it('[T-6] a key at a pi schema version newer than supported: the view rejects with pi-durable plain Error, as a handler does', async () => {
+    const { models } = tellerModels();
+    const agent = agentOf(models);
+    const { actor } = bankDyingIn(bank, []);
+    await actor.run('inv1', (ctx) => agent.ask(ctx, 'Hello')).result;
+    await actor.run('future', (ctx) => ctx.db.execute('UPDATE restate_pi_durable_schema SET version = 99')).result;
+    const before = storedState(actor.map);
+    const inView = await actor.read((view) => agent.messages(view)).catch((e: Error) => e);
+    const inHandler = await actor.run('read', (ctx) => agent.messages(ctx)).result.catch((e: Error) => e);
+    for (const failure of [inView, inHandler]) {
+      expect(failure).toBeInstanceOf(Error);
+      expect(failure).not.toBeInstanceOf(restate.TerminalError);
+      expect((failure as Error).message).toBe('SQLite schema version 99 is newer than supported version 3');
+    }
+    expect(storedState(actor.map)).toEqual(before);
+  });
+
+  it('[T-6][S-47] the read-only Harness and the root conversation write nothing once pi storage is open: only its open writes', async () => {
+    const { models } = tellerModels();
+    const agent = agentOf(models);
+    const { actor } = bankDyingIn(bank, []);
+    await actor.run('inv1', (ctx) => agent.ask(ctx, 'Please move 5 from 1 to 2')).result;
+    const opening: string[] = [];
+    const reading: string[] = [];
+    let log = opening;
+    const count = await actor.read(async (view) => {
+      const storage = await withSessionWrites(view.db, (db) => openStorage(traced(db, (sql) => log.push(sql))));
+      log = reading;
+      const harness = await Harness.open(
+        storage,
+        { models: createModels(), registry: createRegistry(), readOnly: true },
+        BACKGROUND_CONTEXT,
+      );
+      const root = await harness.conversation(ROOT_CONVERSATION_ID, BACKGROUND_CONTEXT);
+      const all = (await root!.context(BACKGROUND_CONTEXT)).messages;
+      // Not caught, unlike in messages(): a write in close would fail here.
+      await harness.close(BACKGROUND_CONTEXT);
+      return all.length;
+    });
+    expect(count).toBe(5);
+    expect(opening.filter((sql) => !isRead(sql)).map((sql) => sql.trim().split(/\s+/).slice(0, 3).join(' '))).toEqual([
+      'CREATE TABLE IF',
+      'INSERT OR IGNORE',
+    ]);
+    expect(reading.length).toBeGreaterThan(0);
+    expect(reading.filter((sql) => !isRead(sql))).toEqual([]);
   });
 });

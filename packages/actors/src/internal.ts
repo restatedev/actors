@@ -4,7 +4,7 @@
 // journaled handlers of a library serve beside its actors.
 export * as sdk from '@restatedev/restate-sdk';
 export { ensureSchemas, Schema } from './schema.ts';
-export { asDatabase, lazyDatabase, database, Attempt } from './session.ts';
+export { asDatabase, lazyDatabase, database, withSessionWrites, Attempt } from './session.ts';
 export { open, type Connection, type Store, type ConnectionTransaction, type Working } from './database.ts';
 // For tests that drive an attempt on the VM.
 export { AttemptDriver, AttemptShutDown } from './driver.ts';

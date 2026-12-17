@@ -55,9 +55,8 @@ sequenceDiagram
     R-->>UI: the answer, or the error it ended with
 ```
 
-Because a handler waits in the key's queue behind a running turn, read progress from a view. In LangGraph, calling
-`messages(ctx.db)` in a view returns each step as it commits. In pi and OpenCode, write progress rows to your own table
-from the handler and query that table from a view
+Because a handler waits in the key's queue behind a running turn, read progress from a view: in each integration,
+`messages` and `transcript` in a view return what the turn has committed so far
 ([conversations](../agents/conversations.md#where-each-framework-keeps-it)).
 
 ## What your backend keeps to itself

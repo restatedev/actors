@@ -216,7 +216,7 @@ describe("OpenCode's teller (packages/examples/docs/opencode-teller.ts)", () => 
     expect(second).toBe(first);
     expect(ocScript.requests.length).toBe(requestsAfterFirst);
     expect(calls).toHaveLength(1);
-    const rows = await actor.run('read', (ctx) => agent.transcript(ctx)).result;
+    const rows = await actor.read((ctx) => agent.transcript(ctx));
     expect(rows).toEqual([
       { role: 'user', text: 'Please move 4 from 1 to 3' },
       { role: 'assistant', text: 'On it.' },
@@ -307,7 +307,7 @@ describe('basic agent examples (packages/examples/basic/{pi,langgraph,opencode}.
   const booking = { room: 'Room A', date: '2026-12-18', time: '14:00' };
   const confirmation = 'Booked Room A on 2026-12-18 at 14:00.';
 
-  it('pi: book_room calls bookings with key and callId, and transcript() returns plain rows', async () => {
+  it('pi: book_room calls bookings with key and callId, and history reads plain rows in a view', async () => {
     const models = createModels();
     models.setProvider(
       fakeProvider('assistant', 'assistant', (context) => {
@@ -337,7 +337,7 @@ describe('basic agent examples (packages/examples/basic/{pi,langgraph,opencode}.
     expect(calls[0]?.key).toBe('office');
     expect(calls[0]?.method).toBe('book');
     expect(calls[0]?.idempotencyKey).toMatch(/^alice:/);
-    const rows = await actor.run('read', (ctx) => agent.transcript(ctx)).result;
+    const rows = await actor.read((ctx) => agent.transcript(ctx));
     expect(rows).toEqual([
       { role: 'user', text: 'Book room A on 2026-12-18 at 14:00' },
       { role: 'tool call', text: 'book_room' },
@@ -378,7 +378,7 @@ describe('basic agent examples (packages/examples/basic/{pi,langgraph,opencode}.
     ]);
   });
 
-  it('OpenCode: bookRoomPlugin removes the built-in coding tools, keys by invocation and effect fields, and formats history', async () => {
+  it('OpenCode: bookRoomPlugin removes the built-in coding tools, keys by invocation and effect fields, and history reads in a view', async () => {
     ocScript.requests.length = 0;
     ocScript.response = 'streams';
     ocScript.lead = undefined;
@@ -417,7 +417,7 @@ describe('basic agent examples (packages/examples/basic/{pi,langgraph,opencode}.
         idempotencyKey: 'inv1:book_room:Room A:2026-12-18:14:00',
       },
     ]);
-    const rows = await actor.run('read', (ctx) => agent.transcript(ctx)).result;
+    const rows = await actor.read((ctx) => agent.transcript(ctx));
     expect(rows).toEqual([
       { role: 'user', text: 'Book room A on 2026-12-18 at 14:00' },
       { role: 'tool call', text: 'book_room' },

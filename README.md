@@ -192,11 +192,14 @@ tools at once, and makes a last request:
 Each framework is an optional peer dependency of `@restatedev/agents`
 ([choose an integration](docs/integrations/overview.md)):
 
-| Integration   | Entry                          | State and configuration                                                                         | History (`transcript` / `messages`) | Guide and example                                                                                                 |
-| ------------- | ------------------------------ | ----------------------------------------------------------------------------------------------- | ----------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| **pi**        | `@restatedev/agents/pi`        | `ctx.db`; configure once with `pi({ model, tools })`; tools read `restate.ctx`                  | in a handler                        | [pi](docs/integrations/pi.md#install), [`basic/pi.ts`](packages/examples/basic/pi.ts)                             |
-| **LangGraph** | `@restatedev/agents/langgraph` | `ctx.db`; configure once with `langgraph(graph)`; tools read `restate.ctx`                      | in a view or handler                | [LangGraph](docs/integrations/langgraph.md#install), [`basic/langgraph.ts`](packages/examples/basic/langgraph.ts) |
-| **OpenCode**  | `@restatedev/agents/opencode`  | `opencode` database beside `ctx.db`; configure once with `opencode({ config, model, plugins })` | in a handler                        | [OpenCode](docs/integrations/opencode.md#install), [`basic/opencode.ts`](packages/examples/basic/opencode.ts)     |
+| Integration   | Entry                          | State and configuration                                                                         | Guide and example                                                                                                 |
+| ------------- | ------------------------------ | ----------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| **pi**        | `@restatedev/agents/pi`        | `ctx.db`; configure once with `pi({ model, tools })`; tools read `restate.ctx`                  | [pi](docs/integrations/pi.md#install), [`basic/pi.ts`](packages/examples/basic/pi.ts)                             |
+| **LangGraph** | `@restatedev/agents/langgraph` | `ctx.db`; configure once with `langgraph(graph)`; tools read `restate.ctx`                      | [LangGraph](docs/integrations/langgraph.md#install), [`basic/langgraph.ts`](packages/examples/basic/langgraph.ts) |
+| **OpenCode**  | `@restatedev/agents/opencode`  | `opencode` database beside `ctx.db`; configure once with `opencode({ config, model, plugins })` | [OpenCode](docs/integrations/opencode.md#install), [`basic/opencode.ts`](packages/examples/basic/opencode.ts)     |
+
+Each reads its history (`transcript` / `messages`) in a view, which answers while a turn on the key runs, or in a
+handler, which waits for that turn.
 
 ## Documentation
 

@@ -64,9 +64,6 @@ const teller = restate.actor({
     // gets the answer of its first submission, once that was answered, and makes no second turn.
     chatWithId: (ctx, { id, message }: { id: string; message: string }) => agent.ask(ctx, message, { requestId: id }),
     // #endregion
-    // #region history
-    history: (ctx) => agent.transcript(ctx),
-    // #endregion
     // #region reconfigure
     // The `agent` option is what a key's conversation is created with; pi's `configure` changes one that exists.
     reconfigure: async (ctx, modelId: string) => {
@@ -75,6 +72,11 @@ const teller = restate.actor({
       const root = await session.root();
       await root.configure({ model: { provider: 'openai', modelId } }, session.context);
     },
+    // #endregion
+  },
+  views: {
+    // #region history
+    history: (ctx) => agent.transcript(ctx),
     // #endregion
   },
 });

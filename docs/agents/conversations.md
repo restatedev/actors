@@ -16,21 +16,20 @@ flowchart TB
     Named --> OC["OpenCode: its migrations, session ses_main"]
 ```
 
-|           | Stored in                                             | One conversation is          | `messages` returns          | History read in     |
-| --------- | ----------------------------------------------------- | ---------------------------- | --------------------------- | ------------------- |
-| pi        | `ctx.db`, tables `restate_pi_…`                       | pi's root conversation       | pi's `Message[]`            | a handler           |
-| LangGraph | `ctx.db`, `langgraph_checkpoints`, `langgraph_writes` | a thread (`main` by default) | LangChain's `BaseMessage[]` | a handler or a view |
-| OpenCode  | its own database beside `ctx.db`, `opencode`          | the session `ses_main`       | `OpenCodeMessage[]`         | a handler           |
+|           | Stored in                                             | One conversation is          | `messages` returns          |
+| --------- | ----------------------------------------------------- | ---------------------------- | --------------------------- |
+| pi        | `ctx.db`, tables `restate_pi_…`                       | pi's root conversation       | pi's `Message[]`            |
+| LangGraph | `ctx.db`, `langgraph_checkpoints`, `langgraph_writes` | a thread (`main` by default) | LangChain's `BaseMessage[]` |
+| OpenCode  | its own database beside `ctx.db`, `opencode`          | the session `ses_main`       | `OpenCodeMessage[]`         |
 
-- In pi and OpenCode, `messages` and `transcript` open the framework's storage and run its migrations, which a view's
-  read-only database refuses. Call them in a handler, which waits while a turn on that key runs or is suspended.
-- In LangGraph, `agent.messages(ctx)` and `agent.transcript(ctx)` (or standalone `messages` / `transcript`) read the
-  thread's latest checkpoint without writing, so they work in a view beside a running turn. Because each step commits
-  before the next starts, a view sees tool calls and their results as they land.
+- Read history in a view. A view does not wait for a turn running on the key, so it sees the conversation as the turn
+  commits it: the user's message, then the tool calls and their results as they land. A handler waits until that turn
+  ends.
+- In pi and OpenCode, `messages` and `transcript` open the framework's storage, which runs its migrations; in a view
+  they apply to the view's session only and are never stored. In LangGraph they read the thread's latest checkpoint
+  without writing.
 - All three integrations also provide `transcript` alongside `messages` for plain `{ role, text }` summary rows (`user`,
   `assistant`, `tool call`) when you do not need the framework's native message objects.
-- To show progress for a running pi or OpenCode turn, record what you need in your own table from the handler and read
-  that table in a view ([turns](turns.md#what-a-turn-is)).
 
 ## Across turns
 

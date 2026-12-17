@@ -77,6 +77,8 @@ const teller = restate.actor({
     // the message gets the answer of its first run, and makes no second turn.
     chatWithId: (ctx, { id, message }: { id: string; message: string }) => agent.ask(ctx, message, { requestId: id }),
     // #endregion
+  },
+  views: {
     // #region history
     history: (ctx) => agent.transcript(ctx),
     // #endregion
