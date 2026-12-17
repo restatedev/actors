@@ -523,15 +523,11 @@
       const esc = (s) =>
         String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
       const fresh = () => `city-${Date.now().toString(36).slice(-5)}`;
+      const fmt = (n) => n.toLocaleString('en');
 
       const params = new URLSearchParams(location.search);
       const run = params.get('run') ?? fresh();
-      if (!params.get('run'))
-        history.replaceState(
-          null,
-          '',
-          `?run=${run}${params.get('districts') ? `&districts=${params.get('districts')}` : ''}`,
-        );
+      if (!params.get('run')) history.replaceState(null, '', `?run=${run}`);
       $('run').textContent = run;
       $('game').src = `/game/${run}/`;
       $('city').href = `/${location.search}`;
@@ -545,21 +541,13 @@
         { title: 'Tier 4', tier: 3 },
         { title: 'Ship', ids: ['integrate', 'approve', 'deploy'] },
       ];
-      const TITLES = {
-        plan: '🧭 Plan',
-        engine: '⚙️ Engine',
-        survey: '🗺️ Survey',
-        integrate: '📦 Integrate',
-        approve: '🙋 Approve',
-        deploy: '🚀 Deploy',
-      };
-      const ROLE = {
-        plan: 'planner',
-        engine: 'coder',
-        survey: 'surveyor',
-        integrate: 'integrator',
-        approve: 'person',
-        deploy: 'integrator',
+      const STEPS = {
+        plan: ['🧭 Plan', 'planner'],
+        engine: ['⚙️ Engine', 'coder'],
+        survey: ['🗺️ Survey', 'surveyor'],
+        integrate: ['📦 Integrate', 'integrator'],
+        approve: ['🙋 Approve', 'person'],
+        deploy: ['🚀 Deploy', 'integrator'],
       };
       const DCOLORS = {
         approved: 'var(--done)',
@@ -572,74 +560,48 @@
       const card = (cls, title, chips) =>
         `<div class="card ${cls}"><span class="t">${title}</span><span class="chips">${chips}</span></div>`;
 
-      function renderBoard(tasks) {
-        const by = new Map(tasks.map((t) => [t.id, t]));
+      /** The game's tasks: the start, each building's build, review and fixes, and the release. */
+      function renderBoard(game) {
         $('columns').innerHTML = COLUMNS.map((col) => {
-          let cards;
-          if (col.ids) {
-            cards = col.ids.map((id) => {
-              const t = by.get(id);
-              const cls = !t ? 'unplanned' : t.status === 'running' ? 'busy' : t.status === 'person' ? 'ask' : '';
-              return card(cls, TITLES[id], chip(ROLE[id], t?.status));
-            });
-          } else {
-            cards = setup.buildings
-              .filter((b) => b.tier === col.tier)
-              .map((b) => {
-                const build = by.get(`build:${b.id}`);
-                const review = by.get(`review:${b.id}`);
-                const fx = tasks.filter((t) => t.id.startsWith(`fix:${b.id}#`));
-                const cls = !build
-                  ? 'unplanned'
-                  : [build, review, ...fx].some((t) => t?.status === 'running')
-                    ? 'busy'
-                    : '';
-                // A review sent back waits for the fix: show that it failed, not that it has yet to start.
-                const sentBack = review?.status === 'waiting' && review.rounds > 0;
-                const chips =
-                  chip('build', build?.status) +
-                  chip(sentBack ? 'review ✗' : 'review', sentBack ? 'failed' : review?.status) +
-                  fx.map((f) => chip('fix', f.status, 'fix')).join('');
-                return card(cls, `${b.icon} ${esc(b.name)}`, chips);
-              });
-          }
+          const cards = col.ids
+            ? col.ids.map((id) => {
+                const t = game[id];
+                const cls = !t ? 'unplanned' : t.status === 'running' ? 'busy' : t.status === 'person' ? 'ask' : '';
+                return card(cls, STEPS[id][0], chip(STEPS[id][1], t?.status));
+              })
+            : setup.buildings
+                .filter((b) => b.tier === col.tier)
+                .map((b) => {
+                  const build = game[`build:${b.id}`];
+                  const review = game[`review:${b.id}`];
+                  const fixes = Object.entries(game)
+                    .filter(([id]) => id.startsWith(`fix:${b.id}#`))
+                    .map(([, t]) => t);
+                  const busy = [build, review, ...fixes].some((t) => t?.status === 'running');
+                  // A review sent back waits for the fix: show that it failed, not that it has yet to start.
+                  const sentBack = review?.status === 'waiting' && review.rounds > 0;
+                  const chips =
+                    chip('build', build?.status) +
+                    chip(sentBack ? 'review ✗' : 'review', sentBack ? 'failed' : review?.status) +
+                    fixes.map((f) => chip('fix', f.status, 'fix')).join('');
+                  return card(!build ? 'unplanned' : busy ? 'busy' : '', `${b.icon} ${esc(b.name)}`, chips);
+                });
           return `<div class="col"><h3>${col.title}</h3>${cards.join('')}</div>`;
         }).join('');
       }
 
-      function renderDistricts(tasks) {
-        const by = new Map(tasks.map((t) => [t.id, t]));
-        const builds = tasks.filter((t) => t.id.startsWith('district:'));
-        if (builds.length === 0) return;
-        const fixes = new Map();
-        for (const t of tasks) {
-          const m = /^fix:(d\d+)#/.exec(t.id);
-          if (m) fixes.set(m[1], [...(fixes.get(m[1]) ?? []), t]);
-        }
-        const c = { approved: 0, inspecting: 0, building: 0, fixing: 0, waiting: 0 };
-        let sentBack = 0;
-        for (const t of builds) {
-          const d = t.id.slice('district:'.length);
-          const inspect = by.get(`inspect:${d}`);
-          const fx = fixes.get(d) ?? [];
-          sentBack += fx.length;
-          if (inspect?.status === 'done') c.approved++;
-          else if (fx.some((f) => f.status === 'running')) c.fixing++;
-          else if (inspect?.status === 'running') c.inspecting++;
-          else if (t.status === 'running') c.building++;
-          else c.waiting++;
-        }
-        const n = builds.length;
-        $('dbig').innerHTML = `${c.approved} <span>of ${n} districts approved</span>`;
+      function renderDistricts(d) {
+        if (d.posted === 0) return;
+        $('dbig').innerHTML = `${fmt(d.approved)} <span>of ${fmt(d.posted)} districts approved</span>`;
         $('dbar').innerHTML = ['approved', 'inspecting', 'building', 'fixing']
-          .map((k) => `<i style="width:${(100 * c[k]) / n}%;background:${DCOLORS[k]}"></i>`)
+          .map((k) => `<i style="width:${(100 * d[k]) / d.posted}%;background:${DCOLORS[k]}"></i>`)
           .join('');
         $('dlegend').innerHTML =
           ['building', 'inspecting', 'fixing']
-            .map((k) => `<span><i style="background:${DCOLORS[k]}"></i><b>${c[k]}</b> ${k}</span>`)
+            .map((k) => `<span><i style="background:${DCOLORS[k]}"></i><b>${d[k]}</b> ${k}</span>`)
             .join('') +
-          `<span><b>${c.waiting}</b> waiting for their buildings</span><span><b>${sentBack}</b> sent back so far</span>`;
-        $('districts').innerHTML = `<option>${n}</option>`;
+          `<span><b>${d.waiting}</b> waiting for their buildings</span><span><b>${d.sentBack}</b> sent back so far</span>`;
+        $('districts').innerHTML = `<option>${d.posted}</option>`;
       }
 
       function render(s) {
@@ -647,42 +609,34 @@
         $('worker').classList.toggle('down', !s.up);
         $('worker-text').textContent = s.up ? 'swarm process up' : 'swarm process down';
         const c = s.counters;
-        $('s-sandboxes').textContent = c.sandboxes;
-        $('s-requests').textContent = c.requests.toLocaleString('en');
+        $('s-sandboxes').textContent = fmt(c.sandboxes);
+        $('s-requests').textContent = fmt(c.requests);
         $('s-repeated').textContent = c.repeated;
         $('s-completed').textContent = c.repeatedCompleted;
         $('s-twice').textContent = c.startedTwice;
         $('s-peak').textContent = s.peak ?? 0;
-        // Down: nothing answers the board's view, so keep what the page shows.
+        // While a process is down, keep what the page shows.
         if (!s.up) return;
 
-        const tasks = s.board.tasks;
-        renderBoard(tasks);
-        renderDistricts(tasks);
-        const done = tasks.filter((t) => t.status === 'done').length;
-        $('progress').textContent = tasks.length
-          ? `${done.toLocaleString('en')} of ${tasks.length.toLocaleString('en')} tasks done`
-          : '';
-        $('s-agents').textContent = tasks.filter((t) => t.status === 'running').length;
-        $('s-fixes').textContent = tasks.filter((t) => t.id.startsWith('fix:')).length;
-        $('start').disabled = tasks.length > 0;
-        $('districts').disabled = tasks.length > 0;
+        renderBoard(s.game);
+        renderDistricts(s.districts);
+        $('progress').textContent = s.tasks ? `${fmt(s.done)} of ${fmt(s.tasks)} tasks done` : '';
+        $('s-agents').textContent = s.working;
+        $('s-fixes').textContent =
+          Object.keys(s.game).filter((id) => id.startsWith('fix:')).length + s.districts.sentBack;
+        $('start').disabled = $('districts').disabled = s.tasks > 0;
 
-        const approve = tasks.find((t) => t.id === 'approve');
-        $('ask').hidden = approve?.status !== 'person';
-        const integrated = tasks.find((t) => t.id === 'integrate');
-        $('ask-what').textContent = integrated?.result ? `The release check passed: ${integrated.result}` : '';
+        $('ask').hidden = s.game.approve?.status !== 'person';
+        const integrated = s.game.integrate?.result;
+        $('ask-what').textContent = integrated ? `The release check passed: ${integrated}` : '';
 
-        const deployed = tasks.find((t) => t.id === 'deploy' && t.status === 'done');
+        const deployed = s.game.deploy?.status === 'done';
         $('live').style.display = deployed ? 'inline' : 'none';
-        if (deployed && !$('live').dataset.shown) {
-          $('live').dataset.shown = '1';
-          $('live').innerHTML = `🚀 Deployed: <a href="/site/${run}/" target="_blank">/site/${run}/</a>`;
-        }
+        if (deployed) $('live').innerHTML = `🚀 Deployed: <a href="/site/${run}/" target="_blank">/site/${run}/</a>`;
 
         const feed = $('feed');
         const atBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 30;
-        feed.innerHTML = s.board.events.map((e) => `<div>${esc(e.text)}</div>`).join('');
+        feed.innerHTML = s.events.map((e) => `<div>${esc(e.text)}</div>`).join('');
         if (atBottom) feed.scrollTop = feed.scrollHeight;
       }
 
@@ -694,19 +648,17 @@
         setTimeout(poll, 500);
       }
 
+      const post = (path, body) => fetch(path, { method: 'POST', body: JSON.stringify({ run, ...body }) });
       const decide = (approve) => async () => {
         $('approve').disabled = $('reject').disabled = true;
-        await fetch('/api/decide', { method: 'POST', body: JSON.stringify({ run, id: 'approve', approve }) });
+        await post('/api/decide', { id: 'approve', approve });
         $('approve').disabled = $('reject').disabled = false;
       };
       $('approve').addEventListener('click', decide(true));
       $('reject').addEventListener('click', decide(false));
       $('start').addEventListener('click', async () => {
         $('start').disabled = $('districts').disabled = true;
-        await fetch('/api/start', {
-          method: 'POST',
-          body: JSON.stringify({ run, districts: Number($('districts').value) }),
-        });
+        await post('/api/start', { districts: Number($('districts').value) });
       });
       $('new').addEventListener('click', () => (location.search = `?run=${fresh()}&districts=${$('districts').value}`));
 
@@ -718,7 +670,7 @@
           .sort((a, b) => a - b)
           .map((n) => `<option ${n === chosen ? 'selected' : ''}>${n}</option>`)
           .join('');
-        renderBoard([]);
+        renderBoard({});
         poll();
       })();
     </script>

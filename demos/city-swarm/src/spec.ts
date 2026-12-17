@@ -60,6 +60,9 @@ export const ROLES = [
 ] as const;
 export type Role = (typeof ROLES)[number];
 
+/** The roles whose verdict can send work back to the agent that did it (the board's `review`). */
+export const REVIEWERS: readonly Role[] = ['reviewer', 'inspector'];
+
 /**
  * A task on the board. `agent` names the agent that runs it, an actor key under the run: `<run>:<agent>`, by default
  * `<run>:<id>`, a new agent. A task given an existing agent goes to that agent, which remembers its earlier tasks.

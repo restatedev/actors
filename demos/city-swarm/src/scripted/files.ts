@@ -42,7 +42,7 @@ export function surveyFiles(): Record<string, string> {
 export function filesFor(task: string): Record<string, string> {
   if (task === 'engine') {
     return Object.fromEntries(
-      ['package.json', 'engine.js', 'index.html', 'sim.js', 'test/conformance.test.js'].map((p) => [
+      ['package.json', 'engine.js', 'draw.js', 'index.html', 'sim.js', 'test/conformance.test.js'].map((p) => [
         p,
         read(`game/${p}`),
       ]),

@@ -34,9 +34,11 @@ The rules that matter most here:
 its attempt, so give slow work the abort signal pi or the attempt hands it.
 
 The dashboard draws what the agents do from `work/<run>/trace.log` (`src/trace.ts`), which it reads a piece at a time:
-`attempt`, `model`, `crash`, and a builder's `place` and an inspector's `reject`. A trace line is for the dashboard
-only; an agent works from its sandbox and its database, never from the trace. A new kind of line needs its case in
-`take` in `src/dashboard.ts`, and the game's stage (`src/scripted/game/index.html`) draws what the manifest gives it.
+`attempt`, `model`, `crash`, `sandbox`, and a builder's `place` and an inspector's `reject`. A trace line is for the
+dashboard only; an agent works from its sandbox and its database, never from the trace. A new kind of line needs its
+case in `Trace.take` in `src/trace.ts`. The stage (`public/stage.html`) draws what `/api/stage` gives it, with the
+game's own `engine.js` and `draw.js` from the volume; the game's page (`src/scripted/game/index.html`) is the game
+alone, as deployed.
 
 The model is scripted (`src/scripted/model.ts`): its turns are worked out from the task's brief and the tool results
 so far, so a change to a tool's arguments or result needs the same change there. Never commit model API keys: they
@@ -45,4 +47,7 @@ come from the environment.
 Run it with Node 24 as `README.md` says (`npm run board` and `npm run swarm`, two deployments, `npm run dashboard`,
 Restate in Docker, `npm run register`), and check types with `npm run typecheck`. The board's handlers (`board.ts`) read
 and write only the rows of the tasks they change, through the `deps` table and its index on `dep`: keep it so, since
-every task's start and end goes through the one key.
+every task's start and end goes through the one key. A row a change writes takes the change's `version`, so that the
+view `changes` (an index range on `version`) answers the dashboard only the rows it has not seen: a new write to
+`tasks` sets `version` too. The schema has no migration steps: each run's keys are new, so a change to it is
+made in place and holds for new runs (an older run's keys keep the schema they ran).

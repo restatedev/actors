@@ -1,58 +1,95 @@
 /**
- * The demo's dashboard, a process of its own so that it stays up while the swarm's process is killed. It serves
- * `public/index.html`, reads the board's view through Restate's ingress (the board has a process of its own too, which
- * stays up), and serves the game twice: as it is being built (`/game/<run>/`: the shared volume, with only the
- * buildings whose review is done) and as deployed (`/site/<run>/`).
+ * The demo's dashboard: a process of its own, which stays up while the agents' process is killed. It follows each
+ * run's board through Restate's ingress, a few rows a poll (the board's view `changes` answers only the rows changed
+ * since the version the dashboard has), and the trace the agents write ([`trace.ts`](./trace.ts)). It serves:
+ *
+ *   /             the city (public/index.html), with the stage (public/stage.html) in the middle
+ *   /board        the same run as a task board, with its counters and what happened (public/board.html)
+ *   /api/state    what both pages show: counts, the game's tasks, the districts, the counters
+ *   /api/stage    what the stage draws: each district at work with its agent and buildings, and the swarm as a tree
+ *   /game/<run>/  the game as it is being built: the volume, with a manifest of what is approved so far
+ *   /site/<run>/  the game as deployed
  *
  *   node src/dashboard.ts          # http://localhost:3000
  *
- * RESTATE_INGRESS (default http://localhost:8080), SWARM (the agents' process, default http://localhost:9080), BOARD
- * (the board's process, default http://localhost:9081), RESTATE_UI (default http://localhost:9070/ui).
+ * RESTATE_INGRESS (default http://localhost:8080), SWARM and BOARD (the agents' and the board's processes, default
+ * http://localhost:9080 and :9081), RESTATE_UI (default http://localhost:9070/ui).
  */
-import { closeSync, existsSync, openSync, readFileSync, readSync, statSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { connect } from 'node:net';
 import { extname, join, normalize } from 'node:path';
 import { site, volume } from './sandbox.ts';
-import { BUILDINGS, DISTRICTS, GOAL } from './spec.ts';
-import { traceFile } from './trace.ts';
+import { BUILDINGS, DISTRICTS, GOAL, type Role } from './spec.ts';
+import { Trace } from './trace.ts';
 
 const INGRESS = process.env.RESTATE_INGRESS ?? 'http://localhost:8080';
 const SWARM = process.env.SWARM ?? 'http://localhost:9080';
 const BOARD = process.env.BOARD ?? 'http://localhost:9081';
-const PORT = Number(process.env.DASHBOARD_PORT ?? 3000);
-// Where the game links an agent's invocation: Restate's UI.
 const RESTATE_UI = process.env.RESTATE_UI ?? 'http://localhost:9070/ui';
-// The city, and the details: the task board, the counters and what happened.
+const PORT = Number(process.env.DASHBOARD_PORT ?? 3000);
+
 const PAGES: Record<string, URL> = {
   '/': new URL('../public/index.html', import.meta.url),
   '/board': new URL('../public/board.html', import.meta.url),
+  '/stage': new URL('../public/stage.html', import.meta.url),
 };
 
+/** A task as the board's view answers it. `agent` is the key of its agent under the run. */
 interface TaskRow {
   id: string;
-  role: string;
-  status: string;
-  /** The agent's key without the run, when it is not the task's own id: a fix's, the deploy's. */
-  agent: string | null;
+  role: Role;
+  agent: string;
+  status: 'waiting' | 'running' | 'person' | 'done' | 'failed';
+  rounds: number;
+  result: string | null;
 }
 
-interface Board {
-  tasks: TaskRow[];
-  events: { at: number; text: string }[];
+type DistrictState = 'waiting' | 'building' | 'fixing' | 'inspecting' | 'approved';
+
+/** What the dashboard works out from a board's tasks: again only when a change came in. */
+interface Look {
+  total: number;
+  done: number;
+  running: number;
+  /** The tasks of the game, by id: every task but the districts'. */
+  game: Record<string, Pick<TaskRow, 'status' | 'rounds' | 'result'>>;
+  /** Each district by id, and how many times its inspector sent it back. */
+  districts: Map<string, { state: DistrictState; sentBack: number }>;
+  /** Each agent by key: its role, and whether it is at work, waiting for a person, or done with all its tasks. */
+  agents: Map<string, { role: Role; working: boolean; person: boolean; done: boolean }>;
 }
 
-async function ingress(path: string, body?: unknown): Promise<unknown> {
+/** A run as the dashboard follows it: a copy of the board's tasks, the trace, and what both tell. */
+interface Run {
+  version: number;
+  event: number;
+  tasks: Map<string, TaskRow>;
+  events: { id: number; at: number; text: string }[];
+  trace: Trace;
+  look: Look;
+  /** The most agents seen at work at once, while this process has watched. */
+  peak: number;
+  plots?: { n: number; seed: number };
+  /** Whether the board's process answered the last read. */
+  boardUp: boolean;
+  reading?: Promise<void>;
+}
+
+const runs = new Map<string, Run>();
+
+async function ingress(path: string, body: unknown): Promise<any> {
   const response = await fetch(`${INGRESS}/${path}`, {
-    // `null`: a POST without a body, for a handler that takes no input.
-    method: body === undefined ? 'GET' : 'POST',
-    headers: body == null ? {} : { 'content-type': 'application/json' },
-    body: body == null ? undefined : JSON.stringify(body),
-    // The board's view runs in the board's process: if it dies mid-request, Restate holds the call.
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+    // A view runs in the board's process: if it dies mid-request, Restate holds the call.
     signal: AbortSignal.timeout(4_000),
   });
-  if (!response.ok) throw new Error(`${path}: ${response.status} ${await response.text()}`);
-  return response.json();
+  const text = await response.text();
+  if (!response.ok) throw new Error(`${path}: ${response.status} ${text}`);
+  // A handler that returns nothing answers with no body.
+  return text === '' ? null : JSON.parse(text);
 }
 
 /** Whether a process at `address` accepts connections (it speaks HTTP/2 without TLS, so a connect is the test). */
@@ -66,290 +103,224 @@ function listening(address: string): Promise<boolean> {
   });
 }
 
-/** How long a district shows that its crashed agent is back. */
-const BACK_MS = 5000;
-
-/** What the trace tells of a run so far: read a piece at a time, as the swarm appends to it. */
-interface Traced {
-  read: number;
-  rest: string;
-  c: {
-    requests: number;
-    repeated: number;
-    repeatedCompleted: number;
-    retries: number;
-    startedTwice: number;
-    sandboxes: number;
-  };
-  crashes: { crashed: number; back: number };
-  started: Set<string>;
-  completed: Set<string>;
-  answered: Map<string, string>;
-  invocations: Map<string, Set<string>>;
-  /** Each agent's latest invocation and its attempt. */
-  latest: Map<string, { id: string; attempt: number }>;
-  /** The agents crashed and not retried yet, each with when Restate retries it. */
-  down: Map<string, number>;
-  back: Map<string, number>;
-  /** Each district's buildings as its builder placed them, by index, and the tiles its inspector sent back. */
-  sites: Map<string, { placed: Map<number, [string, number, number]>; bad: Set<string> }>;
-}
-
-const runs = new Map<string, Traced>();
-
 /**
- * The run's counters, from the trace the swarm writes: model requests (and how many a crash made us send again,
- * and how many completed ones were sent again: always none), the attempts of each task, the sandboxes made, and the
- * agents crashed on purpose ([`chaos.ts`](./chaos.ts)): those still down, and those just back. And what the game
- * draws on each district: the buildings placed so far, the tiles sent back, the latest invocation of each agent.
- *
- * A request is completed once its agent goes on to its next request: pi stores a reply before it goes on. A reply
- * that came back the moment the process was killed, before pi stored it, was cut off like any other.
+ * The run, brought up to date: the board's tasks changed since the version we have (none while the board's process
+ * is down: the run keeps what it had), and the lines the agents added to the trace.
  */
-function traced(run: string) {
-  const file = traceFile(run);
-  let t = runs.get(run);
-  const size = existsSync(file) ? statSync(file).size : 0;
-  if (t === undefined || size < t.read) {
-    t = {
-      read: 0,
-      rest: '',
-      c: { requests: 0, repeated: 0, repeatedCompleted: 0, retries: 0, startedTwice: 0, sandboxes: 0 },
-      crashes: { crashed: 0, back: 0 },
-      started: new Set(),
-      completed: new Set(),
-      answered: new Map(),
-      invocations: new Map(),
-      latest: new Map(),
-      down: new Map(),
-      back: new Map(),
-      sites: new Map(),
+async function follow(name: string): Promise<Run> {
+  let run = runs.get(name);
+  if (run === undefined) {
+    run = {
+      version: 0,
+      event: 0,
+      tasks: new Map(),
+      events: [],
+      trace: new Trace(name),
+      look: see([]),
+      peak: 0,
+      boardUp: false,
     };
-    runs.set(run, t);
+    runs.set(name, run);
   }
-  if (size > t.read) {
-    const chunk = Buffer.alloc(size - t.read);
-    const fd = openSync(file, 'r');
-    try {
-      readSync(fd, chunk, 0, chunk.length, t.read);
-    } finally {
-      closeSync(fd);
-    }
-    t.read = size;
-    const lines = (t.rest + chunk.toString('utf8')).split('\n');
-    t.rest = lines.pop()!;
-    for (const line of lines) take(t, run, line);
-  }
-  const { c, crashes } = t;
-  c.startedTwice = [...t.invocations.values()].filter((s) => s.size > 1).length;
-  return {
-    counters: { ...c, ...crashes, down: t.down.size },
-    down: [...t.down.keys()],
-    retries: t.down,
-    back: [...t.back].filter(([, at]) => Date.now() - at < BACK_MS).map(([key]) => key),
-    latest: t.latest,
-    sites: t.sites,
-  };
+  const r = run;
+  r.trace.read();
+  // Requests that come in together share one read.
+  r.reading ??= (async () => {
+    r.boardUp = await listening(BOARD);
+    if (!r.boardUp) return;
+    // A read that fails (the board busy past the timeout) leaves the run as it was, for the next poll to catch up.
+    const changes = await ingress(`board/${name}/changes`, { since: r.version, event: r.event }).catch(() => null);
+    if (changes === null) return;
+    for (const t of changes.tasks as TaskRow[]) r.tasks.set(t.id, t);
+    r.events = [...r.events, ...changes.events].slice(-60);
+    r.event = r.events.at(-1)?.id ?? r.event;
+    if (changes.version !== r.version) r.look = see([...r.tasks.values()]);
+    r.version = changes.version;
+    r.peak = Math.max(r.peak, r.look.running);
+  })().finally(() => (r.reading = undefined));
+  await r.reading;
+  return r;
 }
 
-/** One line of the trace: `<time> <kind> <agent key> ...`. */
-function take(t: Traced, run: string, line: string) {
-  const [time, kind, key, ...f] = line.split(' ');
-  if (key === undefined || !key.startsWith(`${run}:`)) return;
-  const { c } = t;
-  const site = (d: string) => {
-    let s = t.sites.get(d);
-    if (s === undefined) t.sites.set(d, (s = { placed: new Map(), bad: new Set() }));
-    return s;
-  };
-  switch (kind) {
-    case 'crash':
-      // crash <retry after, ms>
-      t.crashes.crashed++;
-      t.down.set(key, Number(time) + Number(f[0] ?? 0));
-      break;
-    case 'attempt': {
-      // attempt <task> <invocation> <n>
-      if (t.down.delete(key)) {
-        t.crashes.back++;
-        t.back.set(key, Number(time));
-      }
-      const task = `${key} ${f[0]}`;
-      t.invocations.set(task, (t.invocations.get(task) ?? new Set()).add(f[1]!));
-      t.latest.set(key, { id: f[1]!, attempt: Number(f[2]) });
-      if (Number(f[2]) > 1) c.retries++;
-      break;
-    }
-    case 'model': {
-      // model start|done <request>
-      const id = `${key} ${f[1]}`;
-      if (f[0] === 'start') {
-        const before = t.answered.get(key);
-        if (before !== undefined && before !== id) t.completed.add(before);
-        t.answered.delete(key);
-        c.requests++;
-        if (t.started.has(id)) c.repeated++;
-        if (t.completed.has(id)) c.repeatedCompleted++;
-        t.started.add(id);
-      } else t.answered.set(key, id);
-      break;
-    }
-    case 'sandbox':
-      c.sandboxes++;
-      break;
-    case 'place': {
-      // place <index> <building> <x> <y>, by a district's builder: a building placed again has moved.
-      const d = /:district:(d\d+)$/.exec(key)?.[1];
-      if (d === undefined) break;
-      const s = site(d);
-      const before = s.placed.get(Number(f[0]));
-      if (before) s.bad.delete(`${before[1]},${before[2]}`);
-      s.placed.set(Number(f[0]), [f[1]!, Number(f[2]), Number(f[3])]);
-      break;
-    }
-    case 'reject': {
-      // reject <x> <y>, by a district's inspector: the tile of the building to move.
-      const d = /:inspect:(d\d+)$/.exec(key)?.[1];
-      if (d !== undefined) site(d).bad.add(`${f[0]},${f[1]}`);
-      break;
-    }
-  }
-}
-
-/**
- * The swarm by role, for the stage's tree: each role's agents (keys; a fix goes to the agent of the work), how many are
- * at work, down after a crash, just back, waiting for a person, done; and how many tasks the planner and the surveyor
- * posted.
- */
-function swarm(run: string, tasks: TaskRow[], down: Set<string>, back: Set<string>) {
-  const agents = new Map<string, { role: string; statuses: Set<string> }>();
+/** Works out the counts, each district's state and each agent's from the tasks. */
+function see(tasks: TaskRow[]): Look {
+  const look: Look = { total: tasks.length, done: 0, running: 0, game: {}, districts: new Map(), agents: new Map() };
+  const parts = new Map<string, { build?: TaskRow; inspect?: TaskRow; fixing: boolean; sentBack: number }>();
   for (const t of tasks) {
-    const key = `${run}:${t.agent ?? t.id}`;
-    let a = agents.get(key);
-    if (a === undefined) agents.set(key, (a = { role: t.role, statuses: new Set() }));
-    a.statuses.add(t.status);
-  }
-  const roles: Record<string, Record<'agents' | 'working' | 'down' | 'back' | 'person' | 'done', number>> = {};
-  for (const [key, a] of agents) {
-    const r = (roles[a.role] ??= { agents: 0, working: 0, down: 0, back: 0, person: 0, done: 0 });
-    r.agents++;
-    if (a.statuses.has('running')) {
-      if (down.has(key)) r.down++;
-      else r.working++;
-      if (back.has(key)) r.back++;
-    } else if (a.statuses.has('person')) r.person++;
-    else if ([...a.statuses].every((s) => s === 'done')) r.done++;
-  }
-  const bySurveyor = tasks.filter((t) => /^(district|inspect):/.test(t.id)).length;
-  const fixes = tasks.filter((t) => t.id.startsWith('fix:')).length;
-  const planned = tasks.length > 0 ? tasks.length - 1 - bySurveyor - fixes : 0;
-  return { tasks: tasks.length, roles, posted: { planner: planned, surveyor: bySurveyor } };
-}
-
-/** The most agents seen working at once in each run, while this process has watched it. */
-const peaks = new Map<string, number>();
-
-async function state(run: string) {
-  // While the agents' process is down the run stands still, and the page keeps what it showed last; while the board's
-  // is, nothing answers the view.
-  const [agentsUp, boardUp] = await Promise.all([listening(SWARM), listening(BOARD)]);
-  if (!agentsUp || !boardUp) return { run, up: false, counters: traced(run).counters, peak: peaks.get(run) ?? 0 };
-  const board = (await ingress(`board/${run}/state`)) as Board;
-  const working = board.tasks.filter((t) => t.status === 'running').length;
-  peaks.set(run, Math.max(peaks.get(run) ?? 0, working));
-  return { run, up: true, board, counters: traced(run).counters, peak: peaks.get(run) };
-}
-
-/**
- * The game as it is being built: the volume, with a manifest of the buildings whose review is done and of what is
- * under way on the others. Once the land is surveyed, it adds the districts whose inspection is done and what each
- * other district is going through, which the game shows on its plot (`surveyed`, and `land` once districts are under
- * way, for the game's small city to give way to the land).
- */
-async function manifest(run: string) {
-  const board = (await ingress(`board/${run}/state`)) as Board;
-  const by = new Map(board.tasks.map((t) => [t.id, t]));
-  const done = new Set(board.tasks.filter((t) => t.status === 'done').map((t) => t.id));
-  const approved = BUILDINGS.filter((b) => done.has(`review:${b.id}`)).map((b) => b.id);
-  // What a coder, a reviewer or a fix is doing on each building that is not approved yet.
-  const work: Record<string, string> = {};
-  for (const t of board.tasks) {
-    const m = /^(build|review|fix):([a-z]+)(?:#\d+)?$/.exec(t.id);
-    if (t.status === 'running' && m) work[m[2]!] = m[1]!;
-  }
-  const { down, back, latest, sites, retries } = traced(run);
-  const [isDown, isBack] = [new Set(down), new Set(back)];
-  const manifest: Record<string, unknown> = {
-    buildings: approved,
-    all: BUILDINGS.map((b) => b.id),
-    kinds: BUILDINGS.map(({ id, name, icon }) => ({ id, name, icon })),
-    work,
-    version: done.size,
-    swarm: swarm(run, board.tasks, isDown, isBack),
-  };
-  const fixing = new Set(
-    board.tasks
-      .filter((t) => t.status === 'running' && /^fix:d\d+#/.test(t.id))
-      .map((t) => /^fix:(d\d+)/.exec(t.id)![1]),
-  );
-  const districts: string[] = [];
-  const status: Record<string, string> = {};
-  // What the game draws on each district under way: the buildings placed so far (by index), the tiles its inspector
-  // sent back, and the agent at work, with its latest invocation, for the Restate UI.
-  const site: Record<string, unknown> = {};
-  for (const t of board.tasks) {
-    if (!t.id.startsWith('district:')) continue;
-    const d = t.id.slice('district:'.length);
-    const inspection = by.get(`inspect:${d}`)?.status;
-    if (inspection === 'done') {
-      districts.push(d);
+    if (t.status === 'done') look.done++;
+    if (t.status === 'running') look.running++;
+    const a = look.agents.get(t.agent) ?? { role: t.role, working: false, person: false, done: true };
+    a.working ||= t.status === 'running';
+    a.person ||= t.status === 'person';
+    a.done &&= t.status === 'done';
+    look.agents.set(t.agent, a);
+    // `district:d17` its builder's, `inspect:d17` its inspector's, `fix:d17#1` its builder's fix.
+    const [, kind, d] = /^(district|inspect|fix):(d\d+)/.exec(t.id) ?? [];
+    if (d === undefined) {
+      look.game[t.id] = { status: t.status, rounds: t.rounds, result: t.result };
       continue;
     }
-    // The district's agent at work: its builder (building, or fixing what its inspector sent back), or its inspector.
-    // Crashed: down until Restate retries it; then back for a moment, while it is still the one at work.
-    let key: string;
-    if (fixing.has(d) || t.status === 'running') key = `${run}:district:${d}`;
-    else if (inspection === 'running') key = `${run}:inspect:${d}`;
-    else continue;
-    if (isDown.has(key)) status[d] = 'crashed';
-    else if (isBack.has(key)) status[d] = 'back';
-    else if (fixing.has(d)) status[d] = 'fixing';
-    else status[d] = t.status === 'running' ? 'building' : 'inspecting';
-    const placed = sites.get(d)?.placed ?? new Map();
-    site[d] = {
-      agent: key.includes(':inspect:') ? 'inspector' : 'builder',
-      placed: [...placed.keys()].sort((a, b) => a - b).map((i) => placed.get(i)),
-      bad: [...(sites.get(d)?.bad ?? [])].map((xy) => xy.split(',').map(Number)),
-      invocation: latest.get(key)?.id,
-      attempt: latest.get(key)?.attempt,
-      retry: retries.get(key),
+    const p = parts.get(d) ?? { fixing: false, sentBack: 0 };
+    if (kind === 'district') p.build = t;
+    else if (kind === 'inspect') p.inspect = t;
+    else (p.sentBack++, (p.fixing ||= t.status === 'running'));
+    parts.set(d, p);
+  }
+  for (const [d, p] of parts) {
+    const state: DistrictState =
+      p.inspect?.status === 'done'
+        ? 'approved'
+        : p.fixing
+          ? 'fixing'
+          : p.inspect?.status === 'running'
+            ? 'inspecting'
+            : p.build?.status === 'running'
+              ? 'building'
+              : 'waiting';
+    look.districts.set(d, { state, sentBack: p.sentBack });
+  }
+  return look;
+}
+
+/** The agent at work on a district, by key under the run: its builder (building or fixing), or its inspector. */
+const atWork = (d: string, state: DistrictState) =>
+  state === 'inspecting' ? `inspect:${d}` : state === 'building' || state === 'fixing' ? `district:${d}` : undefined;
+
+/** What the city and the task board show. */
+async function state(name: string) {
+  const [agentsUp, run] = await Promise.all([listening(SWARM), follow(name)]);
+  const { look, trace } = run;
+  // Those of the agents at work that are down after a crash.
+  const down = [...trace.down.keys()].filter((key) => look.agents.get(key)?.working).length;
+  const counters = { ...trace.counters, startedTwice: trace.startedTwice(), down };
+  if (!agentsUp || !run.boardUp) return { run: name, up: false, counters, peak: run.peak };
+  const districts = { posted: look.districts.size, sentBack: 0 } as Record<
+    DistrictState | 'posted' | 'sentBack',
+    number
+  >;
+  for (const s of ['waiting', 'building', 'fixing', 'inspecting', 'approved'] as const) districts[s] = 0;
+  let crashable = 0;
+  for (const [d, { state, sentBack }] of look.districts) {
+    districts[state]++;
+    districts.sentBack += sentBack;
+    const key = atWork(d, state);
+    if (key !== undefined && !trace.down.has(key)) crashable++;
+  }
+  return {
+    run: name,
+    up: true,
+    counters,
+    peak: run.peak,
+    tasks: look.total,
+    done: look.done,
+    working: look.running - down,
+    crashable,
+    districts,
+    game: look.game,
+    events: run.events,
+  };
+}
+
+/** The land, once the surveyor has pushed it: the number of districts and the seed it was made with. */
+function plotsOf(name: string, run: Run) {
+  const file = join(volume(name), 'plots.json');
+  if (run.plots === undefined && existsSync(file)) {
+    const { n, seed } = JSON.parse(readFileSync(file, 'utf8')) as { n: number; seed: number };
+    run.plots = { n, seed };
+  }
+  return run.plots;
+}
+
+/** The buildings approved so far: each whose review is done. */
+const approved = (look: Look) =>
+  BUILDINGS.filter((b) => look.game[`review:${b.id}`]?.status === 'done').map((b) => b.id);
+
+/** The districts approved so far. */
+const settled = (look: Look) => [...look.districts].filter(([, d]) => d.state === 'approved').map(([d]) => d);
+
+/** What the stage draws. */
+async function stage(name: string) {
+  const run = await follow(name);
+  const { look, trace } = run;
+  // What a coder, a reviewer or a fix is doing on each building not approved yet.
+  const work: Record<string, string> = {};
+  for (const [id, t] of Object.entries(look.game)) {
+    const [, kind, b] = /^(build|review|fix):([a-z]+)/.exec(id) ?? [];
+    if (b !== undefined && t.status === 'running') work[b] = kind!;
+  }
+  // Each district at work: what it is going through, its agent and that agent's latest attempt, and the buildings
+  // placed so far. `crashed` is when Restate retries an agent that is down; `back`, when a crashed agent came back.
+  const sites: Record<string, unknown> = {};
+  for (const [d, { state }] of look.districts) {
+    const key = atWork(d, state);
+    if (key === undefined) continue;
+    const latest = trace.latest.get(key);
+    const placed = trace.sites.get(d);
+    sites[d] = {
+      state,
+      agent: state === 'inspecting' ? 'inspector' : 'builder',
+      crashed: trace.down.get(key),
+      back: trace.back.get(key),
+      invocation: latest?.id,
+      attempt: latest?.attempt,
+      placed: placed?.placed ?? [],
+      bad: [...(placed?.bad ?? [])].map((xy) => xy.split(',').map(Number)),
     };
   }
-  const plots = join(volume(run), 'plots.json');
-  if (existsSync(plots)) {
-    const { n, seed } = JSON.parse(readFileSync(plots, 'utf8')) as { n: number; seed: number };
-    Object.assign(manifest, { surveyed: { n, seed }, districts, status, sites: site, ui: RESTATE_UI, now: Date.now() });
-    if (districts.length > 0 || Object.keys(status).length > 0) manifest.land = { n, seed };
+  return {
+    // Whether the engine's coder is done: the game's engine and renderer are on the volume.
+    engine: look.game.engine?.status === 'done',
+    approved: approved(look),
+    work,
+    swarm: swarm(run),
+    surveyed: plotsOf(name, run),
+    settled: settled(look),
+    sites,
+    ui: RESTATE_UI,
+    now: Date.now(),
+  };
+}
+
+/**
+ * The swarm by role, for the stage's tree: how many agents each role has, how many are at work, down after a crash,
+ * back after one, waiting for a person, or done; and how many tasks the planner and the surveyor posted.
+ */
+function swarm({ look, trace }: Run) {
+  const roles: Record<string, Record<'agents' | 'working' | 'down' | 'back' | 'person' | 'done', number>> = {};
+  for (const [key, a] of look.agents) {
+    const r = (roles[a.role] ??= { agents: 0, working: 0, down: 0, back: 0, person: 0, done: 0 });
+    r.agents++;
+    if (a.working && trace.down.has(key)) r.down++;
+    else if (a.working) (r.working++, trace.back.has(key) && r.back++);
+    else if (a.person) r.person++;
+    else if (a.done) r.done++;
   }
-  return manifest;
+  // A plan's result says how many tasks it posted.
+  const posted = (id: string) => Number.parseInt(look.game[id]?.result ?? '') || 0;
+  return { tasks: look.total, roles, posted: { planner: posted('plan'), surveyor: posted('survey') } };
+}
+
+/** The game's own manifest while it is built: the buildings approved so far, and the land once districts are under way. */
+async function manifest(name: string) {
+  const run = await follow(name);
+  const plots = plotsOf(name, run);
+  const started = [...run.look.districts.values()].some((d) => d.state !== 'waiting');
+  return { buildings: approved(run.look), ...(plots && started ? { land: plots, districts: settled(run.look) } : {}) };
 }
 
 const TYPES: Record<string, string> = { '.html': 'text/html', '.js': 'text/javascript', '.json': 'application/json' };
 
 // Reloads itself until the engine's coder has pushed the game's page to the volume.
-const WAITING = `<!DOCTYPE html><meta http-equiv="refresh" content="2"><body style="margin:0;height:100vh;display:grid;place-items:center;background:#14171d;
-  color:#6c7386;font:14px system-ui"><span id="w">Waiting for the engine…</span><script>if (/stage/.test(location.search)) w.remove();</script></body>`;
+const WAITING = `<!DOCTYPE html><meta http-equiv="refresh" content="2"><body style="margin:0;height:100vh;display:grid;
+  place-items:center;background:#14171d;color:#6c7386;font:14px system-ui">Waiting for the engine…</body>`;
 
-async function files(res: ServerResponse, root: string, path: string, run: string, live: boolean) {
-  if (live && path === 'manifest.json') return send(res, 200, TYPES['.json']!, JSON.stringify(await manifest(run)));
+async function files(res: ServerResponse, root: string, path: string, built: string | undefined) {
+  if (built && path === 'manifest.json') return send(res, 200, TYPES['.json']!, JSON.stringify(await manifest(built)));
   const file = normalize(join(root, path || 'index.html'));
   if (!file.startsWith(root)) return send(res, 403, 'text/plain', 'no');
-  if (!existsSync(file)) {
-    return path === '' || path === 'index.html'
-      ? send(res, 200, 'text/html', WAITING)
-      : send(res, 404, 'text/plain', '');
-  }
-  send(res, 200, TYPES[extname(file)] ?? 'application/octet-stream', readFileSync(file));
+  if (existsSync(file)) return send(res, 200, TYPES[extname(file)] ?? 'application/octet-stream', readFileSync(file));
+  if (path === '' || path === 'index.html') return send(res, 200, 'text/html', WAITING);
+  send(res, 404, 'text/plain', '');
 }
 
 async function body(req: IncomingMessage): Promise<Record<string, unknown>> {
@@ -365,26 +336,27 @@ function send(res: ServerResponse, status: number, type: string, data: string | 
 
 createServer(async (req, res) => {
   const url = new URL(req.url ?? '/', 'http://localhost');
-  const served = /^\/(game|site)\/([\w-]+)\/(.*)$/.exec(url.pathname);
+  const run = url.searchParams.get('run') ?? '';
   try {
+    const served = /^\/(game|site)\/([\w-]+)\/(.*)$/.exec(url.pathname);
     if (served) {
-      const [, kind, run, path] = served as unknown as [string, string, string, string];
-      return await files(res, kind === 'game' ? volume(run) : site(run), path, run, kind === 'game');
+      const [, kind, name, path] = served as unknown as [string, string, string, string];
+      return await files(res, kind === 'game' ? volume(name) : site(name), path, kind === 'game' ? name : undefined);
     }
     const page = PAGES[url.pathname];
     if (req.method === 'GET' && page) return send(res, 200, 'text/html', readFileSync(page));
+    const route = `${req.method} ${url.pathname}`;
     let answer: unknown;
-    if (req.method === 'GET' && url.pathname === '/api/setup') {
-      answer = { goal: GOAL, buildings: BUILDINGS, districts: DISTRICTS };
-    } else if (req.method === 'GET' && url.pathname === '/api/state')
-      answer = await state(url.searchParams.get('run')!);
-    else if (req.method === 'POST' && url.pathname === '/api/start') {
+    if (route === 'GET /api/setup') answer = { goal: GOAL, buildings: BUILDINGS, districts: DISTRICTS };
+    else if (route === 'GET /api/state') answer = await state(run);
+    else if (route === 'GET /api/stage') answer = await stage(run);
+    else if (route === 'POST /api/start') {
       const { run, districts } = await body(req);
       answer = await ingress(`board/${run}/start`, { districts: Number(districts ?? DISTRICTS) });
-    } else if (req.method === 'POST' && url.pathname === '/api/crash') {
+    } else if (route === 'POST /api/crash') {
       const { run, count } = await body(req);
       answer = await ingress(`chaos/${run}/crash`, { count: Number(count ?? 10) });
-    } else if (req.method === 'POST' && url.pathname === '/api/decide') {
+    } else if (route === 'POST /api/decide') {
       const { run, id, approve } = await body(req);
       answer = await ingress(`board/${run}/decide`, { id, approve });
     } else return send(res, 404, 'text/plain', 'not found');

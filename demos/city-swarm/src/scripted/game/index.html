@@ -18,12 +18,12 @@
           sans-serif;
         overflow: hidden;
       }
-      #hud {
+      #hud,
+      #bar {
         display: flex;
         flex-wrap: wrap;
         gap: 4px 12px;
         padding: 8px 10px;
-        min-height: 20px;
         font-variant-numeric: tabular-nums;
       }
       #hud span {
@@ -34,78 +34,29 @@
         color: #fff;
         font-weight: 600;
       }
-      #row {
-        flex: 1;
-        min-height: 0;
-        display: flex;
-      }
       #box {
         flex: 1;
-        min-width: 0;
+        min-height: 0;
         position: relative;
       }
-      #map {
+      canvas {
         position: absolute;
         inset: 0;
         width: 100%;
         height: 100%;
         object-fit: contain;
       }
-      body.stage #map {
-        cursor: pointer;
-      }
       #bar {
-        display: flex;
-        flex-wrap: wrap;
         gap: 5px;
-        padding: 8px 10px;
       }
-      .b {
-        display: inline-flex;
-        align-items: center;
-        gap: 4px;
+      #bar span {
         padding: 3px 8px 3px 6px;
         border-radius: 6px;
         background: #232733;
         font-size: 12px;
       }
-      .b.new {
+      #bar span.new {
         animation: arrive 2.4s ease-out;
-      }
-      .b.locked {
-        opacity: 0.25;
-      }
-      /* On the dashboard's stage: no stock, and a strip of the buildings that shows what the agents are on. */
-      body.stage #hud {
-        display: none;
-      }
-      body.stage #bar {
-        justify-content: center;
-        gap: 7px;
-        padding: 12px 10px;
-      }
-      body.stage .b {
-        padding: 6px 11px 6px 9px;
-        font-size: 14px;
-        font-weight: 500;
-      }
-      body.stage .b.locked {
-        opacity: 0.4;
-      }
-      .b.busy {
-        opacity: 1;
-        box-shadow: inset 0 0 0 2px #f5b142;
-        animation: busy 1.2s ease-in-out infinite;
-      }
-      .b.fix {
-        opacity: 1;
-        box-shadow: inset 0 0 0 2px #ff5d6c;
-        animation: busy 1.2s ease-in-out infinite;
-      }
-      @keyframes busy {
-        50% {
-          background: #3a3322;
-        }
       }
       @keyframes arrive {
         0% {
@@ -113,887 +64,93 @@
           color: #06281a;
           transform: scale(1.25);
         }
-        100% {
-          background: #232733;
-        }
-      }
-      /* The close-up: one district, its agent at work, and what it is doing. */
-      #close {
-        width: 300px;
-        flex: none;
-        display: flex;
-        flex-direction: column;
-        gap: 10px;
-        padding: 6px 14px 6px 12px;
-        overflow: hidden;
-      }
-      #close[hidden] {
-        display: none;
-      }
-      #close h2 {
-        margin: 0;
-        white-space: nowrap;
-        display: flex;
-        align-items: baseline;
-        gap: 8px;
-        font-size: 17px;
-        font-weight: 650;
-      }
-      #close h2 small {
-        font-size: 12px;
-        font-weight: 500;
-        color: #9aa1b2;
-        background: #232733;
-        border-radius: 5px;
-        padding: 2px 7px;
-      }
-      #close h2 .pin {
-        margin-left: auto;
-        font-size: 11px;
-        font-weight: 500;
-        color: #6c7386;
-      }
-      #zoom {
-        width: 100%;
-        aspect-ratio: 1;
-        border-radius: 10px;
-        background: #0e1015;
-      }
-      #steps {
-        display: flex;
-        gap: 6px;
-        min-height: 36px;
-      }
-      .st {
-        position: relative;
-        width: 36px;
-        height: 36px;
-        border-radius: 8px;
-        background: #232733;
-        display: grid;
-        place-items: center;
-        font-size: 19px;
-        opacity: 0.3;
-      }
-      .st.done {
-        opacity: 1;
-      }
-      .st.done::after {
-        content: '✓';
-        position: absolute;
-        right: -4px;
-        bottom: -4px;
-        width: 15px;
-        height: 15px;
-        border-radius: 50%;
-        background: #3ccf8e;
-        color: #06281a;
-        font: 700 10px/15px system-ui;
-        text-align: center;
-      }
-      .st.next {
-        opacity: 1;
-        box-shadow: inset 0 0 0 2px #f5b142;
-        animation: busy 1.2s ease-in-out infinite;
-      }
-      .st.bad {
-        box-shadow: inset 0 0 0 2px #ff4d5e;
-      }
-      .st.bad::after {
-        content: '✖';
-        background: #ff4d5e;
-        color: #fff;
-      }
-      #doing {
-        min-height: 58px;
-        font-size: 15px;
-        line-height: 1.4;
-      }
-      #doing.down {
-        color: #ff8f99;
-      }
-      #doing.back {
-        color: #7fe3b4;
-      }
-      #attempt {
-        font:
-          12px/1.4 ui-monospace,
-          monospace;
-        color: #8a91a3;
-        min-height: 17px;
-      }
-      #attempt b {
-        color: #ffb86b;
-        font-weight: 600;
-      }
-      #restate {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        gap: 6px;
-        padding: 8px 10px;
-        border-radius: 8px;
-        background: #26304a;
-        color: #cfe0ff;
-        font-weight: 600;
-        text-decoration: none;
-      }
-      #restate:hover {
-        background: #31406a;
-      }
-      #restate.off {
-        visibility: hidden;
-      }
-      /* The swarm as a tree: each agent under the one that posted its task, the board at the root. */
-      #tree {
-        padding-top: 10px;
-        border-top: 1px solid #262a35;
-        font-variant-numeric: tabular-nums;
-      }
-      #tree h3 {
-        display: flex;
-        align-items: center;
-        margin: 0;
-        font-size: 14px;
-        font-weight: 650;
-      }
-      #tree .key {
-        display: flex;
-        align-items: center;
-        gap: 5px;
-        margin-left: auto;
-        color: #8a91a3;
-        font-size: 11.5px;
-        font-weight: 500;
-      }
-      #tree .key i {
-        width: 14px;
-        height: 7px;
-        margin-left: 6px;
-        border-radius: 3px;
-      }
-      #tree p {
-        margin: 2px 0 6px;
-        color: #6c7386;
-        font-size: 11.5px;
-      }
-      #tree ul {
-        margin: 0;
-        padding: 0 0 0 15px;
-        list-style: none;
-      }
-      #tree > ul {
-        padding: 0;
-      }
-      #tree li {
-        position: relative;
-      }
-      /* Each branch: an elbow to its node, and a line on down to its next sibling. */
-      #tree ul ul > li::before {
-        content: '';
-        position: absolute;
-        left: -10px;
-        top: 0;
-        width: 7px;
-        height: 12px;
-        border: solid #3d4352;
-        border-width: 0 0 1px 1px;
-        border-bottom-left-radius: 4px;
-      }
-      #tree ul ul > li:not(:last-child)::after {
-        content: '';
-        position: absolute;
-        left: -10px;
-        top: 12px;
-        bottom: 0;
-        border-left: 1px solid #3d4352;
-      }
-      .node {
-        display: flex;
-        align-items: center;
-        gap: 6px;
-        height: 25px;
-        font-size: 13.5px;
-        white-space: nowrap;
-      }
-      .node .n {
-        color: #8a91a3;
-      }
-      .node .right {
-        margin-left: auto;
-        display: flex;
-        align-items: center;
-        gap: 6px;
-        font-size: 12px;
-      }
-      .meter {
-        display: flex;
-        width: 52px;
-        height: 7px;
-        border-radius: 3px;
-        overflow: hidden;
-        background: #262a35;
-      }
-      .meter i {
-        height: 100%;
-      }
-      #tree .ok {
-        color: #3ccf8e;
-      }
-      #tree .work {
-        color: #f5b142;
-      }
-      #tree .down {
-        color: #ff6b78;
-      }
-      #tree .ask {
-        color: #b48cff;
-      }
-      #tree .idle {
-        color: #6c7386;
-      }
-      #legend {
-        margin: auto 0 0;
-        padding: 10px 0 0;
-        list-style: none;
-        border-top: 1px solid #262a35;
-        color: #9aa1b2;
-        font-size: 12.5px;
-        line-height: 1.75;
-      }
-      #legend span {
-        display: inline-block;
-        width: 24px;
-        text-align: center;
       }
     </style>
   </head>
   <body>
     <div id="hud"></div>
-    <div id="row">
-      <div id="box"><canvas id="map"></canvas></div>
-      <aside id="close" hidden>
-        <h2><span id="title"></span><small id="zone"></small><span class="pin" id="pin"></span></h2>
-        <canvas id="zoom"></canvas>
-        <div id="steps"></div>
-        <div id="doing"></div>
-        <div id="attempt"></div>
-        <a id="restate" class="off" target="_blank" rel="noopener">Its invocation in Restate ↗</a>
-        <section id="tree"></section>
-        <ul id="legend">
-          <li><span style="color: #ff4d5e; font-weight: 800">✖</span>a building it sends back to move</li>
-          <li><span>😵</span>a crashed agent, which Restate retries</li>
-          <li><span>⚡</span>back, where it left off</li>
-          <li><span>👆</span>click a district to follow it</li>
-        </ul>
-      </aside>
-    </div>
+    <div id="box"><canvas id="map"></canvas></div>
     <div id="bar"></div>
     <script type="module">
-      import { newCity, newLand, place, tick, TERRAIN, RESOURCES } from './engine.js';
+      import { newCity, newLand, place, RESOURCES, tick } from './engine.js';
+      import { drawBuilding, drawTile } from './draw.js';
 
-      const ICON = {
-        wood: '🪵',
-        stone: '🪨',
-        wheat: '🌾',
-        ore: '⛏️',
-        water: '💧',
-        people: '👥',
-        flour: '🌀',
-        planks: '🪚',
-        blocks: '🧱',
-        iron: '🔩',
-        bread: '🥖',
-        furniture: '🪑',
-        tools: '🛠️',
-        beer: '🍺',
-        gold: '🪙',
-        prestige: '⭐',
-      };
-      const query = new URLSearchParams(location.search);
-      const STAGE = query.has('stage');
-      if (STAGE) document.body.classList.add('stage');
+      const ICON = { wood: '🪵', stone: '🪨', wheat: '🌾', ore: '⛏️', water: '💧', people: '👥', flour: '🌀', planks: '🪚',
+        blocks: '🧱', iron: '🔩', bread: '🥖', furniture: '🪑', tools: '🛠️', beer: '🍺', gold: '🪙', prestige: '⭐' }; // prettier-ignore
       const $ = (id) => document.getElementById(id);
-
       const canvas = $('map');
       const g = canvas.getContext('2d');
-      const zoom = $('zoom');
-      const z = zoom.getContext('2d');
       const dpr = Math.max(1, Math.round(devicePixelRatio || 1));
-      const known = new Map();
 
-      // Two cities: a small one that builds itself with each building as it is approved, then the land, once its
-      // districts are under way. On the stage, the land from the start: bare, then split into districts once surveyed.
+      // The buildings the manifest lists, by id: each one's module, and when it arrived.
+      const kinds = new Map();
+      // A small city that builds itself with the buildings it has; once the manifest has land, the land, with each
+      // district's buildings as it is approved.
       let city = newCity();
       let T = 34;
-      let land = null;
-      let ui = null;
-      let clock = 0;
-      const districts = new Set();
-      const settled = new Map();
-      let first = true;
       let ground;
+      const districts = new Set();
 
-      // What each district under way is going through, from the manifest: `status` (building, inspecting, fixing,
-      // crashed, back) and its site: the agent at work, the buildings placed so far, the tiles sent back.
-      let status = {};
-      let sites = {};
-      // What the page animates: each agent where it walks, each building since it was placed.
-      const agents = new Map();
-      const placedAt = new Map();
-      const lastPlaced = new Map();
-      const crashedAt = new Map();
-      const leaving = [];
-
-      // The tile size that fills the canvas's box, and no less than 12.
-      const fit = (w, h) => {
-        const box = $('box').getBoundingClientRect();
-        return Math.max(12, Math.floor(Math.min(box.width / w, box.height / h)));
-      };
-      if (STAGE && Number(query.get('districts')) > 0) {
-        land = newLand({ n: Number(query.get('districts')) });
-        land.plots = null;
-        city = land;
-        // The side panel from the start, with the swarm's tree: the map keeps its size when the districts start.
-        $('close').hidden = false;
-        T = fit(city.w, city.h);
+      async function kind(id) {
+        if (!kinds.has(id)) kinds.set(id, { b: (await import(`./buildings/${id}.js`)).default, arrived: Date.now() });
+        return kinds.get(id).b;
       }
 
-      function tile(o, x, y, S) {
-        const t = city.terrain[y][x];
-        o.fillStyle = TERRAIN[t];
-        o.fillRect(x * S, y * S, S, S);
-        if (t === 'forest') {
-          o.fillStyle = '#1f4420';
-          o.beginPath();
-          o.arc(x * S + S * 0.35, y * S + S * 0.45, S * 0.22, 0, 7);
-          o.arc(x * S + S * 0.68, y * S + S * 0.62, S * 0.18, 0, 7);
-          o.fill();
-        }
-        if (t === 'rock') {
-          o.fillStyle = '#5f5c55';
-          o.fillRect(x * S + S * 0.2, y * S + S * 0.5, S * 0.35, S * 0.25);
-        }
-      }
-
-      function size() {
+      // The ground, drawn once: tiles, the plots' borders, and the land's buildings, which never move.
+      function paint() {
         canvas.width = city.w * T * dpr;
         canvas.height = city.h * T * dpr;
         g.setTransform(dpr, 0, 0, dpr, 0, 0);
-        // The ground, drawn once.
-        ground = document.createElement('canvas');
-        ground.width = canvas.width;
-        ground.height = canvas.height;
+        ground = new OffscreenCanvas(canvas.width, canvas.height);
         const o = ground.getContext('2d');
         o.scale(dpr, dpr);
-        for (let y = 0; y < city.h; y++) for (let x = 0; x < city.w; x++) tile(o, x, y, T);
-        o.strokeStyle = 'rgba(0,0,0,0.08)';
-        for (let x = 0; x <= city.w; x++) o.strokeRect(x * T, 0, 0, city.h * T);
-        for (let y = 0; y <= city.h; y++) o.strokeRect(0, y * T, city.w * T, 0);
-        if (land?.plots) {
+        for (let y = 0; y < city.h; y++) for (let x = 0; x < city.w; x++) drawTile(o, city.terrain, x, y, T);
+        if (!city.plots) return;
+        for (const p of city.plots) {
+          o.fillStyle = districts.has(p.id) ? 'transparent' : 'rgba(12,14,19,0.45)';
+          o.fillRect(p.x * T, p.y * T, p.w * T, p.h * T);
           o.strokeStyle = 'rgba(0,0,0,0.35)';
-          o.lineWidth = 1;
-          for (const p of land.plots) o.strokeRect(p.x * T + 0.5, p.y * T + 0.5, p.w * T - 1, p.h * T - 1);
+          o.strokeRect(p.x * T + 0.5, p.y * T + 0.5, p.w * T - 1, p.h * T - 1);
         }
+        for (const q of city.placed) drawBuilding(o, q.b, q.x, q.y, T, { icons: T >= 14 });
       }
 
-      async function building(id, version) {
-        if (!known.has(id)) {
-          const { default: b } = await import(`./buildings/${id}.js?v=${version ?? 0}`);
-          known.set(id, { b, arrived: Date.now() });
-        }
-        return known.get(id).b;
-      }
-
-      let refreshing = false;
       async function refresh() {
-        if (refreshing) return;
-        refreshing = true;
-        try {
-          const manifest = await (await fetch(`manifest.json?t=${Date.now()}`)).json();
-          for (const id of manifest.buildings) await building(id, manifest.version);
-          if (manifest.land && !land) {
-            land = newLand(manifest.land);
-            city = land;
-            T = fit(city.w, city.h);
-          }
-          if (land && !land.plots && (manifest.land || manifest.surveyed)) {
-            land.plots = (await (await fetch('plots.json')).json()).plots;
-            if (STAGE) {
-              $('close').hidden = false;
-              T = fit(city.w, city.h);
-            }
-            size();
-          }
-          if (STAGE && manifest.swarm) tree(manifest.swarm);
-          ui = manifest.ui ?? null;
-          clock = (manifest.now ?? Date.now()) - Date.now();
-          const now = performance.now();
-          const before = status;
-          status = manifest.status ?? {};
-          sites = manifest.sites ?? {};
-          for (const [id, site] of Object.entries(sites)) {
-            site.placed.forEach((p, i) => {
-              if (!p) return;
-              const key = `${id}:${i}`;
-              const was = placedAt.get(key);
-              // A building new on its tile, placed or moved: it pops up, and the builder walks to it.
-              if (!was || was.x !== p[1] || was.y !== p[2]) {
-                placedAt.set(key, { x: p[1], y: p[2], at: now });
-                lastPlaced.set(id, { x: p[1], y: p[2] });
-              }
-              if (!known.has(p[0])) building(p[0]);
-            });
-            if (status[id] === 'crashed' && before[id] !== 'crashed') crashedAt.set(id, now);
-          }
-          for (const id of land?.plots ? (manifest.districts ?? []) : []) {
-            if (districts.has(id)) continue;
-            districts.add(id);
-            if (!first) settled.set(id, now);
-            const a = agents.get(id);
-            if (a) leaving.push({ x: a.x, y: a.y, at: now });
-            agents.delete(id);
-            const { placements } = await (await fetch(`districts/${id}.json`)).json();
-            for (const p of placements)
-              city.placed.push({ id: p.building, b: await building(p.building), x: p.x, y: p.y, at: city.ticks });
-          }
-          first = false;
-          const kinds =
-            manifest.kinds ?? (manifest.all ?? [...known.keys()]).map((id) => ({ id, name: id, icon: '◻︎' }));
-          const work = manifest.work ?? {};
-          $('bar').innerHTML = kinds
-            .map(({ id, name, icon }) => {
-              const k = known.get(id);
-              const busy = work[id] === 'fix' ? 'fix' : work[id] ? 'busy' : '';
-              if (!k) return `<span class="b locked ${busy}">${STAGE ? icon : '◻︎'} ${STAGE ? name : id}</span>`;
-              return `<span class="b ${Date.now() - k.arrived < 2400 ? 'new' : ''}">${k.b.icon} ${k.b.name}</span>`;
-            })
-            .join('');
-        } catch {
-        } finally {
-          refreshing = false;
+        const manifest = await (await fetch(`manifest.json?t=${Date.now()}`)).json();
+        for (const id of manifest.buildings) await kind(id);
+        if (manifest.land && !city.plots) {
+          city = newLand(manifest.land);
+          const box = $('box').getBoundingClientRect();
+          T = Math.max(6, Math.floor(Math.min(box.width / city.w, box.height / city.h)));
         }
+        let changed = !ground;
+        for (const id of manifest.districts ?? []) {
+          if (districts.has(id)) continue;
+          districts.add(id);
+          for (const p of (await (await fetch(`districts/${id}.json`)).json()).placements)
+            city.placed.push({ b: await kind(p.building), x: p.x, y: p.y, at: 0 });
+          changed = true;
+        }
+        if (changed) paint();
+        $('bar').innerHTML = [...kinds.values()]
+          .map(
+            ({ b, arrived }) => `<span class="${Date.now() - arrived < 2400 ? 'new' : ''}">${b.icon} ${b.name}</span>`,
+          )
+          .join('');
       }
 
-      // The swarm as a tree: each role under the one that posted its tasks (the planner the graph, the surveyor a
-      // builder's and an inspector's task per district); the board, at the root, starts every agent.
-      const TREE = [
-        'board',
-        [
-          [
-            'planner',
-            [['coder'], ['reviewer'], ['surveyor', [['builder'], ['inspector']]], ['integrator'], ['person']],
-          ],
-        ],
-      ];
-      const ROLE = {
-        board: ['📋', 'board'],
-        planner: ['🧭', 'planner'],
-        coder: ['🧑‍💻', 'coders'],
-        reviewer: ['🔎', 'reviewers'],
-        surveyor: ['🗺️', 'surveyor'],
-        builder: ['👷', 'builders'],
-        inspector: ['🕵️', 'inspectors'],
-        integrator: ['📦', 'integrator'],
-        person: ['🙋', 'you'],
-      };
-      const MANY = new Set(['coder', 'reviewer', 'builder', 'inspector']);
-      const fmt = (n) => n.toLocaleString('en');
-      let lastTree = '';
-      function tree(swarm) {
-        const none = { agents: 0, working: 0, down: 0, back: 0, person: 0, done: 0 };
-        // What a role is up to: its agents at work, down, done (a bar for many agents; a word for one).
-        const right = (role) => {
-          const r = swarm.roles[role] ?? none;
-          if (role === 'board') return `<span class="idle">${fmt(swarm.tasks)} tasks</span>`;
-          if (role === 'person')
-            return r.person > 0
-              ? '<span class="ask">● approve the release?</span>'
-              : r.done > 0
-                ? '<span class="ok">✓ approved</span>'
-                : '<span class="idle">waits</span>';
-          const down =
-            r.down > 0
-              ? `<span class="down">💥 ${r.down}</span>`
-              : r.back > 0
-                ? `<span class="ok">⚡ ${r.back}</span>`
-                : '';
-          if (MANY.has(role)) {
-            if (r.agents === 0) return '<span class="idle">—</span>';
-            const pc = (n) => `${((100 * n) / r.agents).toFixed(1)}%`;
-            const meter = `<span class="meter"><i style="width:${pc(r.done)};background:#3ccf8e"></i><i style="width:${pc(r.working)};background:#f5b142"></i><i style="width:${pc(r.down)};background:#ff4d5e"></i></span>`;
-            return `${down}<span class="work">${r.working ? fmt(r.working) : ''}</span>${meter}`;
-          }
-          const posted = swarm.posted[role];
-          if (r.working > 0 || r.down > 0) return `${down}<span class="work">● at work</span>`;
-          if (r.agents > 0 && r.done === r.agents)
-            return `<span class="ok">✓ ${posted ? `posted ${fmt(posted)}` : role === 'integrator' ? 'deployed' : 'done'}</span>`;
-          return `<span class="idle">${r.agents > 0 ? 'waits' : '—'}</span>`;
-        };
-        const node = ([role, children]) => {
-          const [icon, name] = ROLE[role];
-          const n =
-            MANY.has(role) && swarm.roles[role]?.agents
-              ? ` <span class="n">${fmt(swarm.roles[role].agents)}</span>`
-              : '';
-          const kids = children ? `<ul>${children.map((c) => `<li>${node(c)}</li>`).join('')}</ul>` : '';
-          return `<div class="node"><span>${icon} ${name}${n}</span><span class="right">${right(role)}</span></div>${kids}`;
-        };
-        const html =
-          '<h3>The swarm<span class="key"><i style="background:#3ccf8e"></i>done<i style="background:#f5b142"></i>at work</span></h3>' +
-          `<p>each agent under the one that posted its task</p><ul><li>${node(TREE)}</li></ul>`;
-        if (html === lastTree) return;
-        lastTree = html;
-        $('tree').innerHTML = html;
-      }
-
-      // The small city plays itself: it builds what it can afford, newest kinds of building first.
+      // The small city plays itself: it builds what it can afford, the kinds it has fewest of first.
       function build() {
-        if (land) return;
-        const kinds = [...known.values()].map((k) => k.b);
-        const count = (id) => city.placed.filter((p) => p.id === id).length;
-        kinds.sort((a, b) => count(a.id) - count(b.id));
-        for (const b of kinds) {
-          if (count(b.id) >= (b.id === 'house' ? 5 : 3)) continue;
-          if (place(city, b)) return;
-        }
+        if (city.plots) return;
+        const count = (b) => city.placed.filter((p) => p.b === b).length;
+        const all = [...kinds.values()].map((k) => k.b).sort((a, b) => count(a) - count(b));
+        for (const b of all) if (count(b) < (b.id === 'house' ? 5 : 3) && place(city, b)) return;
       }
 
-      // A building on its tile: solid once its district is approved; while it is built, see-through, in scaffolding.
-      function drawBuilding(o, b, x, y, S, { pending = false, grow = 1, icons = true, small = false } = {}) {
-        const s = S * 0.86 * grow;
-        const cx = x * S + S / 2;
-        const cy = y * S + S / 2;
-        o.globalAlpha = pending ? 0.82 : 1;
-        o.fillStyle = b.color;
-        o.beginPath();
-        o.roundRect(cx - s / 2, cy - s / 2, s, s, small ? 6 : Math.max(2, S * 0.12));
-        o.fill();
-        if (pending) {
-          o.setLineDash([Math.max(2, S * 0.16), Math.max(2, S * 0.1)]);
-          o.strokeStyle = 'rgba(255,255,255,0.95)';
-          o.lineWidth = Math.max(1, S * 0.06);
-          o.stroke();
-          o.setLineDash([]);
-        }
-        if (icons) {
-          o.globalAlpha = pending ? 0.9 : 1;
-          emoji(o, b.icon, cx, cy + 1, s * 0.62);
-        }
-        o.globalAlpha = 1;
-      }
-
-      // Emoji drawn once into a canvas of their own, then copied: drawing text is slow, and hundreds of agents are a lot.
-      const sprites = new Map();
-      function emoji(o, ch, x, y, px) {
-        const size = Math.max(8, Math.ceil((px * dpr) / 6) * 6);
-        let c = sprites.get(ch + size);
-        if (!c) {
-          c = document.createElement('canvas');
-          c.width = c.height = Math.ceil(size * 1.3);
-          const e = c.getContext('2d');
-          e.font = `${size}px serif`;
-          e.textAlign = 'center';
-          e.textBaseline = 'middle';
-          e.fillText(ch, c.width / 2, c.height / 2 + size * 0.05);
-          sprites.set(ch + size, c);
-        }
-        o.drawImage(c, x - px * 0.65, y - px * 0.65, px * 1.3, px * 1.3);
-      }
-
-      const easeOut = (t) => 1 + 2.2 * Math.pow(t - 1, 3) + 1.2 * Math.pow(t - 1, 2);
-      const plotOf = (id) => land?.plots?.find((p) => p.id === id);
-      const middle = (p) => ({ x: p.x + (p.w - 1) / 2, y: p.y + (p.h - 1) / 2 });
-
-      /**
-       * Where each district's agent walks: in from the edge of its plot, then a builder to the building it placed last
-       * (or, sent back, to the one to move), an inspector from building to building. A crashed one stays put.
-       */
-      function walk(now, dt) {
-        for (const [id, site] of Object.entries(sites)) {
-          const p = plotOf(id);
-          if (!p) continue;
-          let a = agents.get(id);
-          if (!a || a.kind !== site.agent) {
-            a = { kind: site.agent, x: p.x + (p.w - 1) / 2, y: p.y + p.h - 0.2, phase: Math.random() * 6 };
-            agents.set(id, a);
-          }
-          if (status[id] === 'crashed') continue;
-          const placed = site.placed.filter(Boolean);
-          let to = middle(p);
-          if (a.kind === 'inspector' && placed.length > 0) {
-            const [, x, y] = placed[Math.floor((now + a.phase * 400) / 700) % placed.length];
-            to = { x, y };
-          } else if (status[id] === 'fixing' && site.bad.length > 0) to = { x: site.bad[0][0], y: site.bad[0][1] };
-          else if (a.kind === 'builder' && lastPlaced.has(id)) to = lastPlaced.get(id);
-          const k = Math.min(1, dt * 7);
-          a.x += (to.x - a.x) * k;
-          a.y += (to.y - a.y) * k;
-          a.moving = Math.hypot(to.x - a.x, to.y - a.y) > 0.08;
-        }
-        for (const id of agents.keys()) if (!sites[id]) agents.delete(id);
-      }
-
-      function drawAgent(o, id, S, now, zoomed, detail) {
-        const a = agents.get(id);
-        if (!a) return;
-        const s = status[id];
-        // It stands at the corner of the tile it works on, so that what it built shows.
-        const A = zoomed ? S * 0.8 : Math.max(S * 1.3, 17);
-        const px = (a.x + 0.92) * S;
-        const py = (a.y + 0.62) * S;
-        const bob = s === 'crashed' ? 0 : Math.sin(now / (a.moving ? 70 : 150) + a.phase) * A * 0.07;
-        if (detail) {
-          o.fillStyle = 'rgba(0,0,0,0.38)';
-          o.beginPath();
-          o.ellipse(px, py + A * 0.45, A * 0.3, A * 0.09, 0, 0, 7);
-          o.fill();
-        }
-        if (s === 'crashed') {
-          o.globalAlpha = 0.9;
-          emoji(o, '😵', px, py, A);
-          o.globalAlpha = 1;
-          // The moment it crashed: a burst.
-          const t = (now - (crashedAt.get(id) ?? -1e9)) / 1400;
-          if (t < 1) {
-            o.globalAlpha = 1 - t;
-            emoji(o, '💥', px, py, A * (1.2 + t * 1.4));
-            o.globalAlpha = 1;
-          }
-          return;
-        }
-        emoji(o, a.kind === 'inspector' ? '🕵️' : '👷', px, py - A * 0.05 + bob, A);
-        // What it works with: a hammer (a wrench to fix) that swings, or a magnifier. Too small to see, it is left out.
-        if (detail) {
-          o.save();
-          o.translate(px + A * 0.44, py + A * 0.08 + bob);
-          if (a.kind !== 'inspector') o.rotate(Math.sin(now / 105 + a.phase) * 0.75 - 0.35);
-          emoji(o, a.kind === 'inspector' ? '🔍' : s === 'fixing' ? '🔧' : '🔨', 0, 0, A * 0.55);
-          o.restore();
-        }
-        if (s === 'back') {
-          o.globalAlpha = 0.6 + 0.4 * Math.sin(now / 90);
-          emoji(o, '⚡', px - A * 0.45, py - A * 0.45, A * 0.7);
-          o.globalAlpha = 1;
-        }
-      }
-
-      /** A district under way: its fence, the buildings placed so far, the tiles sent back, and its agent. */
-      function drawSite(o, p, S, now, zoomed, icons, detail = true) {
-        const s = status[p.id];
-        const site = sites[p.id];
-        const line = Math.max(1.5, S * 0.07);
-        if (s === 'crashed') {
-          o.fillStyle = 'rgba(10,10,16,0.42)';
-          o.fillRect(p.x * S, p.y * S, p.w * S, p.h * S);
-        }
-        o.setLineDash([Math.max(3, S * 0.3), Math.max(2, S * 0.2)]);
-        o.strokeStyle = s === 'crashed' ? '#ff4d5e' : 'rgba(255,236,190,0.75)';
-        o.lineWidth = s === 'crashed' ? line * 1.4 : line;
-        o.strokeRect(p.x * S + line / 2, p.y * S + line / 2, p.w * S - line, p.h * S - line);
-        o.setLineDash([]);
-        if (!site) return;
-        site.placed.forEach((q, i) => {
-          if (!q) return;
-          const b = known.get(q[0])?.b;
-          if (!b) return;
-          const at = placedAt.get(`${p.id}:${i}`)?.at ?? -1e9;
-          drawBuilding(o, b, q[1], q[2], S, { pending: true, grow: easeOut(Math.min(1, (now - at) / 380)), icons });
-          // Just placed: a puff of dust.
-          const t = (now - at) / 600;
-          if (t < 1) {
-            o.strokeStyle = `rgba(255,240,200,${0.8 * (1 - t)})`;
-            o.lineWidth = Math.max(1, S * 0.06);
-            o.beginPath();
-            o.arc((q[1] + 0.5) * S, (q[2] + 0.5) * S, S * (0.5 + t * 0.6), 0, 7);
-            o.stroke();
-          }
-        });
-        // A building the inspector sent back: crossed out until its builder moves it.
-        for (const [x, y] of site.bad) {
-          const k = 0.75 + 0.25 * Math.sin(now / 160);
-          o.strokeStyle = `rgba(255,77,94,${k})`;
-          o.lineWidth = Math.max(2, S * 0.13);
-          o.lineCap = 'round';
-          const m = S * 0.18;
-          o.beginPath();
-          o.moveTo(x * S + m, y * S + m);
-          o.lineTo((x + 1) * S - m, (y + 1) * S - m);
-          o.moveTo((x + 1) * S - m, y * S + m);
-          o.lineTo(x * S + m, (y + 1) * S - m);
-          o.stroke();
-          o.lineCap = 'butt';
-        }
-        drawAgent(o, p.id, S, now, zoomed, detail);
-      }
-
-      // Which district the close-up follows: one a person clicked; else one whose agent crashed, a builder halfway
-      // through its buildings first; else one just sent back; else one just started. It stays on a district until a
-      // moment after it is approved (or, unless picked, has had no agent for a moment), and leaves it only for another:
-      // at the end, the last one stays, approved.
-      let follow = null;
-      function choose(now) {
-        if (!land?.plots) return;
-        const placed = (id) => sites[id].placed.filter(Boolean).length;
-        const halfway = (id) =>
-          sites[id].agent === 'builder' && placed(id) > 0 && placed(id) < (plotOf(id)?.buildings?.length ?? 0);
-        const ids = Object.keys(sites);
-        const crashed = ids.filter((id) => status[id] === 'crashed');
-        if (crashed.length > 0 && !follow?.pinned && !follow?.crash) {
-          crashed.sort((a, b) => halfway(b) - halfway(a) || placed(b) - placed(a));
-          follow = { id: crashed[0], crash: true };
-          return;
-        }
-        if (follow) {
-          if (districts.has(follow.id)) {
-            follow.done ??= now;
-            if (now - follow.done < 3500) return;
-          } else if (sites[follow.id] || follow.pinned) {
-            follow.gone = undefined;
-            return;
-          } else if (now - (follow.gone ??= now) < 2500) return; // between its builder and its inspector
-        }
-        // A district just sent back (its building crossed out, its builder moving it), else one just started.
-        const sent = ids.find((id) => status[id] === 'fixing' && sites[id].bad.length > 0);
-        const fresh = ids.filter((id) => status[id] === 'building').sort((a, b) => placed(a) - placed(b));
-        if (sent ?? fresh[0]) follow = { id: sent ?? fresh[0] };
-      }
-
-      canvas.addEventListener('click', (e) => {
-        if (!land?.plots) return;
-        const r = canvas.getBoundingClientRect();
-        const k = Math.min(r.width / (city.w * T), r.height / (city.h * T));
-        const x = (e.clientX - r.left - (r.width - city.w * T * k) / 2) / (T * k);
-        const y = (e.clientY - r.top - (r.height - city.h * T * k) / 2) / (T * k);
-        const p = land.plots.find((q) => x >= q.x && x < q.x + q.w && y >= q.y && y < q.y + q.h);
-        if (p) follow = { id: p.id, pinned: true, done: undefined };
-      });
-
-      let lastText = '';
-      function closeUp(now) {
-        if (!STAGE || !land?.plots) return;
-        const p = follow && plotOf(follow.id);
-        const w = zoom.clientWidth;
-        if (zoom.width !== w * dpr || zoom.height !== w * dpr) [zoom.width, zoom.height] = [w * dpr, w * dpr];
-        z.setTransform(1, 0, 0, 1, 0, 0);
-        z.fillStyle = '#0e1015';
-        z.fillRect(0, 0, zoom.width, zoom.height);
-        if (!p) return waiting();
-        // The district, with a tile of its neighbors around it.
-        const x0 = Math.max(0, Math.min(city.w - p.w - 2, p.x - 1));
-        const y0 = Math.max(0, Math.min(city.h - p.h - 2, p.y - 1));
-        const n = p.w + 2;
-        const S = w / n;
-        z.setTransform(dpr, 0, 0, dpr, -x0 * S * dpr, -y0 * S * dpr);
-        for (let y = y0; y < y0 + n; y++) for (let x = x0; x < x0 + n; x++) tile(z, x, y, S);
-        for (const q of city.placed)
-          if (q.x >= x0 && q.x < x0 + n && q.y >= y0 && q.y < y0 + n) drawBuilding(z, q.b, q.x, q.y, S);
-        z.strokeStyle = 'rgba(0,0,0,0.45)';
-        z.lineWidth = 1.5;
-        for (const q of land.plots) {
-          if (q.x + q.w < x0 || q.x > x0 + n || q.y + q.h < y0 || q.y > y0 + n) continue;
-          z.strokeRect(q.x * S, q.y * S, q.w * S, q.h * S);
-          if (status[q.id] !== undefined) drawSite(z, q, S, now, true, true);
-          else if (!districts.has(q.id)) {
-            z.fillStyle = 'rgba(12,14,19,0.45)';
-            z.fillRect(q.x * S, q.y * S, q.w * S, q.h * S);
-          }
-        }
-        // What its agent is doing, in words.
-        const s = status[p.id];
-        const site = sites[p.id];
-        const total = p.buildings?.length ?? 0;
-        const placed = site ? site.placed.filter(Boolean).length : 0;
-        const who = site?.agent === 'inspector' ? 'inspector' : 'builder';
-        let doing = '';
-        let tone = '';
-        if (districts.has(p.id)) doing = `✅ Approved: ${total} buildings, each on ground that suits it.`;
-        else if (s === 'crashed') {
-          const left = Math.ceil((site.retry - (Date.now() + clock)) / 1000);
-          doing = `😵 Its ${who} crashed. ${left > 0 ? `Restate retries it in ${left} s.` : 'Restate retries it now.'}`;
-          tone = 'down';
-        } else if (s === 'back')
-          [doing, tone] = [
-            who === 'builder' && placed > 0 && placed < total
-              ? `⚡ Back on attempt ${site.attempt}: ${placed === 1 ? 'the one placed is' : `the ${placed} placed are`} kept, it goes on with building ${placed + 1}.`
-              : `⚡ Back on attempt ${site.attempt}, where it left off.`,
-            'back',
-          ];
-        else if (s === 'inspecting') doing = '🕵️ The inspector checks each building against the zoning rules.';
-        else if (s === 'fixing')
-          doing =
-            site.bad.length > 0
-              ? '🔧 Sent back: its builder moves the building the inspector crossed out.'
-              : '🔧 Its builder checks the fix against the zoning rules.';
-        else if (s === 'building')
-          doing =
-            placed === 0
-              ? '👷 Its builder surveys the ground.'
-              : placed < total
-                ? `👷 Its builder places building ${placed + 1} of ${total}.`
-                : '👷 Its builder submits the district.';
-        else doing = '⏳ It waits for the buildings it uses to be reviewed.';
-        // Its buildings, those placed first (kept through a crash), then the next, then the rest.
-        const icon = (id) => known.get(id)?.b.icon ?? '◻︎';
-        const rest = [...(p.buildings ?? [])];
-        const bad = new Set((site?.bad ?? []).map(([x, y]) => `${x},${y}`));
-        let steps = '';
-        if (districts.has(p.id)) steps = rest.map((id) => `<span class="st done">${icon(id)}</span>`).join('');
-        else {
-          for (const q of site?.placed ?? []) {
-            if (!q) continue;
-            rest.splice(rest.indexOf(q[0]), 1);
-            steps += `<span class="st done ${bad.has(`${q[1]},${q[2]}`) ? 'bad' : ''}">${icon(q[0])}</span>`;
-          }
-          const next = s === 'building' || s === 'back' ? 0 : -1;
-          steps += rest.map((id, i) => `<span class="st ${i === next ? 'next' : ''}">${icon(id)}</span>`).join('');
-        }
-        const attempt = site?.attempt
-          ? `${who} · attempt ${site.attempt > 1 ? `<b>${site.attempt}</b>` : 1} · ${site.invocation.slice(0, 14)}…`
-          : '';
-        const link = site?.invocation && ui ? `${ui}/invocations/${site.invocation}` : null;
-        const pin = follow.pinned ? '📌 picked' : 'following';
-        setText(`District ${p.id.slice(1)}`, p.zone ?? '', pin, doing, tone, attempt, link, steps);
-      }
-
-      // Before the districts start: the close-up says what it will show.
-      function waiting() {
-        const w = zoom.clientWidth;
-        if (zoom.width !== w * dpr || zoom.height !== w * dpr) [zoom.width, zoom.height] = [w * dpr, w * dpr];
-        z.setTransform(dpr, 0, 0, dpr, 0, 0);
-        z.fillStyle = '#0e1015';
-        z.fillRect(0, 0, w, w);
-        z.fillStyle = '#6c7386';
-        z.font = '14px system-ui, sans-serif';
-        z.textAlign = 'center';
-        z.fillText('The close-up follows a builder', w / 2, w / 2 - 10);
-        z.fillText('once the districts start.', w / 2, w / 2 + 12);
-        z.textAlign = 'start';
-        setText('', '', '', '', '', '', null, '');
-      }
-
-      function setText(title, zone, pin, doing, tone, attempt, link, steps) {
-        const text = [title, zone, pin, doing, tone, attempt, link, steps].join('|');
-        if (text === lastText) return;
-        lastText = text;
-        $('title').textContent = title;
-        $('zone').textContent = zone;
-        $('zone').hidden = !zone;
-        $('pin').textContent = pin;
-        $('doing').textContent = doing;
-        $('doing').className = tone;
-        $('attempt').innerHTML = attempt;
-        $('steps').innerHTML = steps;
-        $('restate').classList.toggle('off', !link);
-        if (link) $('restate').href = link;
-      }
-
-      let then = performance.now();
       function draw(now) {
-        const dt = Math.min(0.1, (now - then) / 1000);
-        then = now;
         g.drawImage(ground, 0, 0, city.w * T, city.h * T);
-        if (!land) {
+        if (!city.plots) {
+          // Ripples on the water, and each building popping up as it is placed.
           g.strokeStyle = '#5b8fcc';
           for (let y = 0; y < city.h; y++)
             for (let x = 0; x < city.w; x++) {
@@ -1004,87 +161,26 @@
               g.lineTo(x * T + T - 6, y * T + T / 2 + o);
               g.stroke();
             }
-        }
-        // Icons once a tile is big enough on screen to read them.
-        const shown = T * Math.min(canvas.clientWidth / (city.w * T), canvas.clientHeight / (city.h * T));
-        const icons = shown >= 14;
-        for (const p of city.placed) {
-          const grow = Math.min(1, (city.ticks - p.at) / 3 + 0.35);
-          if (!land) {
-            const s = T * 0.86 * grow;
-            g.fillStyle = 'rgba(0,0,0,0.25)';
-            g.beginPath();
-            g.roundRect(p.x * T + T / 2 - s / 2 + 2, p.y * T + T / 2 - s / 2 + 3, s, s, 6);
-            g.fill();
+          for (const p of city.placed) {
+            const grow = Math.min(1, (city.ticks - p.at) / 3 + 0.35);
+            drawBuilding(g, p.b, p.x, p.y, T, { grow, round: 6 });
           }
-          drawBuilding(g, p.b, p.x, p.y, T, { grow, icons: icons || !land, small: !land });
-        }
-        if (land?.plots) {
-          walk(now, dt);
-          choose(now);
-          for (const p of land.plots) {
-            if (status[p.id] !== undefined) continue;
-            if (districts.has(p.id)) {
-              // Just approved: a green glow that fades.
-              const age = (now - (settled.get(p.id) ?? -1e9)) / 1600;
-              if (age < 1) {
-                g.strokeStyle = `rgba(60,207,142,${1 - age})`;
-                g.lineWidth = 3;
-                g.strokeRect(p.x * T + 1.5, p.y * T + 1.5, p.w * T - 3, p.h * T - 3);
-              }
-              continue;
-            }
-            g.fillStyle = 'rgba(12,14,19,0.45)';
-            g.fillRect(p.x * T, p.y * T, p.w * T, p.h * T);
-          }
-          // The sites, then their agents over them: an agent is bigger than a tile.
-          for (const p of land.plots) if (status[p.id] !== undefined) drawSite(g, p, T, now, false, icons, shown >= 9);
-          // An approved district's agent leaves with a tick.
-          for (let i = leaving.length - 1; i >= 0; i--) {
-            const t = (now - leaving[i].at) / 1400;
-            if (t >= 1) {
-              leaving.splice(i, 1);
-              continue;
-            }
-            g.globalAlpha = 1 - t;
-            emoji(g, '✅', (leaving[i].x + 0.92) * T, (leaving[i].y + 0.5 - t * 0.8) * T, Math.max(T * 1.2, 16));
-            g.globalAlpha = 1;
-          }
-          // The district in the close-up.
-          const f = follow && plotOf(follow.id);
-          if (STAGE && f) {
-            g.strokeStyle = '#ffffff';
-            g.lineWidth = 2.5;
-            g.shadowColor = 'rgba(255,255,255,0.9)';
-            g.shadowBlur = 8;
-            g.strokeRect(f.x * T - 1, f.y * T - 1, f.w * T + 2, f.h * T + 2);
-            g.shadowBlur = 0;
-          }
-          closeUp(now);
         }
         requestAnimationFrame(draw);
       }
 
       function hud() {
-        if (STAGE) return;
-        const counts = land?.plots
-          ? `<span>🏙️ <b>${city.placed.length}</b> buildings</span><span>🗺️ <b>${districts.size}</b> of ${land.plots.length} districts</span>`
-          : `<span>🏙️ <b>${city.placed.length}</b> buildings</span>`;
-        $('hud').innerHTML =
-          counts +
-          RESOURCES.filter((r) => city.stock[r] > 0)
-            .map((r) => `<span>${ICON[r]} <b>${Math.floor(city.stock[r]).toLocaleString('en')}</b></span>`)
-            .join('');
+        const land = city.plots ? `<span>🗺️ <b>${districts.size}</b> of ${city.plots.length} districts</span>` : '';
+        const stock = RESOURCES.filter((r) => city.stock[r] > 0).map(
+          (r) => `<span>${ICON[r]} <b>${Math.floor(city.stock[r]).toLocaleString('en')}</b></span>`,
+        );
+        $('hud').innerHTML = `<span>🏙️ <b>${city.placed.length}</b> buildings</span>${land}${stock.join('')}`;
       }
 
-      size();
-      if (STAGE && land) waiting();
+      paint();
       refresh();
-      setInterval(refresh, STAGE ? 700 : 1500);
-      setInterval(() => {
-        tick(city);
-        hud();
-      }, 450);
+      setInterval(() => refresh().catch(() => {}), 1500);
+      setInterval(() => (tick(city), hud()), 450);
       setInterval(build, 900);
       requestAnimationFrame(draw);
     </script>

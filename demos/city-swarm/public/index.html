@@ -139,10 +139,13 @@
         position: relative;
         flex: 1;
         min-height: 0;
+        display: flex;
+        flex-direction: column;
       }
       iframe {
+        flex: 1;
+        min-height: 0;
         width: 100%;
-        height: 100%;
         border: 0;
         display: block;
         transition: filter 0.6s;
@@ -150,11 +153,15 @@
       main.down iframe {
         filter: grayscale(1) brightness(0.5);
       }
+      /* What the swarm is doing, on a strip of its own above the map; before there is a city, in the middle. */
+      #strip {
+        flex: none;
+        height: 54px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
       #phase {
-        position: absolute;
-        left: 50%;
-        top: 16px;
-        transform: translateX(-50%);
         padding: 9px 20px;
         border-radius: 999px;
         background: var(--panel);
@@ -164,7 +171,10 @@
         transition: all 0.5s;
       }
       #phase.center {
+        position: absolute;
+        left: 50%;
         top: 42%;
+        transform: translate(-50%, -50%);
         font-size: 24px;
         padding: 14px 28px;
       }
@@ -257,8 +267,8 @@
       </div>
     </header>
     <main id="main">
-      <iframe id="game" title="The city"></iframe>
-      <div id="phase"></div>
+      <div id="strip"><div id="phase"></div></div>
+      <iframe id="stage" title="The city"></iframe>
 
       <div class="card" id="intro" hidden>
         <h2>Build a city with an agent swarm</h2>
@@ -315,7 +325,7 @@
         districts = n;
         history.replaceState(null, '', `?run=${run}&districts=${n}`);
         $('details').href = `/board?run=${run}&districts=${n}`;
-        $('game').src = `/game/${run}/?stage&districts=${n}`;
+        $('stage').src = `/stage?run=${run}&districts=${n}`;
         $('of').textContent = `of ${n} districts settled`;
       }
 
@@ -323,19 +333,19 @@
       const count = (n, thing) => `${n} ${thing}${n === 1 ? '' : 's'}`;
 
       /** One line on what the swarm is doing now. */
-      function phase(tasks, by) {
-        const running = (id) => by.get(id)?.status === 'running';
-        if (by.get('deploy')?.status === 'done') return '✅ Deployed';
-        if (running('deploy')) return '🚀 The integrator deploys';
-        if (by.get('approve')?.status === 'person') return '🙋 The board waits for a person';
-        if (running('integrate')) return '📦 The integrator runs the release check over the whole land';
-        if (tasks.some((t) => t.status === 'running' && /^(district|inspect|fix):d\d/.test(t.id)))
+      function phase(s) {
+        const status = (id) => s.game[id]?.status;
+        const d = s.districts;
+        if (status('deploy') === 'running') return '🚀 The integrator deploys';
+        if (status('approve') === 'person') return '🙋 The board waits for a person';
+        if (status('integrate') === 'running') return '📦 The integrator runs the release check over the whole land';
+        if (d.building + d.inspecting + d.fixing > 0)
           return '🔨 Builders settle the districts, 🔍 inspectors check them';
-        if (running('survey'))
+        if (status('survey') === 'running')
           return `🗺️ The surveyor splits the land into ${districts} districts; coders write the buildings`;
-        if (running('engine')) return "⚙️ A coder writes the game's engine";
-        if (running('plan')) return '🧭 The planner breaks the goal into tasks';
-        if (tasks.some((t) => t.status === 'running')) return '🧱 Coders write the buildings, reviewers test them';
+        if (status('engine') === 'running') return "⚙️ A coder writes the game's engine";
+        if (status('plan') === 'running') return '🧭 The planner breaks the goal into tasks';
+        if (s.working > 0) return '🧱 Coders write the buildings, reviewers test them';
         return '';
       }
 
@@ -345,50 +355,42 @@
         $('swarm-text').textContent = s.up ? 'swarm up' : 'swarm down';
         const c = s.counters;
         if (!s.up) {
-          // Nothing answers the board while the process is down: keep what the page shows.
+          // While a process is down, keep what the page shows.
           $('killed').hidden = false;
           $('ask').hidden = $('live').hidden = $('recovered').hidden = true;
           crashed = true;
           return;
         }
         $('killed').hidden = true;
-        const tasks = s.board.tasks;
-        const by = new Map(tasks.map((t) => [t.id, t]));
-        $('intro').hidden = tasks.length > 0;
-        // An agent crashed on purpose is down until Restate retries it: not at work.
-        const working = tasks.filter((t) => t.status === 'running').length - c.down;
-        $('agents').textContent = Math.max(0, working);
+        $('intro').hidden = s.tasks > 0;
+        $('agents').textContent = Math.max(0, s.working);
         $('down').textContent = c.down;
         $('downstat').hidden = c.down === 0;
-        const districtAgents = tasks.filter((t) => t.status === 'running' && /^(district|inspect|fix):d\d/.test(t.id));
-        $('crash').disabled = districtAgents.length - c.down < 1;
-        $('settled').textContent = tasks.filter((t) => t.id.startsWith('inspect:') && t.status === 'done').length;
+        $('crash').disabled = s.crashable < 1;
+        $('settled').textContent = s.districts.approved;
 
-        $('phase').textContent = phase(tasks, by);
-        if (by.get('deploy')?.status === 'done')
-          $('phase').innerHTML = `✅ Deployed · <a href="/site/${run}/" target="_blank">open the game ↗</a>`;
+        const live = s.game.deploy?.status === 'done';
+        if (live) $('phase').innerHTML = `✅ Deployed · <a href="/site/${run}/" target="_blank">open the game ↗</a>`;
+        else $('phase').textContent = phase(s);
         // Until the engine is written there is no city to show: the line goes in the middle.
-        $('phase').classList.toggle('center', tasks.length > 0 && by.get('engine')?.status !== 'done');
+        $('phase').classList.toggle('center', s.tasks > 0 && s.game.engine?.status !== 'done');
 
-        const ask = by.get('approve')?.status === 'person';
+        const ask = s.game.approve?.status === 'person';
         $('ask').hidden = !ask;
-        const checked = /^\d+ districts, \d+ buildings/.exec(by.get('integrate')?.result ?? '')?.[0];
-        if (ask)
-          $('ask-what').textContent = checked ? `The release check passed: ${checked}.` : 'The release check passed.';
+        const checked = /^\d+ districts, \d+ buildings/.exec(s.game.integrate?.result ?? '')?.[0];
+        if (ask) $('ask-what').textContent = `The release check passed${checked ? `: ${checked}` : ''}.`;
 
-        const live = by.get('deploy')?.status === 'done';
         if (live && !liveSince) liveSince = Date.now();
         $('live').hidden = !live || Date.now() - liveSince > 8000;
         $('open').href = `/site/${run}/`;
-        const done = tasks.filter((t) => t.status === 'done').length;
         $('live-what').textContent =
-          `${done} of ${tasks.length} tasks done, by ${c.sandboxes} agents, each in its own sandbox.`;
+          `${s.done} of ${s.tasks} tasks done, by ${c.sandboxes} agents, each in its own sandbox.`;
 
         // After a crash, of agents or of the whole process: how the agents came back.
         $('recovered').hidden = !(crashed || c.crashed > 0) || live;
         $('recovered-title').textContent =
           c.down > 0
-            ? `💥 ${count(c.down, 'agent')} down mid-turn; the other ${Math.max(0, working)} work on.`
+            ? `💥 ${count(c.down, 'agent')} down mid-turn; the other ${Math.max(0, s.working)} work on.`
             : c.crashed === 1
               ? '⚡ The crashed agent is back, where it was.'
               : c.crashed > 0
@@ -408,21 +410,22 @@
         setTimeout(poll, 500);
       }
 
+      const post = (path, body) => fetch(path, { method: 'POST', body: JSON.stringify({ run, ...body }) });
       const decide = (approve) => async () => {
         $('approve').disabled = $('reject').disabled = true;
-        await fetch('/api/decide', { method: 'POST', body: JSON.stringify({ run, id: 'approve', approve }) });
+        await post('/api/decide', { id: 'approve', approve });
         $('approve').disabled = $('reject').disabled = false;
       };
       $('approve').addEventListener('click', decide(true));
+      $('reject').addEventListener('click', decide(false));
       $('crash').addEventListener('click', async () => {
         $('crash').disabled = true;
-        await fetch('/api/crash', { method: 'POST', body: JSON.stringify({ run, count: 10 }) });
+        await post('/api/crash', { count: 10 });
       });
-      $('reject').addEventListener('click', decide(false));
       $('districts').addEventListener('change', () => begin(Number($('districts').value)));
       $('start').addEventListener('click', async () => {
         $('start').disabled = $('districts').disabled = true;
-        await fetch('/api/start', { method: 'POST', body: JSON.stringify({ run, districts }) });
+        await post('/api/start', { districts });
       });
       $('new').addEventListener('click', () => (location.search = `?run=${fresh()}&districts=${districts}`));
 

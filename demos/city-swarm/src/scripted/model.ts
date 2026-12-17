@@ -12,7 +12,7 @@ import type { AssistantMessage, Message, ToolCall, TranscriptContext } from '@ea
 import { createModels } from '@earendil-works/pi-ai/models';
 import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from '@earendil-works/pi-ai/providers/faux';
 import * as restate from '@restatedev/actors';
-import { building, DISTRICTS, type Task, taskGraph } from '../spec.ts';
+import { building, DISTRICTS, type Role, type Task, taskGraph } from '../spec.ts';
 import { trace } from '../trace.ts';
 import { filesFor, surveyFiles } from './files.ts';
 
@@ -65,6 +65,8 @@ function turn(context: TranscriptContext) {
   };
 }
 
+type Turn = ReturnType<typeof turn>;
+
 const exitOf = (result: string | undefined) => Number(/^exit (\d+)/.exec(result ?? '')?.[1] ?? 1);
 
 /** A tool call's arguments, as JSON: the form a model's tool call has. */
@@ -73,7 +75,7 @@ const json = (value: unknown) => JSON.parse(JSON.stringify(value)) as ToolCall['
 /** What a command printed, after the `exit N` line the run tool puts first. */
 const printed = (result: string | undefined) => (result ?? '').slice((result ?? '').indexOf('\n') + 1);
 
-function planner(t: ReturnType<typeof turn>): AssistantMessage {
+function planner(t: Turn): AssistantMessage {
   if (!t.last('post_tasks')) {
     const districts = Number(/^Districts: (\d+)$/m.exec(t.brief)?.[1] ?? DISTRICTS);
     const tasks = taskGraph(districts);
@@ -98,7 +100,7 @@ interface Plot {
   buildings: string[];
 }
 
-function surveyor(t: ReturnType<typeof turn>): AssistantMessage {
+function surveyor(t: Turn): AssistantMessage {
   const districts = Number(/into (\d+) districts/.exec(t.brief)?.[1] ?? DISTRICTS);
   if (t.calls.length === 0) {
     const files = surveyFiles();
@@ -225,7 +227,7 @@ function moves(plot: Survey, placements: Placement[]): ({ index: number } & Plac
 const forgets = (plot: Plot) =>
   plot.zone !== 'farmland' && plot.zone !== 'center' && createHash('sha1').update(plot.id).digest()[0]! % 12 === 0;
 
-function builder(t: ReturnType<typeof turn>): AssistantMessage {
+function builder(t: Turn): AssistantMessage {
   const fix = t.task.startsWith('fix:');
   const id = fix ? t.task.slice('fix:'.length).replace(/#\d+$/, '') : t.task.slice('district:'.length);
   const path = `districts/${id}.json`;
@@ -265,12 +267,12 @@ function builder(t: ReturnType<typeof turn>): AssistantMessage {
 }
 
 /** The placements in the district's file, as `cat` printed them. */
-function layoutIn(t: ReturnType<typeof turn>, path: string): Placement[] {
+function layoutIn(t: Turn, path: string): Placement[] {
   const shown = t.calls.find((c) => c.name === 'run' && c.args.command === `cat ${path}`);
   return (JSON.parse(printed(shown?.result)) as { placements: Placement[] }).placements;
 }
 
-function inspector(t: ReturnType<typeof turn>): AssistantMessage {
+function inspector(t: Turn): AssistantMessage {
   const id = t.task.slice('inspect:'.length);
   const ran = t.last('run');
   if (ran === undefined) {
@@ -295,7 +297,7 @@ function inspector(t: ReturnType<typeof turn>): AssistantMessage {
   return say(t.last('verdict')!.args.approve ? 'Approved.' : 'Sent back to its builder.');
 }
 
-function coder(t: ReturnType<typeof turn>): AssistantMessage {
+function coder(t: Turn): AssistantMessage {
   const files = filesFor(t.task.replace(/#\d+$/, ''));
   const paths = Object.keys(files);
   const [kind, id] = t.task.replace(/#\d+$/, '').split(':') as [string, string | undefined];
@@ -324,7 +326,7 @@ function coder(t: ReturnType<typeof turn>): AssistantMessage {
   return say(summary);
 }
 
-function reviewer(t: ReturnType<typeof turn>): AssistantMessage {
+function reviewer(t: Turn): AssistantMessage {
   const id = t.task.slice('review:'.length);
   const ran = t.last('run');
   if (ran === undefined) {
@@ -352,7 +354,7 @@ function reviewer(t: ReturnType<typeof turn>): AssistantMessage {
   return say(t.last('verdict')!.args.approve ? 'Approved.' : 'Sent back to its coder.');
 }
 
-function integrator(t: ReturnType<typeof turn>): AssistantMessage {
+function integrator(t: Turn): AssistantMessage {
   if (t.task === 'deploy') {
     const deployed = t.last('deploy');
     if (deployed === undefined) return call([['deploy', { task: t.task }]], 'Approved: publishing the game.');
@@ -370,7 +372,7 @@ function integrator(t: ReturnType<typeof turn>): AssistantMessage {
   return say(`Ready to release. ${line}`);
 }
 
-const ROLES: Record<string, (t: ReturnType<typeof turn>) => AssistantMessage> = {
+const ROLES: Record<Exclude<Role, 'person'>, (t: Turn) => AssistantMessage> = {
   planner,
   coder,
   reviewer,
@@ -391,7 +393,7 @@ export function scriptedModels() {
     const key = restate.ctx.key;
     trace('model', key, 'start', request);
     const t = turn(context);
-    const answer = ROLES[t.role]!(t);
+    const answer = ROLES[t.role as keyof typeof ROLES](t);
     // A builder's next building is a quicker thought than the rest.
     const placing = answer.content.some((c) => c.type === 'toolCall' && c.name === 'place');
     const pace = placing ? 0.5 : (PACE[t.role] ?? 1);

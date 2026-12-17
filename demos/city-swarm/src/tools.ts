@@ -1,7 +1,7 @@
 /**
- * The agents' tools. Each works in the sandbox of the agent that calls it (`sandboxFor(run, ctx.key)`). The tools that
- * finish a task send the board its result and wait for nothing: the board, in a process of its own, takes the messages
- * one at a time. Each send is keyed by `${ctx.key}:${callId}`, the same in every attempt that runs the call again, so
+ * The agents' pi tools. Each works in the sandbox of the agent that calls it, found by its key. The tools that finish
+ * a task send the board the result and wait for nothing: the board, in a process of its own, takes its messages one
+ * at a time. Each send is keyed by `${ctx.key}:${callId}`, the same in every attempt that makes the call again, so
  * Restate drops a repeat.
  */
 import { cp, mkdir } from 'node:fs/promises';
@@ -13,42 +13,28 @@ import { sandboxFor, site, volume } from './sandbox.ts';
 import { ROLES } from './spec.ts';
 import { trace } from './trace.ts';
 
-const text = (t: string) => ({ output: [{ type: 'text' as const, text: t }] });
-
 /** The board, served by another process (`board-main.ts`): named and typed here, its code not loaded. */
 export const board = restate.remote.object<typeof boardDefinition>('board');
 
-/** The invocation storage entry that holds the task the turn finished: then its end sends no `settle` (`agents.ts`). */
+/** The invocation storage entry that names the task a turn finished: its end then sends no `settle` (`agents.ts`). */
 export const FINISHED = 'finished';
 
-/** A run's id is the first part of every agent key: `<run>:<agent>`. */
+/** A run's id is the first part of every agent's key: `<run>:<agent>`. */
 export const runOf = (key: string) => key.slice(0, key.indexOf(':'));
 
-const short = (key: string) => key.slice(key.indexOf(':') + 1);
+const text = (t: string) => ({ output: [{ type: 'text' as const, text: t }] });
 
-/** The agents of districts, hundreds of them, post to the feed only the commands that fail. */
-const quiet = (key: string) => /:(district|inspect):/.test(key);
-
-function here() {
-  const ctx = restate.ctx;
-  const run = runOf(ctx.key);
-  return {
-    ctx,
-    run,
-    get box() {
-      return sandboxFor(run, ctx.key);
-    },
-  };
-}
+/** The sandbox of the agent whose tool this is. */
+const sandbox = () => sandboxFor(runOf(restate.ctx.key), restate.ctx.key);
 
 /**
- * The board, to finish `task` with: marks the turn as one that finished its task (before the send, so that a send made
- * is always marked; a retry of the call marks and sends again, and Restate drops the repeated send).
+ * The board, to send it the result that finishes `task`. The turn is marked as one that finished its task before the
+ * send, so a send made is always marked; a retry marks and sends again, and Restate drops the repeated send.
  */
-function finishing(task: string, callId: string) {
-  const { ctx, run } = here();
+function finish(task: string, callId: string) {
+  const ctx = restate.ctx;
   ctx.invocation.storage.set(FINISHED, task);
-  return ctx.send(board, run, { idempotencyKey: `${ctx.key}:${callId}` });
+  return ctx.send(board, runOf(ctx.key), { idempotencyKey: `${ctx.key}:${callId}` });
 }
 
 export const writeFile = defineTool({
@@ -57,8 +43,7 @@ export const writeFile = defineTool({
   parameters: obj({ path: str(), content: str() }),
   replay: 'safe',
   execute: async ({ path, content }) => {
-    const { ctx, box } = here();
-    await ctx.working(() => box.write(path, content));
+    await restate.ctx.working(() => sandbox().write(path, content));
     return text(`wrote ${path} (${content.split('\n').length} lines)`);
   },
 });
@@ -68,11 +53,11 @@ export const readFile = defineTool({
   description: 'Read a file in your sandbox.',
   parameters: obj({ path: str() }),
   replay: 'safe',
-  execute: async ({ path }) => {
-    const { ctx, box } = here();
-    return text(await ctx.working(() => box.read(path)));
-  },
+  execute: async ({ path }) => text(await restate.ctx.working(() => sandbox().read(path))),
 });
+
+/** The agents of districts, hundreds of them, post to the board's feed only the commands that fail. */
+const quiet = (key: string) => /:(district|inspect):/.test(key);
 
 export const runCommand = defineTool({
   name: 'run',
@@ -81,13 +66,14 @@ export const runCommand = defineTool({
     'and the output.',
   parameters: obj({ command: str() }),
   replay: 'safe',
-  execute: async ({ command }, { callId }, context) => {
-    const { ctx, run, box } = here();
-    // Work of the tool's own, kept alive in ctx.working and stopped with the turn.
-    const { code, output } = await ctx.working(() => box.exec(command, context.abortSignal));
+  execute: async ({ command }, { callId }, { abortSignal }) => {
+    const ctx = restate.ctx;
+    // Kept alive in ctx.working, and stopped with the turn.
+    const { code, output } = await ctx.working(() => sandbox().exec(command, abortSignal));
     if (code !== 0 || !quiet(ctx.key)) {
-      ctx.send(board, run, { idempotencyKey: `${ctx.key}:${callId}` }).note({
-        text: `${code === 0 ? '🧪' : '❌'} ${short(ctx.key)}: ${command.replace(/^BUILDING=\S+ /, '')} → exit ${code}`,
+      const agent = ctx.key.slice(ctx.key.indexOf(':') + 1);
+      ctx.send(board, runOf(ctx.key), { idempotencyKey: `${ctx.key}:${callId}` }).note({
+        text: `${code === 0 ? '🧪' : '❌'} ${agent}: ${command.replace(/^BUILDING=\S+ /, '')} → exit ${code}`,
       });
     }
     return text(`exit ${code}\n${output}`);
@@ -107,9 +93,9 @@ export const place = defineTool({
   parameters: obj({ district: str(), index: int(), building: str(), x: int(), y: int() }),
   replay: 'safe',
   execute: async ({ district, index, building, x, y }) => {
-    const { ctx, box } = here();
     const path = `districts/${district}.json`;
-    const placed = await ctx.working(async () => {
+    const placed = await restate.ctx.working(async () => {
+      const box = sandbox();
       const file = await box.read(path).then(
         (t) => JSON.parse(t) as { placements: unknown[] },
         () => ({ id: district, placements: [] as unknown[] }),
@@ -118,7 +104,7 @@ export const place = defineTool({
       await box.write(path, JSON.stringify(file, null, 2));
       return file.placements.filter(Boolean).length;
     });
-    trace('place', ctx.key, index, building, x, y);
+    trace('place', restate.ctx.key, index, building, x, y);
     return text(`placed the ${building} at (${x}, ${y}): ${placed} placed`);
   },
 });
@@ -131,9 +117,8 @@ export const submit = defineTool({
   parameters: obj({ task: str(), files: arr(str()), summary: str() }),
   replay: 'safe',
   execute: async ({ task, files, summary }, { callId }) => {
-    const { ctx, box } = here();
-    await ctx.working(() => box.push(files));
-    finishing(task, callId).complete({ id: task, agent: ctx.key, summary });
+    await restate.ctx.working(() => sandbox().push(files));
+    finish(task, callId).complete({ id: task, agent: restate.ctx.key, summary });
     return text(`${task}: submitted, ${files.length} files on the volume`);
   },
 });
@@ -146,10 +131,9 @@ export const verdict = defineTool({
   parameters: obj({ task: str(), approve: bool(), notes: str(), at: opt(obj({ x: int(), y: int() })) }),
   replay: 'safe',
   execute: async ({ task, approve, notes, at }, { callId }) => {
-    const { ctx } = here();
-    // For the dashboard, which marks the tile until the builder moves its building.
-    if (!approve && at) trace('reject', ctx.key, at.x, at.y);
-    finishing(task, callId).review({ id: task, agent: ctx.key, approve, notes });
+    // For the dashboard, which crosses out the tile until the builder moves its building.
+    if (!approve && at) trace('reject', restate.ctx.key, at.x, at.y);
+    finish(task, callId).review({ id: task, agent: restate.ctx.key, approve, notes });
     return text(approve ? `${task}: approved` : `${task}: changes requested`);
   },
 });
@@ -157,9 +141,10 @@ export const verdict = defineTool({
 export const postTasks = defineTool({
   name: 'post_tasks',
   description:
-    'Post tasks to the board, and finish your task. Each task names its role and the ids of the tasks it depends on; ' +
-    '`agent` sends it to the agent of an earlier task instead of a new one, `blocks` names earlier tasks that must ' +
-    'also wait for it. `files` are copied to the shared volume first, for the agents of the tasks to find.',
+    'Post tasks to the board, and finish your task. Each task names its role and the ids of the tasks it depends on ' +
+    '(a review depends first on the work it checks); `agent` sends it to the agent of an earlier task instead of a ' +
+    'new one, `blocks` names earlier tasks that must also wait for it. `files` are copied to the shared volume ' +
+    'first, for the agents of the tasks to find.',
   parameters: obj({
     task: str(),
     tasks: arr(
@@ -177,9 +162,8 @@ export const postTasks = defineTool({
   }),
   replay: 'safe',
   execute: async ({ task, tasks, files }, { callId }) => {
-    const { ctx, box } = here();
-    if (files) await ctx.working(() => box.push(files));
-    finishing(task, callId).plan({ id: task, agent: ctx.key, tasks });
+    if (files) await restate.ctx.working(() => sandbox().push(files));
+    finish(task, callId).plan({ id: task, agent: restate.ctx.key, tasks });
     return text(`posted ${tasks.length} tasks`);
   },
 });
@@ -190,13 +174,13 @@ export const deploy = defineTool({
   parameters: obj({ task: str() }),
   replay: 'safe',
   execute: async ({ task }, { callId }) => {
-    const { ctx, run } = here();
-    await ctx.working(async () => {
+    const run = runOf(restate.ctx.key);
+    await restate.ctx.working(async () => {
       await mkdir(site(run), { recursive: true });
       await cp(volume(run), site(run), { recursive: true });
     });
     const url = `http://localhost:${process.env.DASHBOARD_PORT ?? 3000}/site/${run}/`;
-    finishing(task, callId).complete({ id: task, agent: ctx.key, summary: `live at ${url}` });
+    finish(task, callId).complete({ id: task, agent: restate.ctx.key, summary: `live at ${url}` });
     return text(`live at ${url}`);
   },
 });
