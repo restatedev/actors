@@ -4,7 +4,7 @@
 import { randomUUID } from 'node:crypto';
 import type * as restate from '@restatedev/actors';
 import { database, open, withSessionWrites } from '@restatedev/actors/internal';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, expectTypeOf, it } from 'vitest';
 import { memoryStore, sqlAttempt } from './support.ts';
 
 /** An actor's state with one table, its owner's attempt, and how to start a view or a handler on it. */
@@ -166,23 +166,25 @@ describe('withSessionWrites in a view', () => {
     expect(stored(map)).toEqual(before);
   });
 
-  it('[S-47] a view that ends while its body runs: the next call fails as the attempt ended, and nothing is stored', async () => {
+  it('[S-14][S-47] a view that ends while its body runs: its next call fails as the attempt ended, and nothing is stored', async () => {
     const { map, view } = await actor();
     const before = stored(map);
     const v = view();
-    const ended = Promise.withResolvers<void>();
+    const firstRan = Promise.withResolvers<void>();
+    const goOn = Promise.withResolvers<void>();
     const result = v.end(() =>
       withSessionWrites(v.view.db, async (db) => {
         await db.execute('CREATE TABLE scratch (n INTEGER)');
-        await ended.promise;
+        firstRan.resolve();
+        await goOn.promise;
         return db.execute('INSERT INTO scratch VALUES (1)');
       }),
     );
-    // Once its first statement ran: the attempt ends (Restate's shutdown of it).
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await firstRan.promise;
+    // The attempt ends (Restate's shutdown of it) between the body's first statement and its second.
     v.abort();
-    ended.resolve();
-    await expect(result).rejects.toBeInstanceOf(Error);
+    goOn.resolve();
+    await expect(result).rejects.toThrow('the database is closed');
     expect(stored(map)).toEqual(before);
   });
 
@@ -202,7 +204,7 @@ describe('withSessionWrites in a view', () => {
       return {
         notes: await beside.values('SELECT text FROM notes'),
         tables: await beside.values(TABLES),
-        write: await beside.execute('DELETE FROM notes').catch((e: Error) => e.message),
+        write: await beside.query('DELETE FROM notes').catch((e: Error) => e.message),
         own: await v.view.db.values(TABLES),
       };
     });
@@ -213,6 +215,17 @@ describe('withSessionWrites in a view', () => {
       own: [],
     });
     expect(stored(map)).toEqual(before);
+  });
+
+  it('[S-7] a database beside the key is a reader in a view, so a write on it does not compile, and a Database in a handler', () => {
+    const v = sqlAttempt({ map: new Map(), shared: true });
+    expectTypeOf(database(v.view.db, 'framework')).toEqualTypeOf<restate.DatabaseReader>();
+    expectTypeOf(database(v.ctx.db, 'framework')).toEqualTypeOf<restate.Database>();
+    // @ts-expect-error a view's database beside the key has no execute
+    const write = () => database(v.view.db, 'framework').execute('DELETE FROM notes');
+    // @ts-expect-error nor a transaction
+    const transaction = () => database(v.view.db, 'framework').transaction(async () => {});
+    expect([typeof write, typeof transaction]).toEqual(['function', 'function']);
   });
 
   it('[S-47] in a handler, the body gets ctx.db itself, and what it writes is stored', async () => {

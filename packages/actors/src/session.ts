@@ -273,7 +273,10 @@ const DATABASE_NAME = /^[\w.-]{1,64}$/;
  * ends with the attempt. A name is 1 to 64 letters, digits, `_`, `-` or `.`.
  * In a view it reads only, as the view's `ctx.db` does.
  */
-export function database(db: Database | DatabaseReader, name: string): Database {
+export function database(db: Database, name: string): Database;
+export function database(db: DatabaseReader, name: string): DatabaseReader;
+export function database(db: Database | DatabaseReader, name: string): Database | DatabaseReader;
+export function database(db: Database | DatabaseReader, name: string): Database | DatabaseReader {
   if (!DATABASE_NAME.test(name)) throw new TerminalError(`database: ${JSON.stringify(name)} is not a database name`);
   const attempt = ATTEMPT.of(db);
   if (attempt === undefined) throw new TerminalError("database takes an actor's ctx.db");
@@ -295,7 +298,8 @@ const sessionEnded = () => Promise.reject(new Error(SESSION_ENDED));
  * steps a view applies (`apply`). Once `body` settles, it reads only, as the
  * view's `ctx.db` does: a write then fails. Once that session ends (a storage
  * error), every call of it fails with a plain `Error`, which Restate retries:
- * a new session lacks what it wrote.
+ * a new session lacks what it wrote. Once the attempt ends, a call fails as
+ * any call of the attempt then does.
  */
 export function withSessionWrites<T>(db: Database | DatabaseReader, body: (db: Database) => Promise<T>): Promise<T> {
   const session = SESSION.of(db);
@@ -449,8 +453,9 @@ export class Attempt {
     if (!this.view) return body(this.db);
     const session = this.current();
     let writing = true;
-    // Once the session it wrote in has ended, a call fails: a new session lacks what it wrote.
-    const gone = () => this.session !== session || session.retired || session.ended;
+    // Once the session it wrote in has ended, a call fails: a new session lacks what it wrote. Once the attempt has
+    // ended, a call fails as any call of the attempt then does.
+    const gone = () => !session.closed && (this.session !== session || session.retired || session.ended);
     const written = <R>(run: (tx: ConnectionTransaction) => Promise<R>) =>
       gone() ? sessionEnded() : this.call((connection) => writingInReader(connection, run));
     const db: Database = {
