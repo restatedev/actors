@@ -108,7 +108,7 @@ Restate's explicit recovery protocol. Copy the [wallet tutorial](packages/templa
 first lesson:
 
 ```sh
-npx degit restatedev/actors/packages/template#v0.18.0 wallet
+npx degit restatedev/actors/packages/template#v0.18.1 wallet
 cd wallet
 npm install
 node src/01_actor.ts

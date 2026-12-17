@@ -1,6 +1,6 @@
 {
   "name": "@restatedev/actors-linux-arm64-gnu",
-  "version": "0.18.0",
+  "version": "0.18.1",
   "description": "@restatedev/actors addon for Linux on arm64, glibc 2.35 or later: installed with @restatedev/actors, on that platform alone",
   "license": "MIT",
   "repository": {
