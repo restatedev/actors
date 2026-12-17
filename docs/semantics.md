@@ -1029,13 +1029,17 @@ requests (including non-streaming requests where the SDK passes no `signal`)
 with no unhandled rejection. Source: `packages/agents/src/opencode/host.ts`
 `bootOpenCode`; `packages/agents/src/opencode/sql.ts` `unwrapTerminal`.
 
-**T-46.** Project, global, and system config discovery, instruction and skill
-discovery, `auth.json` lookup (NUL `Global` paths), and OpenCode's
-`core/environment` system prompt block are unconditionally disabled, with no
-option to enable them, and `ses_main` is created with the fixed neutral
-location `'/'` (`SESSION_DIRECTORY`) rather than `process.cwd()`, so no planted
-host file, environment block, or process working directory enters model
-requests, credentials, or the stored session row. Source:
+**T-46.** Without `directory` (T-50), project, global, and system config
+discovery, instruction and skill discovery, `auth.json` lookup (NUL `Global`
+paths), and OpenCode's `core/environment` system prompt block are disabled,
+with no other option to enable them, and `ses_main` is created with the fixed
+neutral location `'/'` (`SESSION_DIRECTORY`) rather than `process.cwd()`, so no
+planted host file, environment block, or process working directory enters model
+requests, credentials, or the stored session row. With `directory`, the
+`core/environment` block (the working directory) and project instruction
+discovery are on: the directory's `AGENTS.md` and `CLAUDE.md`, and the
+`AGENTS.md` of a git repository the directory is in, reach the model; config
+discovery, global instructions, skills, and `auth.json` stay off. Source:
 `packages/agents/src/opencode/index.ts` `SESSION_DIRECTORY`, `ensureSession`;
 `packages/agents/src/opencode/host.ts` `discoveryOff`,
 `openCodeDatabaseLayer`, `bootOpenCode`.
@@ -1090,6 +1094,50 @@ it (T-12, T-48). Source: `packages/agents/src/pi/index.ts` `messages`,
 `toTranscript`; `packages/agents/src/opencode/index.ts` `messages`,
 `toTranscript`. Read: `@earendil-works/pi-durable@1.8.0`
 `dist/harness/context.js` `orderToolResults`, `missingResult`.
+
+### A coding agent
+
+**T-50.** With `directory` (`(ctx) => string`), `open` calls it before booting:
+the function throwing, or returning a relative path, fails `ask` before the
+model is asked (a relative path with `TerminalError("directory must be an
+absolute path: <path>")`); otherwise the path is normalized and created if
+missing. OpenCode boots with its local environment (the workerd profile's
+`EnvironmentHost` and process-spawner replacements left out), and `turn`
+ensures `ses_main` before `SessionRestart.sweep()`: it creates the session at
+the directory, or moves a session stored elsewhere there with OpenCode's
+`Session.move`, so every turn's built-in tools, a resumed turn's included, work
+in the configured directory. Reading the history (`messages`, `transcript`, in
+a handler or a view, T-49) does not call `directory`: it boots OpenCode without
+its local environment, and creates or moves nothing. Source: `packages/agents/src/opencode/index.ts`
+`opencode`, `ensureSession`, `turn`; `packages/agents/src/opencode/host.ts`
+`kept`, `discoveryOff`.
+
+**T-51.** Without `directory`, OpenCode's built-in tools are offered (`edit`,
+`glob`, `grep`, `question`, `read`, `shell`, `skill`, `subagent`, `webfetch`,
+`websearch`, `write`, `execute`), and each file or shell call fails with
+OpenCode's own error without touching the machine (`Unable to read <path>`,
+`Unable to write <path>`, `Unable to edit <path>`, `Unable to execute command:
+<command>`; `grep` and `glob`: `Search is not available on local yet.`),
+whatever location the key's session holds. Source:
+`packages/agents/src/opencode/host.ts` `kept`.
+
+**T-52.** With `directory`, a cancellation while a `shell` command runs stops
+the command and the processes it started before `ask` rejects with
+`CancelledError`, and the model is not asked again. When the attempt ends
+during a command, the command ends with the host's close, which `ask` does not
+await; the next attempt's `SessionRestart.sweep()` marks the call interrupted
+and asks the model again, and OpenCode does not run the command again; what
+the command wrote stays in the directory. A process a finished command left in
+the background keeps running after the turn; a `background: true` command ends
+with the host. Source: `packages/agents/src/opencode/index.ts` `ask`;
+`packages/agents/src/opencode/host.ts` `bootOpenCode`.
+
+**T-53.** With `directory`, the `shell` tool runs commands as the endpoint's
+user with the endpoint's environment (OpenCode's default for a local session),
+and the file tools accept absolute paths: a turn of one key reads and writes
+another key's directory and reads the endpoint's environment variables. The
+directory is where the tools start, not a boundary. Source:
+`packages/agents/src/opencode/host.ts` `kept`.
 
 ## 4. Cancellation of a turn
 
@@ -1751,6 +1799,7 @@ Reasons, one line each (`- <ids>: not unit-testable: <reason>` or
 - T-9: no real-server check: decided in the process by the integration over its framework, with no message to or from Restate of its own; the unit tests run the same code and the framework itself.
 - A-44: no real-server check: needs a cancellation that arrives while a `ctx.db` call waits on Restate, a window a real-server check cannot hit on purpose; the unit tests play Restate's acks by hand.
 - A-15, A-18, A-21, A-24, A-39, A-49: no real-server check: a framework's own behaviour in the process, at the version this document names; Restate takes no part, and the unit tests run the framework itself.
+- T-50, T-51, T-52, T-53: no real-server check: decided in the process by OpenCode's local environment over the endpoint's files and processes; Restate takes no part, and the unit tests run OpenCode itself.
 - T-43, T-45, T-46: no real-server check: decided in the process by OpenCode's SQLite adapter, teardown wrapper, and discovery-off layers with planted host files; Restate takes no part, and the unit tests run OpenCode itself.
 - C-14: no real-server check: observing OpenCode's ~100 ms streamed delta batch flush requires subscribing to OpenCode's in-process `session.text.delta` event before cancelling; the unit test runs OpenCode itself against a scripted streaming server.
 - A-42: no real-server check: needs a machine failure (state Restate acked, lost with its machine); the crash suites kill processes, not machines.
@@ -1827,10 +1876,14 @@ Reasons, one line each (`- <ids>: not unit-testable: <reason>` or
 | T-43 | `agents/test/opencode.test.ts` "preserves deterministic database TerminalError and refuses nested transactions" |  |  | decided in the process by OpenCode's SQLite adapter, teardown wrapper, and discovery-off layers with planted host files; Restate takes no part, and the unit tests run OpenCode itself. |
 | T-44 | `agents/test/opencode.test.ts` "runs a teller turn, stores history in the opencode database, and reads [] on a fresh key"; `agents/test/opencode.test.ts` "messages() does not resume a turn left claimed by a killed attempt"; `agents/test/opencode.test.ts` "[] on a key never written; after a turn, what a handler reads; nothing stored; and what booting writes"; `agents/test/opencode.test.ts` "a key that lacks OpenCode latest migration: the view runs it in its session only, and the next handler stores it"; `agents/test/opencode.test.ts` "a turn cut off by a kill in its tool: the view reads it without resuming it, asks nothing, stores nothing; the next handler resumes it" | `turns.ts` "a history read while a turn runs answers after the turn (a handler), with its answer"; `test/opencode-spans.test.ts` "a view reads the session at once while a turn waits in its model request, then in its tool, and after it" |  |  |
 | T-45 | `agents/test/opencode.test.ts` "preserves deterministic database TerminalError and refuses nested transactions"; `agents/test/opencode.test.ts` "refuses an opencode database that holds unrelated tables without hanging"; `agents/test/opencode.test.ts` "closes host and aborts non-streaming fetch when attempt ends, leaving no unhandled rejection" |  |  | decided in the process by OpenCode's SQLite adapter, teardown wrapper, and discovery-off layers with planted host files; Restate takes no part, and the unit tests run OpenCode itself. |
-| T-46 | `agents/test/opencode-machine.test.ts` "carries no planted config, instruction, skill, env var, environment block, or auth.json into model requests or credentials" |  |  | decided in the process by OpenCode's SQLite adapter, teardown wrapper, and discovery-off layers with planted host files; Restate takes no part, and the unit tests run OpenCode itself. |
+| T-46 | `agents/test/opencode-coding.test.ts` "writes, runs, edits and reads in the directory; the files stay there; the tools show as spans"; `agents/test/opencode-coding.test.ts` "what reaches the model with `directory`: the workspace's CLAUDE.md; not its opencode.json, nor any skill, nor global instructions or auth.json"; `agents/test/opencode-coding.test.ts` "a workspace inside a git repository: the repository's AGENTS.md reaches the model"; `agents/test/opencode-machine.test.ts` "carries no planted config, instruction, skill, env var, environment block, or auth.json into model requests or credentials" |  |  | decided in the process by OpenCode's SQLite adapter, teardown wrapper, and discovery-off layers with planted host files; Restate takes no part, and the unit tests run OpenCode itself. |
 | T-47 | `agents/test/opencode-spans.test.ts` "records model and tool spans under the enclosing span; what a tool opens is beside its span"; `agents/test/opencode-spans.test.ts` "observes only: a turn with SpanTracker makes the same requests, tool calls, messages, and commits as one without it"; `agents/test/opencode-spans.test.ts` "ends a retried model request span with its bounded error and opens a new span for the retry"; `agents/test/opencode-spans.test.ts` "cancellation during a %s model request ends its span as aborted"; `agents/test/opencode-spans.test.ts` "cancellation during a tool that heeds signal ends tool and step spans as aborted"; `agents/test/opencode-spans.test.ts` "attempt end during a model request leaves the open span with no end in the record"; `agents/test/opencode-spans.test.ts` "closes an untied request span when step.failed or retry.scheduled arrives before step.started"; `agents/test/opencode-spans.test.ts` "keeps step.failed when a stream emits tool.called and step.streamed before failing"; `agents/test/opencode-spans.test.ts` "disposes earlier hooks and never subscribes to events if a hook registration throws in setup" | `turns.ts` "cancelled during a model request: ends cancelled at once, the request aborted, its span ends as aborted; the next message is one request holding both"; `turns.ts` "cancelled during a tool's own work: the work stopped, ends cancelled at once, the step and tool spans end as aborted"; `turns.ts` "a model request that fails (400): the turn ends with a TerminalError naming OpenCode's outcome only, not retried; the provider's message is on the model request's span"; `test/opencode-spans.test.ts` "a turn of two tool rounds records model and tool spans side by side with no nested actions or late spans"; `test/opencode-spans.test.ts` "a failing tool ends its span with the error; a 400 model error ends its span and fails terminally"; `test/opencode-spans.test.ts` "an attempt ended mid-tool leaves attempt 1 spans open and attempt 2 resumes with a restart notice" |  |  |
 | T-48 | `agents/test/opencode.test.ts` "a turn left claimed by inv1 is resumed by inv2; each requestId reads its own answer"; `agents/test/opencode.test.ts` "a turn left by an invocation killed and never retried is resumed by the next invocation under its new call id and invocation id" | `turns.ts` "a turn left by an invocation killed mid-call, then a new message: the left turn is resumed at boot and the new message answered after it"; `turns.ts` "a turn left by an invocation killed mid-call, then a new turn whose service is killed during the resumed call: the retry deduplicates the resumed call and invokes the new turn's call distinctly" |  |  |
 | T-49 | `agents/test/opencode.test.ts` "a turn in flight, in its model request and then in its tool: the view answers at once, asks nothing, and the turn goes on unchanged"; `agents/test/opencode.test.ts` "a turn cut off by a kill in its tool: the view reads it without resuming it, asks nothing, stores nothing; the next handler resumes it"; `agents/test/pi.test.ts` "a turn inside its model request: the view answers at once with the user message, and the turn goes on unchanged"; `agents/test/pi.test.ts` "a turn inside its tool: the view answers at once with the user message and the tool call, whose result pi gives as unavailable"; `agents/test/pi.test.ts` "a turn cut off by a kill in its tool: the view reads it without resuming it, asks nothing, stores nothing; the next handler resumes it" | `test/opencode-spans.test.ts` "a view reads the session at once while a turn waits in its model request, then in its tool, and after it"; `test/pi-spans.test.ts` "a view reads the conversation at once while a turn waits in its model request, then in its tool, and after it" |  |  |
+| T-50 | `agents/test/opencode-coding.test.ts` "writes, runs, edits and reads in the directory; the files stay there; the tools show as spans"; `agents/test/opencode-coding.test.ts` "a key whose session was made without `directory` moves to the directory once it is set"; `agents/test/opencode-coding.test.ts` "a key whose directory changes moves with it; the files stay where they were written"; `agents/test/opencode-coding.test.ts` "a view reads a key with a directory, during a turn and after, without calling `directory`: nothing is created or moved"; `agents/test/opencode-coding.test.ts` "a turn cut off without `directory` and resumed once it is set runs its tools in the directory"; `agents/test/opencode-coding.test.ts` "a directory that is a symbolic link: the turns work there, and the session moves on none of them"; `agents/test/opencode-coding.test.ts` "a relative directory, or a directory function that throws, fails the turn before the model is asked" |  |  | decided in the process by OpenCode's local environment over the endpoint's files and processes; Restate takes no part, and the unit tests run OpenCode itself. |
+| T-51 | `agents/test/opencode-coding.test.ts` "offers them; read, write, edit and shell fail without touching the machine, search is unavailable"; `agents/test/opencode-coding.test.ts` "the option removed again: the built-in tools fail, as without it" |  |  | decided in the process by OpenCode's local environment over the endpoint's files and processes; Restate takes no part, and the unit tests run OpenCode itself. |
+| T-52 | `agents/test/opencode-coding.test.ts` "cancelled while a shell command runs: the command and its child are killed before the turn ends cancelled"; `agents/test/opencode-coding.test.ts` "the attempt dies while a shell command runs: the command ends with the host; the next attempt resumes the turn and does not run it again"; `agents/test/opencode-coding.test.ts` "commands that outlive the turn: a background shell command ends with the host; a child a finished command left behind runs on" |  |  | decided in the process by OpenCode's local environment over the endpoint's files and processes; Restate takes no part, and the unit tests run OpenCode itself. |
+| T-53 | `agents/test/opencode-coding.test.ts` "two keys: each key's tools default to its own directory; its shell reaches the other key's files and the endpoint's environment" |  |  | decided in the process by OpenCode's local environment over the endpoint's files and processes; Restate takes no part, and the unit tests run OpenCode itself. |
 | C-1 | `agents/test/pi.test.ts` "a rejection from pi abort during cancellation still closes the Harness and ends with CancelledError"; `agents/test/pi.test.ts` "%s during %s leaves no unhandled rejection and no pi timer running"; `agents/test/stop.test.ts` "holds the cancelled message with no reply, read through messages()" | `real-model.ts` "cancelled while the model writes a long answer: ends cancelled; a follow-up is answered"; `turns.ts` "the history holds the cancelled message with no answer, then the next turn's"; `turns.ts` "cancelled during a model request: ends cancelled at once, the request aborted, its span ends as aborted; the next message is one request holding both" |  |  |
 | C-2 | `agents/test/langgraph.test.ts` "cancellation during a model request ends cancelled and ends open spans as aborted" | `real-model.ts` "cancelled while the model writes a long answer: ends cancelled; a follow-up is answered"; `turns.ts` "the history holds the cancelled message with no answer, then the next turn's"; `turns.ts` "cancelled during a model request: ends cancelled at once, the request aborted, its span and its node's end as aborted; the next message is one request holding both" |  |  |
 | C-4 | `agents/test/pi.test.ts` "%s during %s leaves no unhandled rejection and no pi timer running"; `agents/test/tools.test.ts` "pi: the tool runs to its end, and the turn then ends with the CancelledError" | `turns.ts` "cancelled during a tool's own work: the work stopped, ends cancelled at once, the tool call's span ends as aborted" |  |  |
