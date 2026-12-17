@@ -73,25 +73,44 @@ export const ensuring = <D extends object>(db: D, ensure: Ensure): D => ENSURE.o
 /** How `db` applies schemas, if this package made it. */
 export const ensureOf = (db: object): Ensure | undefined => ENSURE.of(db);
 
-/** Apply the steps of `schemas` that `db` lacks, in one transaction, and record them. */
+/** Apply the steps of `schemas` that `db` lacks, in one transaction, and record them. A `reader` keeps them in its session. */
 export async function apply(db: Connection, schemas: readonly Schema[], { reader = false } = {}) {
   if (behind(await appliedIn(db), schemas).length === 0) return;
   // Check again in the transaction, which holds the session: an earlier call may have applied them.
-  await db.transaction(async (tx) => {
-    if (!reader) return applyIn(tx, schemas);
-    // A reader session is query-only, except while applying schemas.
-    await tx.execute('PRAGMA query_only = 0');
-    try {
-      await applyIn(tx, schemas);
-    } catch (error) {
-      if (db.isUsable()) {
-        try {
-          await tx.execute('PRAGMA query_only = 1');
-        } catch {}
+  if (reader) return writingInReader(db, (tx) => applyIn(tx, schemas));
+  await db.transaction((tx) => applyIn(tx, schemas));
+}
+
+/**
+ * `body` as one transaction of a reader's session (a view's), which is
+ * query-only: `PRAGMA query_only` is lifted for the transaction alone, and set
+ * back before it commits or as it rolls back. Calls made meanwhile wait for the
+ * transaction, so only `body` can write. A reader stores nothing: what `body`
+ * writes stays in the session, for its later reads. If the pragma cannot be set
+ * back while the session goes on, the session is closed: it never stays
+ * writable.
+ */
+export function writingInReader<T>(db: Connection, body: (tx: ConnectionTransaction) => Promise<T>): Promise<T> {
+  return db.transaction(async (tx) => {
+    const readOnly = async () => {
+      if (!db.isUsable()) return;
+      try {
+        await tx.execute('PRAGMA query_only = 1');
+      } catch (error) {
+        if (db.isUsable()) await db.close().catch(() => {});
+        throw error;
       }
+    };
+    await tx.execute('PRAGMA query_only = 0');
+    let result: T;
+    try {
+      result = await body(tx);
+    } catch (error) {
+      await readOnly().catch(() => {});
       throw error;
     }
-    if (db.isUsable()) await tx.execute('PRAGMA query_only = 1');
+    await readOnly();
+    return result;
   });
 }
 

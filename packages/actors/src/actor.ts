@@ -11,7 +11,7 @@ import { patchEndpoint } from './endpoint.ts';
 import { type AttemptDriver, quiet } from './driver.ts';
 import type { AttemptHost } from './host.ts';
 import { Link } from './link.ts';
-import { type Database, Attempt, type ActorConfig } from './session.ts';
+import { type Database, Attempt, type ActorConfig, linkedAs } from './session.ts';
 import { QUERY_HANDLER, runQuery } from './query.ts';
 
 /** Which service, handler and (if keyed) key this invocation targets. */
@@ -335,7 +335,7 @@ function readerOf(db: Database): DatabaseReader {
     values: (sql, params) => db.values(sql, params),
   };
   const ensure = ensureOf(db);
-  return Object.freeze(ensure ? ensuring(reader, ensure) : reader);
+  return Object.freeze(linkedAs(ensure ? ensuring(reader, ensure) : reader, db));
 }
 
 /** The context of a handler (or, with `view`, of a view) over `host`. Tests use it too. */
