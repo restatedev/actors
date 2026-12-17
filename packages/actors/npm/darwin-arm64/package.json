@@ -1,6 +1,6 @@
 {
   "name": "@restatedev/actors-darwin-arm64",
-  "version": "0.18.1",
+  "version": "0.19.0",
   "description": "@restatedev/actors addon for macOS on Apple silicon: installed with @restatedev/actors, on that platform alone",
   "license": "MIT",
   "repository": {
