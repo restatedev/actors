@@ -1,6 +1,6 @@
 /**
  * Chaos, for the demo: crashes a few of a run's agents mid-turn, as if their machines died, while every other agent
- * works on. A crashed turn fails its attempt with an error that asks Restate to retry it in `DOWN_MS`; the retry
+ * works on. A crashed turn fails its attempt with an error that asks Restate to retry it in a few seconds; the retry
  * resumes the agent from its database, as after a crash of the whole process: the model replies it had are not asked
  * for again, its completed tool calls do not run again, and its sandbox is where it was.
  *
@@ -12,8 +12,8 @@ import { turns } from './agents.ts';
 import { options } from './board.ts';
 import { trace } from './trace.ts';
 
-/** How long a crashed agent stays down before Restate retries it. */
-const DOWN_MS = Number(process.env.DOWN_MS ?? 6000);
+/** How long a crashed agent stays down before Restate retries it: `DOWN_MS` to twice that, so not all at once. */
+const DOWN_MS = Number(process.env.DOWN_MS ?? 8000);
 
 export const chaos = restate.actor({
   name: 'chaos',
@@ -28,8 +28,10 @@ export const chaos = restate.actor({
         );
         const crashed = working.sort(() => Math.random() - 0.5).slice(0, count);
         for (const key of crashed) {
-          trace('crash', key);
-          turns.get(key)?.(Object.assign(new Error('the agent crashed'), { retryAfter: DOWN_MS }));
+          const retryAfter = Math.round(DOWN_MS * (1 + Math.random()));
+          trace('crash', key, retryAfter);
+          // No stack: what failed is the agent's machine, not a line of its code.
+          turns.get(key)?.(Object.assign(new Error('the agent crashed'), { retryAfter, stack: '' }));
         }
         return crashed;
       },

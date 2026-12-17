@@ -4,7 +4,7 @@
  * answers as each role would. Its replies are scripted; the tools they call are real, so the files are really
  * written, the tests really run in the sandboxes, and the reviewer's verdict follows their real exit code.
  *
- * Each answer takes a moment, as a real model's would (`THINK_MS`).
+ * Each answer takes a moment, as a real model's would (`THINK_MS`; half that for a builder's next building).
  */
 import { createHash } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -143,12 +143,12 @@ function surveyor(t: ReturnType<typeof turn>): AssistantMessage {
 
 const GROUND: Record<string, string[]> = { grass: ['g', 's'], shore: ['s'], forest: ['f'], rock: ['r'] };
 
-/**
- * Where a district's buildings go: those that need ground of their own first, then the rest, each on the free tile
- * nearest the district's middle that suits it. A first try that forgets puts one of the first kind on open grass.
- */
-function layout(plot: Plot & { on: Record<string, string>; ground: string[] }, forgets: boolean) {
-  // Each builder has its own taste: the middle it builds around, and the order of tiles as near to it.
+/** A district as `node survey.js --plot` prints it: with the ground each building needs, and the ground of each tile. */
+type Survey = Plot & { on: Record<string, string>; ground: string[] };
+type Placement = { building: string; x: number; y: number };
+
+/** The district's tiles, nearest first to the middle its builder builds around: each builder has its own taste. */
+function tilesOf(plot: Survey) {
   const taste = createHash('sha1').update(`taste:${plot.id}`).digest();
   const [cx, cy] = [(plot.w - 1) / 2 + (taste[0]! % 3) - 1, (plot.h - 1) / 2 + (taste[1]! % 3) - 1];
   const tiles: { x: number; y: number; ground: string; d: number }[] = [];
@@ -157,7 +157,15 @@ function layout(plot: Plot & { on: Record<string, string>; ground: string[] }, f
       const d = Math.hypot(dx - cx, dy - cy) + ((dx * 7 + dy * 13 + taste[2]!) % 5) * 0.11;
       tiles.push({ x: plot.x + dx, y: plot.y + dy, ground: plot.ground[dy]![dx]!, d });
     }
-  tiles.sort((a, b) => a.d - b.d);
+  return tiles.sort((a, b) => a.d - b.d);
+}
+
+/**
+ * Where a district's buildings go: those that need ground of their own first, then the rest, each on the free tile
+ * nearest the district's middle that suits it. A first try that forgets puts one of the first kind on open grass.
+ */
+function layout(plot: Survey, forgets: boolean): Placement[] {
+  const tiles = tilesOf(plot);
   const used = new Set<string>();
   const order = [...plot.buildings].sort((a, b) => Number(plot.on[a] === 'grass') - Number(plot.on[b] === 'grass'));
   let forgot = false;
@@ -172,6 +180,39 @@ function layout(plot: Plot & { on: Record<string, string>; ground: string[] }, f
   });
 }
 
+/**
+ * The fix of a layout: each building on ground that does not suit it moves to the nearest free tile that does, or, with
+ * none free, trades tiles with a building of open grass that stands on one (which can stand where it was).
+ */
+function moves(plot: Survey, placements: Placement[]): ({ index: number } & Placement)[] {
+  const tiles = tilesOf(plot);
+  const at = new Map(placements.map((p, i) => [`${p.x},${p.y}`, i]));
+  const groundOf = (x: number, y: number) => plot.ground[y - plot.y]![x - plot.x]!;
+  const suits = (b: string, x: number, y: number) => GROUND[plot.on[b]!]!.includes(groundOf(x, y));
+  const steps: ({ index: number } & Placement)[] = [];
+  const move = (index: number, x: number, y: number) => {
+    const p = placements[index]!;
+    if (at.get(`${p.x},${p.y}`) === index) at.delete(`${p.x},${p.y}`);
+    placements[index] = { building: p.building, x, y };
+    at.set(`${x},${y}`, index);
+    steps.push({ index, building: p.building, x, y });
+  };
+  placements.forEach((p, i) => {
+    if (suits(p.building, p.x, p.y)) return;
+    const free = tiles.find((t) => !at.has(`${t.x},${t.y}`) && suits(p.building, t.x, t.y));
+    if (free) return move(i, free.x, free.y);
+    const trade = tiles.find((t) => {
+      const other = at.get(`${t.x},${t.y}`);
+      return other !== undefined && plot.on[placements[other]!.building] === 'grass' && suits(p.building, t.x, t.y);
+    });
+    if (trade === undefined) return;
+    const [other, from] = [at.get(`${trade.x},${trade.y}`)!, { x: p.x, y: p.y }];
+    move(i, trade.x, trade.y);
+    move(other, from.x, from.y);
+  });
+  return steps;
+}
+
 /** The districts whose builder, the first time, forgets that some buildings need ground of their own: about one in 12. */
 const forgets = (plot: Plot) =>
   plot.zone !== 'farmland' && plot.zone !== 'center' && createHash('sha1').update(plot.id).digest()[0]! % 12 === 0;
@@ -182,17 +223,28 @@ function builder(t: ReturnType<typeof turn>): AssistantMessage {
   const path = `districts/${id}.json`;
   const looked = t.calls.find((c) => c.name === 'run' && String(c.args.command).startsWith('node survey.js'));
   if (looked === undefined) {
-    return call(
-      [['run', { command: `node survey.js --plot ${id}` }]],
-      fix ? `The inspector is right. ${t.brief.split('\n').at(-1)}` : `Looking at the ground of district ${id}.`,
-    );
+    // Sent back, the builder looks at the layout it made too.
+    return fix
+      ? call(
+          [
+            ['run', { command: `node survey.js --plot ${id}` }],
+            ['run', { command: `cat ${path}` }],
+          ],
+          `The inspector is right. ${t.brief.split('\n').at(-1)}`,
+        )
+      : call([['run', { command: `node survey.js --plot ${id}` }]], `Looking at the ground of district ${id}.`);
   }
   if (exitOf(looked.result) !== 0) return say(`I cannot read the district:\n${looked.result}`);
-  const plot = JSON.parse(printed(looked.result)) as Plot & { on: Record<string, string>; ground: string[] };
+  const plot = JSON.parse(printed(looked.result)) as Survey;
   const summary = `District ${id}, ${plot.zone}: ${plot.buildings.length} buildings, each on ground that suits it.`;
-  if (!t.last('write_file')) {
-    const placements = layout(plot, !fix && forgets(plot));
-    return call([['write_file', { path, content: JSON.stringify({ id, zone: plot.zone, placements }, null, 2) }]]);
+  // One building at a time, each a tool call of its own: those that need ground of their own first.
+  const steps = fix ? moves(plot, layoutIn(t, path)) : layout(plot, forgets(plot)).map((p, index) => ({ index, ...p }));
+  const placed = t.calls.filter((c) => c.name === 'place').length;
+  if (placed < steps.length) {
+    const { index, building, x, y } = steps[placed]!;
+    const why =
+      placed === 0 && !fix ? `${steps.length} buildings: those that need ground of their own first.` : undefined;
+    return call([['place', { district: id, index, building, x, y }]], why);
   }
   // Sent back once, the builder checks its fix against the zoning rules before it submits.
   if (fix) {
@@ -202,6 +254,12 @@ function builder(t: ReturnType<typeof turn>): AssistantMessage {
   }
   if (!t.last('submit')) return call([['submit', { task: t.task, files: [path], summary }]]);
   return say(summary);
+}
+
+/** The placements in the district's file, as `cat` printed them. */
+function layoutIn(t: ReturnType<typeof turn>, path: string): Placement[] {
+  const shown = t.calls.find((c) => c.name === 'run' && c.args.command === `cat ${path}`);
+  return (JSON.parse(printed(shown?.result)) as { placements: Placement[] }).placements;
 }
 
 function inspector(t: ReturnType<typeof turn>): AssistantMessage {
@@ -220,9 +278,11 @@ function inspector(t: ReturnType<typeof turn>): AssistantMessage {
     const failure = /FAIL: (.*)/.exec(ran.result ?? '')?.[1] ?? 'the district breaks the zoning rules';
     const ground = /must stand on (\w+)/.exec(failure)?.[1];
     const move = ground ? ` Move it onto ${ground} in the district.` : '';
-    return call([
-      ['verdict', { task: t.task, approve: false, notes: `${failure[0]!.toUpperCase()}${failure.slice(1)}.${move}` }],
-    ]);
+    const [, x, y] = /at \((\d+), (\d+)\)/.exec(failure) ?? [];
+    const notes = `${failure[0]!.toUpperCase()}${failure.slice(1)}.${move}`;
+    const verdict: ToolCall['arguments'] = { task: t.task, approve: false, notes };
+    if (x !== undefined) verdict.at = { x: Number(x), y: Number(y) };
+    return call([['verdict', verdict]]);
   }
   return say(t.last('verdict')!.args.approve ? 'Approved.' : 'Sent back to its builder.');
 }
@@ -322,9 +382,11 @@ export function scriptedModels() {
     const request = createHash('sha1').update(JSON.stringify(context.messages)).digest('hex').slice(0, 12);
     const key = restate.ctx.key;
     trace('model', key, 'start', request);
-    await sleep(THINK_MS * (0.6 + Math.random() * 0.8), undefined, { signal: options?.signal });
     const t = turn(context);
     const answer = ROLES[t.role]!(t);
+    // A builder's next building is a quicker thought than the rest.
+    const placing = answer.content.some((c) => c.type === 'toolCall' && c.name === 'place');
+    await sleep(THINK_MS * (placing ? 0.5 : 1) * (0.6 + Math.random() * 0.8), undefined, { signal: options?.signal });
     trace('model', key, 'done', request);
     return answer;
   };

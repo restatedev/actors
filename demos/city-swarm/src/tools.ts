@@ -4,11 +4,12 @@
  */
 import { cp, mkdir } from 'node:fs/promises';
 import { defineTool } from '@earendil-works/pi-durable';
-import { arr, bool, obj, oneOf, opt, str } from '@earendil-works/pi-schema';
+import { arr, bool, int, obj, oneOf, opt, str } from '@earendil-works/pi-schema';
 import * as restate from '@restatedev/actors';
 import { board } from './board.ts';
 import { sandboxFor, site, volume } from './sandbox.ts';
 import { ROLES } from './spec.ts';
+import { trace } from './trace.ts';
 
 const text = (t: string) => ({ output: [{ type: 'text' as const, text: t }] });
 
@@ -75,6 +76,35 @@ export const runCommand = defineTool({
   },
 });
 
+/**
+ * A builder's step: one building on one tile of its district, written to the district's file in its sandbox. Each
+ * building is a tool call of its own, so a builder that crashes halfway keeps the buildings it placed, and its retry
+ * places the next one. The trace line is for the dashboard, which draws each building as it is placed.
+ */
+export const place = defineTool({
+  name: 'place',
+  description:
+    'Put one building of your district on a tile: sets entry `index` of the placements in districts/<district>.json ' +
+    'in your sandbox (placing an index again moves that building). Answers how many are placed.',
+  parameters: obj({ district: str(), index: int(), building: str(), x: int(), y: int() }),
+  replay: 'safe',
+  execute: async ({ district, index, building, x, y }) => {
+    const { ctx, box } = here();
+    const path = `districts/${district}.json`;
+    const placed = await ctx.working(async () => {
+      const file = await box.read(path).then(
+        (t) => JSON.parse(t) as { placements: unknown[] },
+        () => ({ id: district, placements: [] as unknown[] }),
+      );
+      file.placements[index] = { building, x, y };
+      await box.write(path, JSON.stringify(file, null, 2));
+      return file.placements.filter(Boolean).length;
+    });
+    trace('place', ctx.key, index, building, x, y);
+    return text(`placed the ${building} at (${x}, ${y}): ${placed} placed`);
+  },
+});
+
 export const submit = defineTool({
   name: 'submit',
   description:
@@ -95,11 +125,13 @@ export const verdict = defineTool({
   name: 'verdict',
   description:
     'Finish your review or inspection: approve the work, or send it back to the agent that did it, with notes that ' +
-    'say what to change.',
-  parameters: obj({ task: str(), approve: bool(), notes: str() }),
+    'say what to change and, for a district, `at`: the tile of the building to move.',
+  parameters: obj({ task: str(), approve: bool(), notes: str(), at: opt(obj({ x: int(), y: int() })) }),
   replay: 'safe',
-  execute: async ({ task, approve, notes }, { callId }) => {
+  execute: async ({ task, approve, notes, at }, { callId }) => {
     const { ctx, run } = here();
+    // For the dashboard, which marks the tile until the builder moves its building.
+    if (!approve && at) trace('reject', ctx.key, at.x, at.y);
     const options = { idempotencyKey: `${ctx.key}:${callId}` };
     return text(await ctx.rpc(board, run, options).review({ id: task, agent: ctx.key, approve, notes }));
   },

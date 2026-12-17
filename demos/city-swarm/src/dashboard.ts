@@ -6,9 +6,10 @@
  *
  *   node src/dashboard.ts          # http://localhost:3000
  *
- * RESTATE_INGRESS (default http://localhost:8080), SWARM (the swarm's address, default http://localhost:9080).
+ * RESTATE_INGRESS (default http://localhost:8080), SWARM (the swarm's address, default http://localhost:9080),
+ * RESTATE_UI (default http://localhost:9070/ui).
  */
-import { existsSync, readFileSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readFileSync, readSync, statSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { connect } from 'node:net';
 import { extname, join, normalize } from 'node:path';
@@ -19,6 +20,8 @@ import { traceFile } from './trace.ts';
 const INGRESS = process.env.RESTATE_INGRESS ?? 'http://localhost:8080';
 const SWARM = process.env.SWARM ?? 'http://localhost:9080';
 const PORT = Number(process.env.DASHBOARD_PORT ?? 3000);
+// Where the game links an agent's invocation: Restate's UI.
+const RESTATE_UI = process.env.RESTATE_UI ?? 'http://localhost:9070/ui';
 // The city, and the details: the task board, the counters and what happened.
 const PAGES: Record<string, URL> = {
   '/': new URL('../public/index.html', import.meta.url),
@@ -42,7 +45,7 @@ async function ingress(path: string, body?: unknown): Promise<unknown> {
     headers: body == null ? {} : { 'content-type': 'application/json' },
     body: body == null ? undefined : JSON.stringify(body),
     // The board's view runs in the swarm's process: if it dies mid-request, Restate holds the call.
-    signal: AbortSignal.timeout(2_000),
+    signal: AbortSignal.timeout(4_000),
   });
   if (!response.ok) throw new Error(`${path}: ${response.status} ${await response.text()}`);
   return response.json();
@@ -60,64 +63,153 @@ function swarmUp(): Promise<boolean> {
 }
 
 /** How long a district shows that its crashed agent is back. */
-const BACK_MS = 3000;
+const BACK_MS = 5000;
+
+/** What the trace tells of a run so far: read a piece at a time, as the swarm appends to it. */
+interface Traced {
+  read: number;
+  rest: string;
+  c: {
+    requests: number;
+    repeated: number;
+    repeatedCompleted: number;
+    retries: number;
+    startedTwice: number;
+    sandboxes: number;
+  };
+  crashes: { crashed: number; back: number };
+  started: Set<string>;
+  completed: Set<string>;
+  answered: Map<string, string>;
+  invocations: Map<string, Set<string>>;
+  /** Each agent's latest invocation and its attempt. */
+  latest: Map<string, { id: string; attempt: number }>;
+  /** The agents crashed and not retried yet, each with when Restate retries it. */
+  down: Map<string, number>;
+  back: Map<string, number>;
+  /** Each district's buildings as its builder placed them, by index, and the tiles its inspector sent back. */
+  sites: Map<string, { placed: Map<number, [string, number, number]>; bad: Set<string> }>;
+}
+
+const runs = new Map<string, Traced>();
 
 /**
  * The run's counters, from the trace the swarm writes: model requests (and how many a crash made us send again,
  * and how many completed ones were sent again: always none), the attempts of each task, the sandboxes made, and the
- * agents crashed on purpose ([`chaos.ts`](./chaos.ts)): those still down, and those just back.
+ * agents crashed on purpose ([`chaos.ts`](./chaos.ts)): those still down, and those just back. And what the game
+ * draws on each district: the buildings placed so far, the tiles sent back, the latest invocation of each agent.
  *
  * A request is completed once its agent goes on to its next request: pi stores a reply before it goes on. A reply
  * that came back the moment the process was killed, before pi stored it, was cut off like any other.
  */
 function traced(run: string) {
-  const prefix = `${run}:`;
-  const started = new Set<string>();
-  const completed = new Set<string>();
-  const answered = new Map<string, string>();
-  const invocations = new Map<string, Set<string>>();
-  const c = { requests: 0, repeated: 0, repeatedCompleted: 0, retries: 0, startedTwice: 0, sandboxes: 0 };
-  // An agent crashed on purpose is down until its next attempt starts.
-  const down = new Map<string, number>();
-  const back = new Map<string, number>();
-  const crashes = { crashed: 0, back: 0 };
   const file = traceFile(run);
-  if (!existsSync(file)) return { counters: { ...c, ...crashes, down: 0 }, down: [], back: [] };
-  for (const line of readFileSync(file, 'utf8').split('\n')) {
-    // `<time> <kind> <agent key> ...`: model start|done <request>, attempt <task> <invocation> <n>, sandbox, crash.
-    const [time, kind, ...f] = line.split(' ');
-    if (kind === 'crash' && f[0]?.startsWith(prefix)) {
-      crashes.crashed++;
-      down.set(f[0], Number(time));
-      continue;
-    }
-    if (kind === 'attempt' && f[0] && down.delete(f[0])) {
-      crashes.back++;
-      back.set(f[0], Number(time));
-    }
-    if (kind === 'model' && f[0]?.startsWith(prefix)) {
-      const id = `${f[0]} ${f[2]}`;
-      if (f[1] === 'start') {
-        const before = answered.get(f[0]);
-        if (before !== undefined && before !== id) completed.add(before);
-        answered.delete(f[0]);
-        c.requests++;
-        if (started.has(id)) c.repeated++;
-        if (completed.has(id)) c.repeatedCompleted++;
-        started.add(id);
-      } else answered.set(f[0], id);
-    } else if (kind === 'attempt' && f[0]?.startsWith(prefix)) {
-      const task = `${f[0]} ${f[1]}`;
-      invocations.set(task, (invocations.get(task) ?? new Set()).add(f[2]!));
-      if (Number(f[3]) > 1) c.retries++;
-    } else if (kind === 'sandbox' && f[0]?.startsWith(prefix)) c.sandboxes++;
+  let t = runs.get(run);
+  const size = existsSync(file) ? statSync(file).size : 0;
+  if (t === undefined || size < t.read) {
+    t = {
+      read: 0,
+      rest: '',
+      c: { requests: 0, repeated: 0, repeatedCompleted: 0, retries: 0, startedTwice: 0, sandboxes: 0 },
+      crashes: { crashed: 0, back: 0 },
+      started: new Set(),
+      completed: new Set(),
+      answered: new Map(),
+      invocations: new Map(),
+      latest: new Map(),
+      down: new Map(),
+      back: new Map(),
+      sites: new Map(),
+    };
+    runs.set(run, t);
   }
-  c.startedTwice = [...invocations.values()].filter((s) => s.size > 1).length;
+  if (size > t.read) {
+    const chunk = Buffer.alloc(size - t.read);
+    const fd = openSync(file, 'r');
+    try {
+      readSync(fd, chunk, 0, chunk.length, t.read);
+    } finally {
+      closeSync(fd);
+    }
+    t.read = size;
+    const lines = (t.rest + chunk.toString('utf8')).split('\n');
+    t.rest = lines.pop()!;
+    for (const line of lines) take(t, run, line);
+  }
+  const { c, crashes } = t;
+  c.startedTwice = [...t.invocations.values()].filter((s) => s.size > 1).length;
   return {
-    counters: { ...c, ...crashes, down: down.size },
-    down: [...down.keys()],
-    back: [...back].filter(([, at]) => Date.now() - at < BACK_MS).map(([key]) => key),
+    counters: { ...c, ...crashes, down: t.down.size },
+    down: [...t.down.keys()],
+    retries: t.down,
+    back: [...t.back].filter(([, at]) => Date.now() - at < BACK_MS).map(([key]) => key),
+    latest: t.latest,
+    sites: t.sites,
   };
+}
+
+/** One line of the trace: `<time> <kind> <agent key> ...`. */
+function take(t: Traced, run: string, line: string) {
+  const [time, kind, key, ...f] = line.split(' ');
+  if (key === undefined || !key.startsWith(`${run}:`)) return;
+  const { c } = t;
+  const site = (d: string) => {
+    let s = t.sites.get(d);
+    if (s === undefined) t.sites.set(d, (s = { placed: new Map(), bad: new Set() }));
+    return s;
+  };
+  switch (kind) {
+    case 'crash':
+      // crash <retry after, ms>
+      t.crashes.crashed++;
+      t.down.set(key, Number(time) + Number(f[0] ?? 0));
+      break;
+    case 'attempt': {
+      // attempt <task> <invocation> <n>
+      if (t.down.delete(key)) {
+        t.crashes.back++;
+        t.back.set(key, Number(time));
+      }
+      const task = `${key} ${f[0]}`;
+      t.invocations.set(task, (t.invocations.get(task) ?? new Set()).add(f[1]!));
+      t.latest.set(key, { id: f[1]!, attempt: Number(f[2]) });
+      if (Number(f[2]) > 1) c.retries++;
+      break;
+    }
+    case 'model': {
+      // model start|done <request>
+      const id = `${key} ${f[1]}`;
+      if (f[0] === 'start') {
+        const before = t.answered.get(key);
+        if (before !== undefined && before !== id) t.completed.add(before);
+        t.answered.delete(key);
+        c.requests++;
+        if (t.started.has(id)) c.repeated++;
+        if (t.completed.has(id)) c.repeatedCompleted++;
+        t.started.add(id);
+      } else t.answered.set(key, id);
+      break;
+    }
+    case 'sandbox':
+      c.sandboxes++;
+      break;
+    case 'place': {
+      // place <index> <building> <x> <y>, by a district's builder: a building placed again has moved.
+      const d = /:district:(d\d+)$/.exec(key)?.[1];
+      if (d === undefined) break;
+      const s = site(d);
+      const before = s.placed.get(Number(f[0]));
+      if (before) s.bad.delete(`${before[1]},${before[2]}`);
+      s.placed.set(Number(f[0]), [f[1]!, Number(f[2]), Number(f[3])]);
+      break;
+    }
+    case 'reject': {
+      // reject <x> <y>, by a district's inspector: the tile of the building to move.
+      const d = /:inspect:(d\d+)$/.exec(key)?.[1];
+      if (d !== undefined) site(d).bad.add(`${f[0]},${f[1]}`);
+      break;
+    }
+  }
 }
 
 /** The most agents seen working at once in each run, while this process has watched it. */
@@ -162,25 +254,45 @@ async function manifest(run: string) {
       .map((t) => /^fix:(d\d+)/.exec(t.id)![1]),
   );
   // A district whose builder or inspector was crashed: down until Restate retries it, then back for a moment.
-  const { down, back } = traced(run);
-  const of = (keys: string[]) => new Set(keys.map((key) => /:(?:district|inspect):(d\d+)$/.exec(key)?.[1]));
+  const { down, back, latest, sites, retries } = traced(run);
+  const of = (keys: string[]) => new Map(keys.map((key) => [/:(?:district|inspect):(d\d+)$/.exec(key)?.[1], key]));
   const [crashed, returned] = [of(down), of(back)];
   const districts: string[] = [];
   const status: Record<string, string> = {};
+  // What the game draws on each district under way: the buildings placed so far (by index), the tiles its inspector
+  // sent back, and the agent at work, with its latest invocation, for the Restate UI.
+  const site: Record<string, unknown> = {};
   for (const t of board.tasks) {
     if (!t.id.startsWith('district:')) continue;
     const d = t.id.slice('district:'.length);
-    if (by.get(`inspect:${d}`)?.status === 'done') districts.push(d);
-    else if (crashed.has(d)) status[d] = 'crashed';
+    if (by.get(`inspect:${d}`)?.status === 'done') {
+      districts.push(d);
+      continue;
+    }
+    if (crashed.has(d)) status[d] = 'crashed';
     else if (returned.has(d)) status[d] = 'back';
     else if (fixing.has(d)) status[d] = 'fixing';
     else if (by.get(`inspect:${d}`)?.status === 'running') status[d] = 'inspecting';
     else if (t.status === 'running') status[d] = 'building';
+    else continue;
+    const key =
+      crashed.get(d) ??
+      returned.get(d) ??
+      (status[d] === 'inspecting' ? `${run}:inspect:${d}` : `${run}:district:${d}`);
+    const placed = sites.get(d)?.placed ?? new Map();
+    site[d] = {
+      agent: key.includes(':inspect:') ? 'inspector' : 'builder',
+      placed: [...placed.keys()].sort((a, b) => a - b).map((i) => placed.get(i)),
+      bad: [...(sites.get(d)?.bad ?? [])].map((xy) => xy.split(',').map(Number)),
+      invocation: latest.get(key)?.id,
+      attempt: latest.get(key)?.attempt,
+      retry: retries.get(key),
+    };
   }
   const plots = join(volume(run), 'plots.json');
   if (existsSync(plots)) {
     const { n, seed } = JSON.parse(readFileSync(plots, 'utf8')) as { n: number; seed: number };
-    Object.assign(manifest, { surveyed: { n, seed }, districts, status });
+    Object.assign(manifest, { surveyed: { n, seed }, districts, status, sites: site, ui: RESTATE_UI, now: Date.now() });
     if (districts.length > 0 || Object.keys(status).length > 0) manifest.land = { n, seed };
   }
   return manifest;

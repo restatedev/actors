@@ -12,7 +12,7 @@ import { board, options, type TaskMessage } from './board.ts';
 import type { Role } from './spec.ts';
 import { sandboxFor } from './sandbox.ts';
 import { scriptedModels } from './scripted/model.ts';
-import { deploy, postTasks, readFile, runCommand, submit, verdict, writeFile } from './tools.ts';
+import { deploy, place, postTasks, readFile, runCommand, submit, verdict, writeFile } from './tools.ts';
 import { trace } from './trace.ts';
 
 /**
@@ -157,11 +157,11 @@ export const surveyor = agentActor(
 export const builder = agentActor(
   'builder',
   agent(
-    'You lay out one district of a city-builder game. Look at its ground with node survey.js --plot <id>, put each ' +
-      'of its buildings on a tile of the ground it stands on, write districts/<id>.json as { id, zone, placements: ' +
-      '[{ building, x, y }] }, and submit it. When an inspector sends notes, fix the layout, check it with node ' +
-      'inspect.js <id>, and submit the fix task.',
-    [runCommand, writeFile, submit],
+    'You lay out one district of a city-builder game. Look at its ground with node survey.js --plot <id>, then put ' +
+      'its buildings one at a time with place, each on a tile of the ground it stands on, and submit ' +
+      'districts/<id>.json. When an inspector sends notes, move the building they name with place, check the ' +
+      'district with node inspect.js <id>, and submit the fix task.',
+    [runCommand, place, submit],
   ),
 );
 

@@ -34,12 +34,25 @@
         color: #fff;
         font-weight: 600;
       }
-      canvas {
-        display: block;
+      #row {
         flex: 1;
         min-height: 0;
+        display: flex;
+      }
+      #box {
+        flex: 1;
+        min-width: 0;
+        position: relative;
+      }
+      #map {
+        position: absolute;
+        inset: 0;
         width: 100%;
+        height: 100%;
         object-fit: contain;
+      }
+      body.stage #map {
+        cursor: pointer;
       }
       #bar {
         display: flex;
@@ -104,11 +117,170 @@
           background: #232733;
         }
       }
+      /* The close-up: one district, its agent at work, and what it is doing. */
+      #close {
+        width: 300px;
+        flex: none;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        padding: 6px 14px 6px 12px;
+        overflow: hidden;
+      }
+      #close[hidden] {
+        display: none;
+      }
+      #close h2 {
+        margin: 0;
+        white-space: nowrap;
+        display: flex;
+        align-items: baseline;
+        gap: 8px;
+        font-size: 17px;
+        font-weight: 650;
+      }
+      #close h2 small {
+        font-size: 12px;
+        font-weight: 500;
+        color: #9aa1b2;
+        background: #232733;
+        border-radius: 5px;
+        padding: 2px 7px;
+      }
+      #close h2 .pin {
+        margin-left: auto;
+        font-size: 11px;
+        font-weight: 500;
+        color: #6c7386;
+      }
+      #zoom {
+        width: 100%;
+        aspect-ratio: 1;
+        border-radius: 10px;
+        background: #0e1015;
+      }
+      #steps {
+        display: flex;
+        gap: 6px;
+        min-height: 36px;
+      }
+      .st {
+        position: relative;
+        width: 36px;
+        height: 36px;
+        border-radius: 8px;
+        background: #232733;
+        display: grid;
+        place-items: center;
+        font-size: 19px;
+        opacity: 0.3;
+      }
+      .st.done {
+        opacity: 1;
+      }
+      .st.done::after {
+        content: '✓';
+        position: absolute;
+        right: -4px;
+        bottom: -4px;
+        width: 15px;
+        height: 15px;
+        border-radius: 50%;
+        background: #3ccf8e;
+        color: #06281a;
+        font: 700 10px/15px system-ui;
+        text-align: center;
+      }
+      .st.next {
+        opacity: 1;
+        box-shadow: inset 0 0 0 2px #f5b142;
+        animation: busy 1.2s ease-in-out infinite;
+      }
+      .st.bad {
+        box-shadow: inset 0 0 0 2px #ff4d5e;
+      }
+      .st.bad::after {
+        content: '✖';
+        background: #ff4d5e;
+        color: #fff;
+      }
+      #doing {
+        min-height: 58px;
+        font-size: 15px;
+        line-height: 1.4;
+      }
+      #doing.down {
+        color: #ff8f99;
+      }
+      #doing.back {
+        color: #7fe3b4;
+      }
+      #attempt {
+        font:
+          12px/1.4 ui-monospace,
+          monospace;
+        color: #8a91a3;
+        min-height: 17px;
+      }
+      #attempt b {
+        color: #ffb86b;
+        font-weight: 600;
+      }
+      #restate {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        padding: 8px 10px;
+        border-radius: 8px;
+        background: #26304a;
+        color: #cfe0ff;
+        font-weight: 600;
+        text-decoration: none;
+      }
+      #restate:hover {
+        background: #31406a;
+      }
+      #restate.off {
+        visibility: hidden;
+      }
+      #legend {
+        margin: auto 0 0;
+        padding: 10px 0 0;
+        list-style: none;
+        border-top: 1px solid #262a35;
+        color: #9aa1b2;
+        font-size: 12.5px;
+        line-height: 1.75;
+      }
+      #legend span {
+        display: inline-block;
+        width: 24px;
+        text-align: center;
+      }
     </style>
   </head>
   <body>
     <div id="hud"></div>
-    <canvas id="map"></canvas>
+    <div id="row">
+      <div id="box"><canvas id="map"></canvas></div>
+      <aside id="close" hidden>
+        <h2><span id="title"></span><small id="zone"></small><span class="pin" id="pin"></span></h2>
+        <canvas id="zoom"></canvas>
+        <div id="steps"></div>
+        <div id="doing"></div>
+        <div id="attempt"></div>
+        <a id="restate" class="off" target="_blank" rel="noopener">Its invocation in Restate ↗</a>
+        <ul id="legend">
+          <li><span>👷</span>a builder places its buildings, a tool call each</li>
+          <li><span>🕵️</span>an inspector checks the zoning rules</li>
+          <li><span style="color: #ff4d5e; font-weight: 800">✖</span>a building it sends back to move</li>
+          <li><span>😵</span>a crashed agent, which Restate retries</li>
+          <li><span>⚡</span>back, where it left off</li>
+          <li><span>👆</span>click a district to follow it</li>
+        </ul>
+      </aside>
+    </div>
     <div id="bar"></div>
     <script type="module">
       import { newCity, newLand, place, tick, TERRAIN, RESOURCES } from './engine.js';
@@ -131,41 +303,44 @@
         gold: '🪙',
         prestige: '⭐',
       };
-      // How a district under way shows on the land: amber while it is built, blue while it is inspected, red while its
-      // builder fixes what the inspector sent back. A district not started yet is dimmed.
-      // A district whose agent crashed is dark until the agent is back, then green for a moment.
-      const STATUS = {
-        building: [245, 177, 66],
-        inspecting: [76, 141, 255],
-        fixing: [255, 93, 108],
-        back: [60, 207, 142],
-      };
-      // On the dashboard's stage (`?stage&districts=N`), each of those plots also shows its agent at work.
-      const AGENT = { building: '🔨', inspecting: '🔍', fixing: '🔧', crashed: '💥', back: '⚡' };
       const query = new URLSearchParams(location.search);
       const STAGE = query.has('stage');
       if (STAGE) document.body.classList.add('stage');
+      const $ = (id) => document.getElementById(id);
 
-      const canvas = document.getElementById('map');
+      const canvas = $('map');
       const g = canvas.getContext('2d');
+      const zoom = $('zoom');
+      const z = zoom.getContext('2d');
       const dpr = Math.max(1, Math.round(devicePixelRatio || 1));
       const known = new Map();
 
       // Two cities: a small one that builds itself with each building as it is approved, then the land, once its
-      // districts are under way, with each district's buildings where its builder put them. On the stage, the land
-      // from the start: bare, then split into districts once surveyed.
+      // districts are under way. On the stage, the land from the start: bare, then split into districts once surveyed.
       let city = newCity();
       let T = 34;
       let land = null;
-      let status = {};
+      let ui = null;
+      let clock = 0;
       const districts = new Set();
       const settled = new Map();
       let first = true;
       let ground;
 
+      // What each district under way is going through, from the manifest: `status` (building, inspecting, fixing,
+      // crashed, back) and its site: the agent at work, the buildings placed so far, the tiles sent back.
+      let status = {};
+      let sites = {};
+      // What the page animates: each agent where it walks, each building since it was placed.
+      const agents = new Map();
+      const placedAt = new Map();
+      const lastPlaced = new Map();
+      const crashedAt = new Map();
+      const leaving = [];
+
       // The tile size that fills the canvas's box, and no less than 12.
       const fit = (w, h) => {
-        const box = canvas.getBoundingClientRect();
+        const box = $('box').getBoundingClientRect();
         return Math.max(12, Math.floor(Math.min(box.width / w, box.height / h)));
       };
       if (STAGE && Number(query.get('districts')) > 0) {
@@ -173,6 +348,23 @@
         land.plots = null;
         city = land;
         T = fit(city.w, city.h);
+      }
+
+      function tile(o, x, y, S) {
+        const t = city.terrain[y][x];
+        o.fillStyle = TERRAIN[t];
+        o.fillRect(x * S, y * S, S, S);
+        if (t === 'forest') {
+          o.fillStyle = '#1f4420';
+          o.beginPath();
+          o.arc(x * S + S * 0.35, y * S + S * 0.45, S * 0.22, 0, 7);
+          o.arc(x * S + S * 0.68, y * S + S * 0.62, S * 0.18, 0, 7);
+          o.fill();
+        }
+        if (t === 'rock') {
+          o.fillStyle = '#5f5c55';
+          o.fillRect(x * S + S * 0.2, y * S + S * 0.5, S * 0.35, S * 0.25);
+        }
       }
 
       function size() {
@@ -185,23 +377,7 @@
         ground.height = canvas.height;
         const o = ground.getContext('2d');
         o.scale(dpr, dpr);
-        for (let y = 0; y < city.h; y++)
-          for (let x = 0; x < city.w; x++) {
-            const t = city.terrain[y][x];
-            o.fillStyle = TERRAIN[t];
-            o.fillRect(x * T, y * T, T, T);
-            if (t === 'forest') {
-              o.fillStyle = '#1f4420';
-              o.beginPath();
-              o.arc(x * T + T * 0.35, y * T + T * 0.45, T * 0.22, 0, 7);
-              o.arc(x * T + T * 0.68, y * T + T * 0.62, T * 0.18, 0, 7);
-              o.fill();
-            }
-            if (t === 'rock') {
-              o.fillStyle = '#5f5c55';
-              o.fillRect(x * T + T * 0.2, y * T + T * 0.5, T * 0.35, T * 0.25);
-            }
-          }
+        for (let y = 0; y < city.h; y++) for (let x = 0; x < city.w; x++) tile(o, x, y, T);
         o.strokeStyle = 'rgba(0,0,0,0.08)';
         for (let x = 0; x <= city.w; x++) o.strokeRect(x * T, 0, 0, city.h * T);
         for (let y = 0; y <= city.h; y++) o.strokeRect(0, y * T, city.w * T, 0);
@@ -220,7 +396,10 @@
         return known.get(id).b;
       }
 
+      let refreshing = false;
       async function refresh() {
+        if (refreshing) return;
+        refreshing = true;
         try {
           const manifest = await (await fetch(`manifest.json?t=${Date.now()}`)).json();
           for (const id of manifest.buildings) await building(id, manifest.version);
@@ -231,13 +410,39 @@
           }
           if (land && !land.plots && (manifest.land || manifest.surveyed)) {
             land.plots = (await (await fetch('plots.json')).json()).plots;
+            if (STAGE) {
+              $('close').hidden = false;
+              T = fit(city.w, city.h);
+            }
             size();
           }
+          ui = manifest.ui ?? null;
+          clock = (manifest.now ?? Date.now()) - Date.now();
+          const now = performance.now();
+          const before = status;
           status = manifest.status ?? {};
+          sites = manifest.sites ?? {};
+          for (const [id, site] of Object.entries(sites)) {
+            site.placed.forEach((p, i) => {
+              if (!p) return;
+              const key = `${id}:${i}`;
+              const was = placedAt.get(key);
+              // A building new on its tile, placed or moved: it pops up, and the builder walks to it.
+              if (!was || was.x !== p[1] || was.y !== p[2]) {
+                placedAt.set(key, { x: p[1], y: p[2], at: now });
+                lastPlaced.set(id, { x: p[1], y: p[2] });
+              }
+              if (!known.has(p[0])) building(p[0]);
+            });
+            if (status[id] === 'crashed' && before[id] !== 'crashed') crashedAt.set(id, now);
+          }
           for (const id of land?.plots ? (manifest.districts ?? []) : []) {
             if (districts.has(id)) continue;
             districts.add(id);
-            if (!first) settled.set(id, performance.now());
+            if (!first) settled.set(id, now);
+            const a = agents.get(id);
+            if (a) leaving.push({ x: a.x, y: a.y, at: now });
+            agents.delete(id);
             const { placements } = await (await fetch(`districts/${id}.json`)).json();
             for (const p of placements)
               city.placed.push({ id: p.building, b: await building(p.building), x: p.x, y: p.y, at: city.ticks });
@@ -246,7 +451,7 @@
           const kinds =
             manifest.kinds ?? (manifest.all ?? [...known.keys()]).map((id) => ({ id, name: id, icon: '◻︎' }));
           const work = manifest.work ?? {};
-          document.getElementById('bar').innerHTML = kinds
+          $('bar').innerHTML = kinds
             .map(({ id, name, icon }) => {
               const k = known.get(id);
               const busy = work[id] === 'fix' ? 'fix' : work[id] ? 'busy' : '';
@@ -254,7 +459,10 @@
               return `<span class="b ${Date.now() - k.arrived < 2400 ? 'new' : ''}">${k.b.icon} ${k.b.name}</span>`;
             })
             .join('');
-        } catch {}
+        } catch {
+        } finally {
+          refreshing = false;
+        }
       }
 
       // The small city plays itself: it builds what it can afford, newest kinds of building first.
@@ -269,7 +477,324 @@
         }
       }
 
+      // A building on its tile: solid once its district is approved; while it is built, see-through, in scaffolding.
+      function drawBuilding(o, b, x, y, S, { pending = false, grow = 1, icons = true, small = false } = {}) {
+        const s = S * 0.86 * grow;
+        const cx = x * S + S / 2;
+        const cy = y * S + S / 2;
+        o.globalAlpha = pending ? 0.82 : 1;
+        o.fillStyle = b.color;
+        o.beginPath();
+        o.roundRect(cx - s / 2, cy - s / 2, s, s, small ? 6 : Math.max(2, S * 0.12));
+        o.fill();
+        if (pending) {
+          o.setLineDash([Math.max(2, S * 0.16), Math.max(2, S * 0.1)]);
+          o.strokeStyle = 'rgba(255,255,255,0.95)';
+          o.lineWidth = Math.max(1, S * 0.06);
+          o.stroke();
+          o.setLineDash([]);
+        }
+        if (icons) {
+          o.globalAlpha = pending ? 0.9 : 1;
+          emoji(o, b.icon, cx, cy + 1, s * 0.62);
+        }
+        o.globalAlpha = 1;
+      }
+
+      // Emoji drawn once into a canvas of their own, then copied: drawing text is slow, and hundreds of agents are a lot.
+      const sprites = new Map();
+      function emoji(o, ch, x, y, px) {
+        const size = Math.max(8, Math.ceil((px * dpr) / 6) * 6);
+        let c = sprites.get(ch + size);
+        if (!c) {
+          c = document.createElement('canvas');
+          c.width = c.height = Math.ceil(size * 1.3);
+          const e = c.getContext('2d');
+          e.font = `${size}px serif`;
+          e.textAlign = 'center';
+          e.textBaseline = 'middle';
+          e.fillText(ch, c.width / 2, c.height / 2 + size * 0.05);
+          sprites.set(ch + size, c);
+        }
+        o.drawImage(c, x - px * 0.65, y - px * 0.65, px * 1.3, px * 1.3);
+      }
+
+      const easeOut = (t) => 1 + 2.2 * Math.pow(t - 1, 3) + 1.2 * Math.pow(t - 1, 2);
+      const plotOf = (id) => land?.plots?.find((p) => p.id === id);
+      const middle = (p) => ({ x: p.x + (p.w - 1) / 2, y: p.y + (p.h - 1) / 2 });
+
+      /**
+       * Where each district's agent walks: in from the edge of its plot, then a builder to the building it placed last
+       * (or, sent back, to the one to move), an inspector from building to building. A crashed one stays put.
+       */
+      function walk(now, dt) {
+        for (const [id, site] of Object.entries(sites)) {
+          const p = plotOf(id);
+          if (!p) continue;
+          let a = agents.get(id);
+          if (!a || a.kind !== site.agent) {
+            a = { kind: site.agent, x: p.x + (p.w - 1) / 2, y: p.y + p.h - 0.2, phase: Math.random() * 6 };
+            agents.set(id, a);
+          }
+          if (status[id] === 'crashed') continue;
+          const placed = site.placed.filter(Boolean);
+          let to = middle(p);
+          if (a.kind === 'inspector' && placed.length > 0) {
+            const [, x, y] = placed[Math.floor((now + a.phase * 400) / 700) % placed.length];
+            to = { x, y };
+          } else if (status[id] === 'fixing' && site.bad.length > 0) to = { x: site.bad[0][0], y: site.bad[0][1] };
+          else if (a.kind === 'builder' && lastPlaced.has(id)) to = lastPlaced.get(id);
+          const k = Math.min(1, dt * 7);
+          a.x += (to.x - a.x) * k;
+          a.y += (to.y - a.y) * k;
+          a.moving = Math.hypot(to.x - a.x, to.y - a.y) > 0.08;
+        }
+        for (const id of agents.keys()) if (!sites[id]) agents.delete(id);
+      }
+
+      function drawAgent(o, id, S, now, zoomed, detail) {
+        const a = agents.get(id);
+        if (!a) return;
+        const s = status[id];
+        // It stands at the corner of the tile it works on, so that what it built shows.
+        const A = zoomed ? S * 0.8 : Math.max(S * 1.3, 17);
+        const px = (a.x + 0.92) * S;
+        const py = (a.y + 0.62) * S;
+        const bob = s === 'crashed' ? 0 : Math.sin(now / (a.moving ? 70 : 150) + a.phase) * A * 0.07;
+        if (detail) {
+          o.fillStyle = 'rgba(0,0,0,0.38)';
+          o.beginPath();
+          o.ellipse(px, py + A * 0.45, A * 0.3, A * 0.09, 0, 0, 7);
+          o.fill();
+        }
+        if (s === 'crashed') {
+          o.globalAlpha = 0.9;
+          emoji(o, '😵', px, py, A);
+          o.globalAlpha = 1;
+          // The moment it crashed: a burst.
+          const t = (now - (crashedAt.get(id) ?? -1e9)) / 1400;
+          if (t < 1) {
+            o.globalAlpha = 1 - t;
+            emoji(o, '💥', px, py, A * (1.2 + t * 1.4));
+            o.globalAlpha = 1;
+          }
+          return;
+        }
+        emoji(o, a.kind === 'inspector' ? '🕵️' : '👷', px, py - A * 0.05 + bob, A);
+        // What it works with: a hammer (a wrench to fix) that swings, or a magnifier. Too small to see, it is left out.
+        if (detail) {
+          o.save();
+          o.translate(px + A * 0.44, py + A * 0.08 + bob);
+          if (a.kind !== 'inspector') o.rotate(Math.sin(now / 105 + a.phase) * 0.75 - 0.35);
+          emoji(o, a.kind === 'inspector' ? '🔍' : s === 'fixing' ? '🔧' : '🔨', 0, 0, A * 0.55);
+          o.restore();
+        }
+        if (s === 'back') {
+          o.globalAlpha = 0.6 + 0.4 * Math.sin(now / 90);
+          emoji(o, '⚡', px - A * 0.45, py - A * 0.45, A * 0.7);
+          o.globalAlpha = 1;
+        }
+      }
+
+      /** A district under way: its fence, the buildings placed so far, the tiles sent back, and its agent. */
+      function drawSite(o, p, S, now, zoomed, icons, detail = true) {
+        const s = status[p.id];
+        const site = sites[p.id];
+        const line = Math.max(1.5, S * 0.07);
+        if (s === 'crashed') {
+          o.fillStyle = 'rgba(10,10,16,0.42)';
+          o.fillRect(p.x * S, p.y * S, p.w * S, p.h * S);
+        }
+        o.setLineDash([Math.max(3, S * 0.3), Math.max(2, S * 0.2)]);
+        o.strokeStyle = s === 'crashed' ? '#ff4d5e' : 'rgba(255,236,190,0.75)';
+        o.lineWidth = s === 'crashed' ? line * 1.4 : line;
+        o.strokeRect(p.x * S + line / 2, p.y * S + line / 2, p.w * S - line, p.h * S - line);
+        o.setLineDash([]);
+        if (!site) return;
+        site.placed.forEach((q, i) => {
+          if (!q) return;
+          const b = known.get(q[0])?.b;
+          if (!b) return;
+          const at = placedAt.get(`${p.id}:${i}`)?.at ?? -1e9;
+          drawBuilding(o, b, q[1], q[2], S, { pending: true, grow: easeOut(Math.min(1, (now - at) / 380)), icons });
+          // Just placed: a puff of dust.
+          const t = (now - at) / 600;
+          if (t < 1) {
+            o.strokeStyle = `rgba(255,240,200,${0.8 * (1 - t)})`;
+            o.lineWidth = Math.max(1, S * 0.06);
+            o.beginPath();
+            o.arc((q[1] + 0.5) * S, (q[2] + 0.5) * S, S * (0.5 + t * 0.6), 0, 7);
+            o.stroke();
+          }
+        });
+        // A building the inspector sent back: crossed out until its builder moves it.
+        for (const [x, y] of site.bad) {
+          const k = 0.75 + 0.25 * Math.sin(now / 160);
+          o.strokeStyle = `rgba(255,77,94,${k})`;
+          o.lineWidth = Math.max(2, S * 0.13);
+          o.lineCap = 'round';
+          const m = S * 0.18;
+          o.beginPath();
+          o.moveTo(x * S + m, y * S + m);
+          o.lineTo((x + 1) * S - m, (y + 1) * S - m);
+          o.moveTo((x + 1) * S - m, y * S + m);
+          o.lineTo(x * S + m, (y + 1) * S - m);
+          o.stroke();
+          o.lineCap = 'butt';
+        }
+        drawAgent(o, p.id, S, now, zoomed, detail);
+      }
+
+      // Which district the close-up follows: one a person clicked, else one whose agent crashed (the one with the most
+      // buildings placed), else one just sent back, else one just started, each until a moment after it is approved.
+      let follow = null;
+      function choose(now) {
+        if (!land?.plots) return;
+        if (follow && districts.has(follow.id)) {
+          follow.done ??= now;
+          if (now - follow.done < 3500) return;
+          follow = null;
+        }
+        // Between its builder and its inspector, a district has no agent for a moment.
+        if (follow && !follow.pinned) {
+          if (sites[follow.id]) follow.gone = undefined;
+          else if (now - (follow.gone ??= now) > 2500) follow = null;
+        }
+        const placed = (id) => sites[id].placed.filter(Boolean).length;
+        const ids = Object.keys(sites);
+        const crashed = ids.filter((id) => status[id] === 'crashed');
+        if (crashed.length > 0 && !follow?.pinned && !follow?.crash) {
+          crashed.sort((a, b) => placed(b) - placed(a));
+          follow = { id: crashed[0], crash: true };
+        }
+        // Next, a district just sent back, if there is one: its building crossed out, and its builder moving it.
+        if (!follow) {
+          const sent = ids.find((id) => status[id] === 'fixing' && sites[id].bad.length > 0);
+          const fresh = ids.filter((id) => status[id] === 'building').sort((a, b) => placed(a) - placed(b));
+          if (sent ?? fresh[0]) follow = { id: sent ?? fresh[0] };
+        }
+      }
+
+      canvas.addEventListener('click', (e) => {
+        if (!land?.plots) return;
+        const r = canvas.getBoundingClientRect();
+        const k = Math.min(r.width / (city.w * T), r.height / (city.h * T));
+        const x = (e.clientX - r.left - (r.width - city.w * T * k) / 2) / (T * k);
+        const y = (e.clientY - r.top - (r.height - city.h * T * k) / 2) / (T * k);
+        const p = land.plots.find((q) => x >= q.x && x < q.x + q.w && y >= q.y && y < q.y + q.h);
+        if (p) follow = { id: p.id, pinned: true, done: undefined };
+      });
+
+      let lastText = '';
+      function closeUp(now) {
+        if (!STAGE || !land?.plots) return;
+        const p = follow && plotOf(follow.id);
+        const w = zoom.clientWidth;
+        if (zoom.width !== w * dpr || zoom.height !== w * dpr) [zoom.width, zoom.height] = [w * dpr, w * dpr];
+        z.setTransform(1, 0, 0, 1, 0, 0);
+        z.fillStyle = '#0e1015';
+        z.fillRect(0, 0, zoom.width, zoom.height);
+        if (!p) {
+          setText('', '', '', 'The close-up follows a builder once the districts start.', '', '', null, '');
+          return;
+        }
+        // The district, with a tile of its neighbors around it.
+        const x0 = Math.max(0, Math.min(city.w - p.w - 2, p.x - 1));
+        const y0 = Math.max(0, Math.min(city.h - p.h - 2, p.y - 1));
+        const n = p.w + 2;
+        const S = w / n;
+        z.setTransform(dpr, 0, 0, dpr, -x0 * S * dpr, -y0 * S * dpr);
+        for (let y = y0; y < y0 + n; y++) for (let x = x0; x < x0 + n; x++) tile(z, x, y, S);
+        for (const q of city.placed)
+          if (q.x >= x0 && q.x < x0 + n && q.y >= y0 && q.y < y0 + n) drawBuilding(z, q.b, q.x, q.y, S);
+        z.strokeStyle = 'rgba(0,0,0,0.45)';
+        z.lineWidth = 1.5;
+        for (const q of land.plots) {
+          if (q.x + q.w < x0 || q.x > x0 + n || q.y + q.h < y0 || q.y > y0 + n) continue;
+          z.strokeRect(q.x * S, q.y * S, q.w * S, q.h * S);
+          if (status[q.id] !== undefined) drawSite(z, q, S, now, true, true);
+          else if (!districts.has(q.id)) {
+            z.fillStyle = 'rgba(12,14,19,0.45)';
+            z.fillRect(q.x * S, q.y * S, q.w * S, q.h * S);
+          }
+        }
+        // What its agent is doing, in words.
+        const s = status[p.id];
+        const site = sites[p.id];
+        const total = p.buildings?.length ?? 0;
+        const placed = site ? site.placed.filter(Boolean).length : 0;
+        const who = site?.agent === 'inspector' ? 'inspector' : 'builder';
+        let doing = '';
+        let tone = '';
+        if (districts.has(p.id)) doing = `✅ Approved: ${total} buildings, each on ground that suits it.`;
+        else if (s === 'crashed') {
+          const left = Math.ceil((site.retry - (Date.now() + clock)) / 1000);
+          doing = `😵 Its ${who} crashed. ${left > 0 ? `Restate retries it in ${left} s.` : 'Restate retries it now.'}`;
+          tone = 'down';
+        } else if (s === 'back')
+          [doing, tone] = [
+            who === 'builder' && placed > 0 && placed < total
+              ? `⚡ Back on attempt ${site.attempt}: the ${placed} placed are kept, it goes on with building ${placed + 1}.`
+              : `⚡ Back on attempt ${site.attempt}, where it left off.`,
+            'back',
+          ];
+        else if (s === 'inspecting') doing = '🕵️ The inspector checks each building against the zoning rules.';
+        else if (s === 'fixing')
+          doing =
+            site.bad.length > 0
+              ? '🔧 Sent back: its builder moves the building the inspector crossed out.'
+              : '🔧 Its builder checks the fix against the zoning rules.';
+        else if (s === 'building')
+          doing =
+            placed === 0
+              ? '👷 Its builder surveys the ground.'
+              : placed < total
+                ? `👷 Its builder places building ${placed + 1} of ${total}.`
+                : '👷 Its builder submits the district.';
+        else doing = '⏳ It waits for the buildings it uses to be reviewed.';
+        // Its buildings, those placed first (kept through a crash), then the next, then the rest.
+        const icon = (id) => known.get(id)?.b.icon ?? '◻︎';
+        const rest = [...(p.buildings ?? [])];
+        const bad = new Set((site?.bad ?? []).map(([x, y]) => `${x},${y}`));
+        let steps = '';
+        if (districts.has(p.id)) steps = rest.map((id) => `<span class="st done">${icon(id)}</span>`).join('');
+        else {
+          for (const q of site?.placed ?? []) {
+            if (!q) continue;
+            rest.splice(rest.indexOf(q[0]), 1);
+            steps += `<span class="st done ${bad.has(`${q[1]},${q[2]}`) ? 'bad' : ''}">${icon(q[0])}</span>`;
+          }
+          const next = s === 'building' || s === 'back' ? 0 : -1;
+          steps += rest.map((id, i) => `<span class="st ${i === next ? 'next' : ''}">${icon(id)}</span>`).join('');
+        }
+        const attempt = site?.attempt
+          ? `${who} · attempt ${site.attempt > 1 ? `<b>${site.attempt}</b>` : 1} · ${site.invocation.slice(0, 14)}…`
+          : '';
+        const link = site?.invocation && ui ? `${ui}/invocations/${site.invocation}` : null;
+        const pin = follow.pinned ? '📌 picked' : 'following';
+        setText(`District ${p.id.slice(1)}`, p.zone ?? '', pin, doing, tone, attempt, link, steps);
+      }
+
+      function setText(title, zone, pin, doing, tone, attempt, link, steps) {
+        const text = [title, zone, pin, doing, tone, attempt, link, steps].join('|');
+        if (text === lastText) return;
+        lastText = text;
+        $('title').textContent = title;
+        $('zone').textContent = zone;
+        $('zone').hidden = !zone;
+        $('pin').textContent = pin;
+        $('doing').textContent = doing;
+        $('doing').className = tone;
+        $('attempt').innerHTML = attempt;
+        $('steps').innerHTML = steps;
+        $('restate').classList.toggle('off', !link);
+        if (link) $('restate').href = link;
+      }
+
+      let then = performance.now();
       function draw(now) {
+        const dt = Math.min(0.1, (now - then) / 1000);
+        then = now;
         g.drawImage(ground, 0, 0, city.w * T, city.h * T);
         if (!land) {
           g.strokeStyle = '#5b8fcc';
@@ -284,80 +809,71 @@
             }
         }
         // Icons once a tile is big enough on screen to read them.
-        const icons = canvas.clientWidth / city.w >= 14;
+        const shown = T * Math.min(canvas.clientWidth / (city.w * T), canvas.clientHeight / (city.h * T));
+        const icons = shown >= 14;
         for (const p of city.placed) {
-          const age = Math.min(1, (city.ticks - p.at) / 3 + 0.35);
-          const s = T * 0.86 * age;
-          const cx = p.x * T + T / 2;
-          const cy = p.y * T + T / 2;
+          const grow = Math.min(1, (city.ticks - p.at) / 3 + 0.35);
           if (!land) {
+            const s = T * 0.86 * grow;
             g.fillStyle = 'rgba(0,0,0,0.25)';
             g.beginPath();
-            g.roundRect(cx - s / 2 + 2, cy - s / 2 + 3, s, s, 6);
+            g.roundRect(p.x * T + T / 2 - s / 2 + 2, p.y * T + T / 2 - s / 2 + 3, s, s, 6);
             g.fill();
           }
-          g.fillStyle = p.b.color;
-          g.beginPath();
-          g.roundRect(cx - s / 2, cy - s / 2, s, s, land ? 2 : 6);
-          g.fill();
-          if (icons || !land) {
-            g.font = `${Math.round(s * 0.62)}px serif`;
-            g.textAlign = 'center';
-            g.textBaseline = 'middle';
-            g.fillText(p.b.icon, cx, cy + 1);
-          }
+          drawBuilding(g, p.b, p.x, p.y, T, { grow, icons: icons || !land, small: !land });
         }
         if (land?.plots) {
-          const pulse = 0.5 + 0.5 * Math.sin(now / 260);
-          const scale = canvas.clientWidth / (city.w * T);
+          walk(now, dt);
+          choose(now);
           for (const p of land.plots) {
-            const s = status[p.id];
-            if (s === undefined) {
-              if (districts.has(p.id)) {
-                // Just approved: a green glow that fades.
-                const age = (now - (settled.get(p.id) ?? -1e9)) / 1600;
-                if (age < 1) {
-                  g.strokeStyle = `rgba(60,207,142,${1 - age})`;
-                  g.lineWidth = 3;
-                  g.strokeRect(p.x * T + 1.5, p.y * T + 1.5, p.w * T - 3, p.h * T - 3);
-                }
-                continue;
+            if (status[p.id] !== undefined) continue;
+            if (districts.has(p.id)) {
+              // Just approved: a green glow that fades.
+              const age = (now - (settled.get(p.id) ?? -1e9)) / 1600;
+              if (age < 1) {
+                g.strokeStyle = `rgba(60,207,142,${1 - age})`;
+                g.lineWidth = 3;
+                g.strokeRect(p.x * T + 1.5, p.y * T + 1.5, p.w * T - 3, p.h * T - 3);
               }
-              g.fillStyle = 'rgba(12,14,19,0.45)';
-              g.fillRect(p.x * T, p.y * T, p.w * T, p.h * T);
               continue;
             }
-            if (s === 'crashed') {
-              g.fillStyle = 'rgba(8,8,12,0.78)';
-              g.fillRect(p.x * T, p.y * T, p.w * T, p.h * T);
-              g.strokeStyle = '#ff3b4d';
-              g.lineWidth = 3;
-              g.strokeRect(p.x * T + 1.5, p.y * T + 1.5, p.w * T - 3, p.h * T - 3);
-            } else {
-              const [r, gr, b] = STATUS[s] ?? STATUS.building;
-              g.fillStyle = `rgba(${r},${gr},${b},${0.22 + 0.2 * pulse})`;
-              g.fillRect(p.x * T, p.y * T, p.w * T, p.h * T);
-              g.strokeStyle = `rgb(${r},${gr},${b})`;
-              g.lineWidth = s === 'back' ? 3 : 2;
-              g.strokeRect(p.x * T + 1, p.y * T + 1, p.w * T - 2, p.h * T - 2);
-            }
-            if (STAGE && Math.min(p.w, p.h) * T * scale >= 40) {
-              g.font = `${Math.round(Math.min(p.w, p.h) * T * 0.46)}px serif`;
-              g.textAlign = 'center';
-              g.textBaseline = 'middle';
-              g.fillText(AGENT[s] ?? '', (p.x + p.w / 2) * T, (p.y + p.h / 2) * T + 1);
-            }
+            g.fillStyle = 'rgba(12,14,19,0.45)';
+            g.fillRect(p.x * T, p.y * T, p.w * T, p.h * T);
           }
+          // The sites, then their agents over them: an agent is bigger than a tile.
+          for (const p of land.plots) if (status[p.id] !== undefined) drawSite(g, p, T, now, false, icons, shown >= 9);
+          // An approved district's agent leaves with a tick.
+          for (let i = leaving.length - 1; i >= 0; i--) {
+            const t = (now - leaving[i].at) / 1400;
+            if (t >= 1) {
+              leaving.splice(i, 1);
+              continue;
+            }
+            g.globalAlpha = 1 - t;
+            emoji(g, '✅', (leaving[i].x + 0.92) * T, (leaving[i].y + 0.5 - t * 0.8) * T, Math.max(T * 1.2, 16));
+            g.globalAlpha = 1;
+          }
+          // The district in the close-up.
+          const f = follow && plotOf(follow.id);
+          if (STAGE && f) {
+            g.strokeStyle = '#ffffff';
+            g.lineWidth = 2.5;
+            g.shadowColor = 'rgba(255,255,255,0.9)';
+            g.shadowBlur = 8;
+            g.strokeRect(f.x * T - 1, f.y * T - 1, f.w * T + 2, f.h * T + 2);
+            g.shadowBlur = 0;
+          }
+          closeUp(now);
         }
         requestAnimationFrame(draw);
       }
 
       function hud() {
         if (STAGE) return;
-        const counts = land
+        const counts = land?.plots
           ? `<span>🏙️ <b>${city.placed.length}</b> buildings</span><span>🗺️ <b>${districts.size}</b> of ${land.plots.length} districts</span>`
           : `<span>🏙️ <b>${city.placed.length}</b> buildings</span>`;
-        document.getElementById('hud').innerHTML =
+        $('hud').innerHTML =
           counts +
           RESOURCES.filter((r) => city.stock[r] > 0)
             .map((r) => `<span>${ICON[r]} <b>${Math.floor(city.stock[r]).toLocaleString('en')}</b></span>`)
@@ -366,7 +882,7 @@
 
       size();
       refresh();
-      setInterval(refresh, 1500);
+      setInterval(refresh, STAGE ? 700 : 1500);
       setInterval(() => {
         tick(city);
         hud();

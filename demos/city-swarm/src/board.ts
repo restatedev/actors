@@ -41,6 +41,7 @@ interface Row {
   brief: string | null;
   status: 'waiting' | 'running' | 'person' | 'done' | 'failed';
   rounds: number;
+  seq: number;
 }
 
 type Tx = restate.Transaction;
@@ -71,11 +72,40 @@ async function add(tx: Tx, run: string, tasks: Task[]) {
   }
 }
 
-/** Starts every waiting task whose dependencies are done: a send to its agent that commits with the change. */
-async function startReady(tx: Tx, run: string) {
-  const done = new Set((await tx.query<{ id: string }>(`SELECT id FROM tasks WHERE status = 'done'`)).map((r) => r.id));
-  for (const t of await tx.query<Row>(`SELECT * FROM tasks WHERE status = 'waiting' ORDER BY seq`)) {
-    if (!(JSON.parse(t.deps) as string[]).every((d) => done.has(d))) continue;
+/**
+ * Starts every waiting task whose dependencies are done: a send to its agent that commits with the change. Of all the
+ * waiting tasks, or, given `changed` (tasks just done), of those that wait on one of them: with thousands of tasks, a
+ * call that finishes one task reads the few that can have become ready, not every task.
+ */
+async function startReady(tx: Tx, run: string, changed?: string[]) {
+  let found: Row[];
+  if (changed === undefined) found = await tx.query<Row>(`SELECT * FROM tasks WHERE status = 'waiting'`);
+  else {
+    const byId = new Map<string, Row>();
+    for (const id of changed) {
+      const rows = await tx.query<Row>(
+        `SELECT * FROM tasks WHERE status = 'waiting' AND (id = ? OR instr(deps, ?) > 0)`,
+        [id, JSON.stringify(id)],
+      );
+      for (const row of rows) byId.set(row.id, row);
+    }
+    found = [...byId.values()];
+  }
+  // Which of their dependencies are done, a few hundred at a time.
+  const deps = new Map(found.map((t) => [t.id, JSON.parse(t.deps) as string[]]));
+  const all = [...new Set([...deps.values()].flat())];
+  const done = new Set<string>();
+  for (let i = 0; i < all.length; i += 500) {
+    const part = all.slice(i, i + 500);
+    const marks = part.map(() => '?').join(', ');
+    for (const r of await tx.query<{ id: string }>(
+      `SELECT id FROM tasks WHERE status = 'done' AND id IN (${marks})`,
+      part,
+    ))
+      done.add(r.id);
+  }
+  const ready = found.filter((t) => deps.get(t.id)!.every((d) => done.has(d))).sort((a, b) => a.seq - b.seq);
+  for (const t of ready) {
     if (t.role === 'person') {
       await tx.execute(`UPDATE tasks SET status = 'person', started = ? WHERE id = ?`, [Date.now(), t.id]);
       await event(tx, `🙋 ${t.title}: waiting for a person`);
@@ -111,6 +141,7 @@ export const board = restate.actor({
        agent TEXT NOT NULL, brief TEXT, status TEXT NOT NULL, result TEXT, rounds INTEGER NOT NULL DEFAULT 0,
        seq INTEGER NOT NULL, started INTEGER, finished INTEGER)`,
     'CREATE TABLE events (at INTEGER NOT NULL, text TEXT NOT NULL)',
+    'CREATE INDEX tasks_by_status ON tasks (status)',
   ],
   handlers: {
     /** A new run: one task, the plan, for a planner, with how many districts to settle. */
@@ -148,7 +179,7 @@ export const board = restate.actor({
           if (t === undefined) return 'already settled';
           await finish(tx, t, 'done', summary);
           await event(tx, `✅ ${t.title}`);
-          await startReady(tx, ctx.key);
+          await startReady(tx, ctx.key, [id]);
           return 'done';
         }),
     },
@@ -166,6 +197,7 @@ export const board = restate.actor({
         ctx.db.transaction(async (tx) => {
           const t = await running(tx, id, agent);
           if (t === undefined) return 'already settled';
+          let fix: string | undefined;
           if (approve) {
             await finish(tx, t, 'done', notes);
             await event(tx, `✅ ${t.title}: approved`);
@@ -173,7 +205,7 @@ export const board = restate.actor({
             const deps = JSON.parse(t.deps) as string[];
             const work = (await tx.get<Row>('SELECT * FROM tasks WHERE id = ?', [deps[0]!]))!;
             const rounds = t.rounds + 1;
-            const fix = `fix:${work.id.slice(work.id.indexOf(':') + 1)}#${rounds}`;
+            fix = `fix:${work.id.slice(work.id.indexOf(':') + 1)}#${rounds}`;
             await add(tx, ctx.key, [
               {
                 id: fix,
@@ -192,7 +224,7 @@ export const board = restate.actor({
             ]);
             await event(tx, `🔁 ${t.title}: changes requested. ${notes}`);
           }
-          await startReady(tx, ctx.key);
+          await startReady(tx, ctx.key, [fix ?? id]);
           return approve ? 'approved' : 'changes requested';
         }),
     },
@@ -206,7 +238,7 @@ export const board = restate.actor({
           if (t?.status !== 'person') return 'nothing to decide';
           await finish(tx, t, approve ? 'done' : 'failed', approve ? 'approved' : 'rejected');
           await event(tx, approve ? `👍 ${t.title}: approved` : `👎 ${t.title}: rejected`);
-          await startReady(tx, ctx.key);
+          await startReady(tx, ctx.key, [id]);
           return approve ? 'approved' : 'rejected';
         }),
     },
