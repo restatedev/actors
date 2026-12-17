@@ -59,25 +59,42 @@ function swarmUp(): Promise<boolean> {
   });
 }
 
+/** How long a district shows that its crashed agent is back. */
+const BACK_MS = 3000;
+
 /**
  * The run's counters, from the trace the swarm writes: model requests (and how many a crash made us send again,
- * and how many completed ones were sent again: always none), the attempts of each task, the sandboxes made.
+ * and how many completed ones were sent again: always none), the attempts of each task, the sandboxes made, and the
+ * agents crashed on purpose ([`chaos.ts`](./chaos.ts)): those still down, and those just back.
  *
  * A request is completed once its agent goes on to its next request: pi stores a reply before it goes on. A reply
  * that came back the moment the process was killed, before pi stored it, was cut off like any other.
  */
-function counters(run: string) {
+function traced(run: string) {
   const prefix = `${run}:`;
   const started = new Set<string>();
   const completed = new Set<string>();
   const answered = new Map<string, string>();
   const invocations = new Map<string, Set<string>>();
   const c = { requests: 0, repeated: 0, repeatedCompleted: 0, retries: 0, startedTwice: 0, sandboxes: 0 };
+  // An agent crashed on purpose is down until its next attempt starts.
+  const down = new Map<string, number>();
+  const back = new Map<string, number>();
+  const crashes = { crashed: 0, back: 0 };
   const file = traceFile(run);
-  if (!existsSync(file)) return c;
+  if (!existsSync(file)) return { counters: { ...c, ...crashes, down: 0 }, down: [], back: [] };
   for (const line of readFileSync(file, 'utf8').split('\n')) {
-    // `<time> <kind> <agent key> ...`: model start|done <request>, attempt <task> <invocation> <n>, sandbox.
-    const [, kind, ...f] = line.split(' ');
+    // `<time> <kind> <agent key> ...`: model start|done <request>, attempt <task> <invocation> <n>, sandbox, crash.
+    const [time, kind, ...f] = line.split(' ');
+    if (kind === 'crash' && f[0]?.startsWith(prefix)) {
+      crashes.crashed++;
+      down.set(f[0], Number(time));
+      continue;
+    }
+    if (kind === 'attempt' && f[0] && down.delete(f[0])) {
+      crashes.back++;
+      back.set(f[0], Number(time));
+    }
     if (kind === 'model' && f[0]?.startsWith(prefix)) {
       const id = `${f[0]} ${f[2]}`;
       if (f[1] === 'start') {
@@ -96,7 +113,11 @@ function counters(run: string) {
     } else if (kind === 'sandbox' && f[0]?.startsWith(prefix)) c.sandboxes++;
   }
   c.startedTwice = [...invocations.values()].filter((s) => s.size > 1).length;
-  return c;
+  return {
+    counters: { ...c, ...crashes, down: down.size },
+    down: [...down.keys()],
+    back: [...back].filter(([, at]) => Date.now() - at < BACK_MS).map(([key]) => key),
+  };
 }
 
 /** The most agents seen working at once in each run, while this process has watched it. */
@@ -104,11 +125,11 @@ const peaks = new Map<string, number>();
 
 async function state(run: string) {
   // While the swarm's process is down nothing can answer the view: the page keeps what it showed last.
-  if (!(await swarmUp())) return { run, up: false, counters: counters(run), peak: peaks.get(run) ?? 0 };
+  if (!(await swarmUp())) return { run, up: false, counters: traced(run).counters, peak: peaks.get(run) ?? 0 };
   const board = (await ingress(`board/${run}/state`)) as Board;
   const working = board.tasks.filter((t) => t.status === 'running').length;
   peaks.set(run, Math.max(peaks.get(run) ?? 0, working));
-  return { run, up: true, board, counters: counters(run), peak: peaks.get(run) };
+  return { run, up: true, board, counters: traced(run).counters, peak: peaks.get(run) };
 }
 
 /**
@@ -140,12 +161,18 @@ async function manifest(run: string) {
       .filter((t) => t.status === 'running' && /^fix:d\d+#/.test(t.id))
       .map((t) => /^fix:(d\d+)/.exec(t.id)![1]),
   );
+  // A district whose builder or inspector was crashed: down until Restate retries it, then back for a moment.
+  const { down, back } = traced(run);
+  const of = (keys: string[]) => new Set(keys.map((key) => /:(?:district|inspect):(d\d+)$/.exec(key)?.[1]));
+  const [crashed, returned] = [of(down), of(back)];
   const districts: string[] = [];
   const status: Record<string, string> = {};
   for (const t of board.tasks) {
     if (!t.id.startsWith('district:')) continue;
     const d = t.id.slice('district:'.length);
     if (by.get(`inspect:${d}`)?.status === 'done') districts.push(d);
+    else if (crashed.has(d)) status[d] = 'crashed';
+    else if (returned.has(d)) status[d] = 'back';
     else if (fixing.has(d)) status[d] = 'fixing';
     else if (by.get(`inspect:${d}`)?.status === 'running') status[d] = 'inspecting';
     else if (t.status === 'running') status[d] = 'building';
@@ -206,6 +233,9 @@ createServer(async (req, res) => {
     else if (req.method === 'POST' && url.pathname === '/api/start') {
       const { run, districts } = await body(req);
       answer = await ingress(`board/${run}/start`, { districts: Number(districts ?? DISTRICTS) });
+    } else if (req.method === 'POST' && url.pathname === '/api/crash') {
+      const { run, count } = await body(req);
+      answer = await ingress(`chaos/${run}/crash`, { count: Number(count ?? 10) });
     } else if (req.method === 'POST' && url.pathname === '/api/decide') {
       const { run, id, approve } = await body(req);
       answer = await ingress(`board/${run}/decide`, { id, approve });

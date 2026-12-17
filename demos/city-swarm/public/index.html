@@ -2,7 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <title>Swarm City</title>
+    <title>SwarmCity2000</title>
     <style>
       :root {
         --bg: #0f1116;
@@ -70,6 +70,12 @@
       }
       #settled {
         color: var(--done);
+      }
+      #down {
+        color: var(--failed);
+      }
+      #crash {
+        background: #c4314b;
       }
       .right {
         display: flex;
@@ -235,14 +241,16 @@
   <body>
     <header>
       <div>
-        <h1>Swarm City</h1>
+        <h1>SwarmCity2000</h1>
         <div class="sub">a task board on Restate and its agents build a city</div>
       </div>
       <div class="stats">
         <div class="stat"><b id="agents">0</b><span>agents at work</span></div>
         <div class="stat"><b id="settled">0</b><span id="of">districts settled</span></div>
+        <div class="stat" id="downstat" hidden><b id="down">0</b><span>down</span></div>
       </div>
       <div class="right">
+        <button id="crash" disabled>💥 Crash 10 agents</button>
         <span class="pill" id="swarm"><i></i><span id="swarm-text">swarm up</span></span>
         <a id="details" href="/board">Details</a>
         <button class="ghost" id="new">New run</button>
@@ -273,7 +281,7 @@
       </div>
 
       <div class="card" id="ask" hidden>
-        <h2>🙋 Release Swarm City?</h2>
+        <h2>🙋 Release SwarmCity2000?</h2>
         <p id="ask-what"></p>
         <div class="row">
           <button id="approve">Approve the release</button>
@@ -282,7 +290,7 @@
       </div>
 
       <div class="card" id="live" hidden>
-        <h2>🚀 Swarm City is live</h2>
+        <h2>🚀 SwarmCity2000 is live</h2>
         <p id="live-what"></p>
         <div class="row">
           <a id="open" target="_blank"><button>Open the game ↗</button></a>
@@ -290,7 +298,7 @@
       </div>
 
       <div id="recovered" hidden>
-        ⚡ <b>Back up: every agent picked up where it was.</b>
+        <b id="recovered-title"></b>
         <div id="recovered-what"></div>
       </div>
     </main>
@@ -344,7 +352,13 @@
         const tasks = s.board.tasks;
         const by = new Map(tasks.map((t) => [t.id, t]));
         $('intro').hidden = tasks.length > 0;
-        $('agents').textContent = tasks.filter((t) => t.status === 'running').length;
+        // An agent crashed on purpose is down until Restate retries it: not at work.
+        const working = tasks.filter((t) => t.status === 'running').length - c.down;
+        $('agents').textContent = Math.max(0, working);
+        $('down').textContent = c.down;
+        $('downstat').hidden = c.down === 0;
+        const districtAgents = tasks.filter((t) => t.status === 'running' && /^(district|inspect|fix):d\d/.test(t.id));
+        $('crash').disabled = districtAgents.length - c.down < 1;
         $('settled').textContent = tasks.filter((t) => t.id.startsWith('inspect:') && t.status === 'done').length;
 
         $('phase').textContent = phase(tasks, by);
@@ -367,8 +381,16 @@
         $('live-what').textContent =
           `${done} of ${tasks.length} tasks done, by ${c.sandboxes} agents, each in its own sandbox.`;
 
-        $('recovered').hidden = !crashed || live;
+        // After a crash, of agents or of the whole process: how the agents came back.
+        $('recovered').hidden = !(crashed || c.crashed > 0) || live;
+        $('recovered-title').textContent =
+          c.down > 0
+            ? `💥 ${c.down} agents down mid-turn; the other ${Math.max(0, working)} work on.`
+            : c.crashed > 0
+              ? `⚡ All ${c.crashed} crashed agents are back, each where it was.`
+              : '⚡ Back up: every agent picked up where it was.';
         $('recovered-what').textContent =
+          (c.crashed > 0 ? `${c.back} of ${c.crashed} back · ` : '') +
           `${c.startedTwice} tasks started twice · ${c.repeatedCompleted} completed model requests sent again`;
       }
 
@@ -386,6 +408,10 @@
         $('approve').disabled = $('reject').disabled = false;
       };
       $('approve').addEventListener('click', decide(true));
+      $('crash').addEventListener('click', async () => {
+        $('crash').disabled = true;
+        await fetch('/api/crash', { method: 'POST', body: JSON.stringify({ run, count: 10 }) });
+      });
       $('reject').addEventListener('click', decide(false));
       $('districts').addEventListener('change', () => begin(Number($('districts').value)));
       $('start').addEventListener('click', async () => {

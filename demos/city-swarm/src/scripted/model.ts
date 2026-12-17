@@ -288,7 +288,7 @@ function integrator(t: ReturnType<typeof turn>): AssistantMessage {
   if (t.task === 'deploy') {
     const deployed = t.last('deploy');
     if (deployed === undefined) return call([['deploy', { task: t.task }]], 'Approved: publishing the game.');
-    return say(`Swarm City is ${deployed.result}.`);
+    return say(`SwarmCity2000 is ${deployed.result}.`);
   }
   const ran = t.last('run');
   if (ran === undefined)

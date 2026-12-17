@@ -30,6 +30,9 @@ The rules that matter most here:
    turn fails. Start no child process from the swarm itself: it forks the swarm's memory, gigabytes at that size.
    Commands go through `Sandbox.exec`, which hands them to `src/runner.ts`.
 
+`src/chaos.ts` crashes agents mid-turn on purpose (the **Crash 10 agents** button): a turn's own work must stop with
+its attempt, so give slow work the abort signal pi or the attempt hands it.
+
 The model is scripted (`src/scripted/model.ts`): its turns are worked out from the task's brief and the tool results
 so far, so a change to a tool's arguments or result needs the same change there. Never commit model API keys: they
 come from the environment.

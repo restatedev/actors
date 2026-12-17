@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Swarm City</title>
+    <title>SwarmCity2000</title>
     <style>
       body {
         margin: 0;
@@ -133,9 +133,15 @@
       };
       // How a district under way shows on the land: amber while it is built, blue while it is inspected, red while its
       // builder fixes what the inspector sent back. A district not started yet is dimmed.
-      const STATUS = { building: [245, 177, 66], inspecting: [76, 141, 255], fixing: [255, 93, 108] };
+      // A district whose agent crashed is dark until the agent is back, then green for a moment.
+      const STATUS = {
+        building: [245, 177, 66],
+        inspecting: [76, 141, 255],
+        fixing: [255, 93, 108],
+        back: [60, 207, 142],
+      };
       // On the dashboard's stage (`?stage&districts=N`), each of those plots also shows its agent at work.
-      const AGENT = { building: '🔨', inspecting: '🔍', fixing: '🔧' };
+      const AGENT = { building: '🔨', inspecting: '🔍', fixing: '🔧', crashed: '💥', back: '⚡' };
       const query = new URLSearchParams(location.search);
       const STAGE = query.has('stage');
       if (STAGE) document.body.classList.add('stage');
@@ -321,17 +327,25 @@
               g.fillRect(p.x * T, p.y * T, p.w * T, p.h * T);
               continue;
             }
-            const [r, gr, b] = STATUS[s];
-            g.fillStyle = `rgba(${r},${gr},${b},${0.22 + 0.2 * pulse})`;
-            g.fillRect(p.x * T, p.y * T, p.w * T, p.h * T);
-            g.strokeStyle = `rgb(${r},${gr},${b})`;
-            g.lineWidth = 2;
-            g.strokeRect(p.x * T + 1, p.y * T + 1, p.w * T - 2, p.h * T - 2);
+            if (s === 'crashed') {
+              g.fillStyle = 'rgba(8,8,12,0.78)';
+              g.fillRect(p.x * T, p.y * T, p.w * T, p.h * T);
+              g.strokeStyle = '#ff3b4d';
+              g.lineWidth = 3;
+              g.strokeRect(p.x * T + 1.5, p.y * T + 1.5, p.w * T - 3, p.h * T - 3);
+            } else {
+              const [r, gr, b] = STATUS[s] ?? STATUS.building;
+              g.fillStyle = `rgba(${r},${gr},${b},${0.22 + 0.2 * pulse})`;
+              g.fillRect(p.x * T, p.y * T, p.w * T, p.h * T);
+              g.strokeStyle = `rgb(${r},${gr},${b})`;
+              g.lineWidth = s === 'back' ? 3 : 2;
+              g.strokeRect(p.x * T + 1, p.y * T + 1, p.w * T - 2, p.h * T - 2);
+            }
             if (STAGE && Math.min(p.w, p.h) * T * scale >= 40) {
               g.font = `${Math.round(Math.min(p.w, p.h) * T * 0.46)}px serif`;
               g.textAlign = 'center';
               g.textBaseline = 'middle';
-              g.fillText(AGENT[s], (p.x + p.w / 2) * T, (p.y + p.h / 2) * T + 1);
+              g.fillText(AGENT[s] ?? '', (p.x + p.w / 2) * T, (p.y + p.h / 2) * T + 1);
             }
           }
         }

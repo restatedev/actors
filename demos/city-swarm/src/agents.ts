@@ -1,5 +1,5 @@
 /**
- * The agents: pi on four actors, one per role. The board starts an agent by sending a task to `run` at the agent's
+ * The agents: pi on seven actors, one per role. The board starts an agent by sending a task to `run` at the agent's
  * key (`<run>:build:mill`, say), so every agent is a key with its own conversation, in its own database, and its own
  * sandbox. A task sent to a key that already ran one (the fix of a building, to the coder that built it) reaches an
  * agent that remembers its earlier work.
@@ -14,6 +14,13 @@ import { sandboxFor } from './sandbox.ts';
 import { scriptedModels } from './scripted/model.ts';
 import { deploy, postTasks, readFile, runCommand, submit, verdict, writeFile } from './tools.ts';
 import { trace } from './trace.ts';
+
+/**
+ * The turns under way in this process, by agent key, each with the way to crash it ([`chaos.ts`](./chaos.ts)): a crash
+ * fails the turn's attempt, as the death of the agent's machine would, and Restate retries it after the delay that the
+ * error names. Only this process's own turns, which is all a crash needs.
+ */
+export const turns = new Map<string, (error: Error) => void>();
 
 /** The model the agents use: scripted unless REAL_MODEL is set (then pi-ai's provider reads OPENAI_API_KEY). */
 const MODEL = 'openai/gpt-6-sol';
@@ -61,13 +68,20 @@ function agentActor(role: Exclude<Role, 'person'>, agent: PiAgent) {
             await ctx.db.execute('INSERT INTO pulls (invocation) VALUES (?)', [ctx.invocation.id]);
           }
           let answer: string;
+          // The turn, which a crash can end: the attempt fails, and what it was doing stops with it (its model request
+          // and its command follow the attempt's abort signal), so nothing waits for the turn's own promise any more.
+          const crashed = new Promise<never>((_, crash) => turns.set(ctx.key, crash));
+          const asking = agent.ask(ctx, brief(role, { ...task, brief: task.brief ?? null }));
+          asking.catch(() => {});
           try {
-            answer = await agent.ask(ctx, brief(role, { ...task, brief: task.brief ?? null }));
+            answer = await Promise.race([asking, crashed]);
           } catch (error) {
             // A turn that cannot go on (its model failed for good): settle the task as failed, below, rather than
-            // leave the board waiting for it.
+            // leave the board waiting for it. Any other failure, a crash included, is retried.
             if (!(error instanceof restate.TerminalError)) throw error;
             answer = `The turn failed: ${error.message}`;
+          } finally {
+            turns.delete(ctx.key);
           }
           // A turn that ended without finishing its task: the board marks it failed rather than wait for it. A send,
           // not a call: the agent has nothing to wait for, and hundreds of agents end their turns at once.

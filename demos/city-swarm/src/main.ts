@@ -8,5 +8,6 @@
 import * as restate from '@restatedev/actors';
 import { builder, coder, inspector, integrator, planner, reviewer, surveyor } from './agents.ts';
 import { board } from './board.ts';
+import { chaos } from './chaos.ts';
 
-await restate.serve(board, planner, coder, reviewer, surveyor, builder, inspector, integrator);
+await restate.serve(board, planner, coder, reviewer, surveyor, builder, inspector, integrator, chaos);
