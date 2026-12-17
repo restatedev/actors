@@ -230,13 +230,12 @@ About 450 tasks at 200 districts, about 2,100 at 1000.
 - **Restate UI:** on a crashed builder it shows **Backing off**, _the agent crashed_, and attempt 1's timeline,
   including `set("pulled")`.
 
-**Not verified on the final code:**
+**Also verified at 1000 districts** (the run recorded for the video, on one swarm process):
 
-- **1000 districts.** The last 1000 runs were on earlier code: deployed in about 300 s, 2,096/2,096 tasks, peak 846,
-  10 back. Expect about 250 s on one swarm process, with a stall of about 15 s when about 500 agents start at once.
-- **Video.** The latest one, `swarmcity2000-1000.mp4` (2:55), was recorded from `65421e0`, before this round of
-  fixes. It still shows the old problems: the close-up on 0-placed districts, the brief "back" message, and the
-  vanishing live card.
+- 2,096/2,096 tasks, 2,035 sandboxes, about 840 agents at once.
+- 10 crashed and 10 back; 0 tasks started twice; 0 completed model requests sent again.
+- Crash 10 agents with 846 at work answers in about 5 s, because the swarm's process is busy. The dashboard used to
+  give up after 4 s with a 502, though the crash still went through; button calls now wait up to 30 s.
 
 ## 6. Moving to Modal
 
@@ -320,10 +319,13 @@ the Modal secret, never in the repo.
 
 These live only in the cloud session's scratchpad, which disappears with that container:
 
-- **The video:** `swarmcity2000-1000.mp4` (2:55, 97 MB, from `65421e0`), already sent in chat.
+- **The video,** sent in chat: `swarmcity2000.mp4` (1:29, 2560×1440, no captions, a small ×N badge on the sped-up
+  parts), `swarmcity2000-clean.mp4` (the same cut with no overlay) and `swarmcity2000.srt` (the voice-over script,
+  timed to the cut).
 - **Recording scripts:**
   - a Playwright drive script: builds a city, crashes 10, approves, takes screenshots;
-  - the video recorder (`record7.mjs`) and the ffmpeg edit (`edit.sh`).
+  - the recorder (`record8.mjs`: headful Chromium on Xvfb, captured by ffmpeg at 30 fps) and the edit
+    (`mkedit8.mjs`, `mksrt.mjs`, `edit.sh`).
 
   Ask the cloud session to commit them if you want to re-record from the laptop.
 

@@ -78,13 +78,17 @@ interface Run {
 
 const runs = new Map<string, Run>();
 
-async function ingress(path: string, body: unknown): Promise<any> {
+/**
+ * A call through Restate's ingress. If the process serving it dies mid-request, Restate holds the call, so each
+ * call gives up after `timeout`: the poll of `changes` after 4 s, to poll again; a button's handler (crash runs in
+ * the swarm's process, busy with hundreds of turns at a thousand districts) after 30 s.
+ */
+async function ingress(path: string, body: unknown, timeout = 30_000): Promise<any> {
   const response = await fetch(`${INGRESS}/${path}`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(body),
-    // A view runs in the board's process: if it dies mid-request, Restate holds the call.
-    signal: AbortSignal.timeout(4_000),
+    signal: AbortSignal.timeout(timeout),
   });
   const text = await response.text();
   if (!response.ok) throw new Error(`${path}: ${response.status} ${text}`);
@@ -129,7 +133,8 @@ async function follow(name: string): Promise<Run> {
     r.boardUp = await listening(BOARD);
     if (!r.boardUp) return;
     // A read that fails (the board busy past the timeout) leaves the run as it was, for the next poll to catch up.
-    const changes = await ingress(`board/${name}/changes`, { since: r.version, event: r.event }).catch(() => null);
+    const since = { since: r.version, event: r.event };
+    const changes = await ingress(`board/${name}/changes`, since, 4_000).catch(() => null);
     if (changes === null) return;
     for (const t of changes.tasks as TaskRow[]) r.tasks.set(t.id, t);
     r.events = [...r.events, ...changes.events].slice(-60);
