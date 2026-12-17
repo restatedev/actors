@@ -29,12 +29,16 @@ for the limits that have one.
   callbacks, and hooks open the spans without running the tool body inside them, so Restate's UI renders a tool's calls
   and commits alongside the `tool` span. Today: wrap work inside the tool in `ctx.span` to nest its actions under a
   span.
+- **A view that reads history fails once it outlives the handlers' second checkpoint** (S-6, T-49). A view reads the
+  database as of its start; once the handlers have checkpointed twice since, its next read fails ("is gone") and Restate
+  retries the view. A view that boots OpenCode takes longer than one that reads pi or LangGraph, so it is the more
+  exposed. Today: keep a history view to reading and returning.
 
 ## pi
 
-- **`messages` cannot run in a view once pi's tables exist** (T-6). On an unwritten key `messages` returns `[]` without
-  writing, but once pi's tables exist `SqliteStorage.open` runs its migrations transaction when opening, which a view's
-  read-only database refuses. Today: read history in a handler, or record what a view needs in your own table.
+- **During a tool call, `messages` gives the call a placeholder result** (T-49). pi closes a tool call that has no
+  result yet with "Tool result unavailable: history ends before this call completed." as it reads; nothing stores it.
+  `transcript` shows the call without it. Today: treat that text as "still running".
 - **A run left by a killed invocation, or by a cancellation `ask` did not observe, finishes on the next message**
   (T-12, C-7, C-8). If an invocation is killed mid-turn in Restate and never retried, pi finishes that left run when
   the next message is submitted, re-running any `replay: 'safe'` tool call under the same call id in the new
@@ -115,10 +119,6 @@ for the limits that have one.
 - **A key keeps the `model` and `agent` from its first turn.** `options.model` and `options.agent` are applied when
   `ses_main` is created on a key's first `ask`; deploying or calling `ask` later with different values does not update
   existing keys.
-- **`messages()` cannot run in a view once OpenCode's tables exist** (T-6, T-44, A-53). On an unwritten key `messages`
-  returns `[]` without writing, but once OpenCode's tables exist booting OpenCode runs its SQLite migrations on the
-  `opencode` database, which a view's read-only database refuses. Today: call `agent.messages(ctx)` (or `messages(ctx)`)
-  from a handler.
 - **A cut-off tool call is not re-run directly; the model decides whether to call it again** (T-41, U-9, U-10, A-56).
   OpenCode keeps model steps and tool runs alive, so tools do not suspend. After a crash, `SessionRestart` marks the
   cut-off call as interrupted, appends a synthetic restart notice, and makes one model request (`Tool.durable` and

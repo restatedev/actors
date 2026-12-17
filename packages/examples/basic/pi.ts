@@ -67,7 +67,8 @@ const assistant = restate.actor({
   name: 'assistant',
   handlers: {
     chat: (ctx, message: string) => agent.ask(ctx, message),
-    // A handler, not a view: pi runs migrations when opening storage, which a view's read-only database refuses.
+  },
+  views: {
     history: (ctx) => agent.transcript(ctx),
   },
 });

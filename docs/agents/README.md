@@ -90,7 +90,7 @@ sequenceDiagram
 - Put whatever a waiting turn awaits on another target — a workflow, another key, or another service
   ([tools](tools.md#waiting-for-a-person)). A handler on the same key waits in the queue behind the suspended turn.
 - Implement a Stop button as a view so it runs beside the turn ([turns](turns.md#stopping-a-turn)).
-- A handler that reads the key's history waits until the turn ends; a view runs immediately
+- Read the key's history in a view, which runs immediately; a handler waits until the turn ends
   ([conversations](conversations.md)).
 
 ## What this package does not give

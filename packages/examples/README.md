@@ -17,12 +17,10 @@ The framework examples use each framework's own API, with
 [`@restatedev/agents`](../agents/README.md) for its storage and for what a
 turn needs to survive a crash and to stop. Each defines an `assistant` actor
 with a `chat` handler that answers a message once per invocation, and a
-`history` that reads the framework's own history back: pi's a handler, which
-gives the user's and the assistant's messages with their text, and each tool
-the assistant called (pi's system prompt and the tools' results are left out);
-LangGraph's a view, which gives the same rows (the tools' results are left
-out), and does not wait for a running turn; OpenCode's a handler, which gives
-the same rows from OpenCode's messages. The `book_room` tool books rooms
+view `history` that reads the framework's own history back without waiting
+for a running turn: pi's gives the user's and the assistant's messages with
+their text, and each tool the assistant called (pi's system prompt and the
+tools' results are left out); LangGraph's and OpenCode's give the same rows. The `book_room` tool books rooms
 through another actor, `bookings`, whose view `list` lists the bookings it
 recorded, one per booking however often the turn was retried. In pi and
 LangGraph, `ask` keeps each model request alive, and the tools await `ctx.rpc`

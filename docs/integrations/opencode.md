@@ -154,8 +154,10 @@ history: (ctx) => agent.transcript(ctx),
 OpenCode or writing anything). Once OpenCode's tables exist, they boot OpenCode without calling `SessionRestart.sweep()`,
 so reading history never resumes or modifies a cut-off turn.
 
-Define `history` as a **handler**, not a view: once OpenCode's tables exist, booting OpenCode runs its SQLite migrations
-on the `opencode` database, and a view's read-only database refuses writes.
+Read history in a view. A view does not wait for a turn running on the key, so a chat UI sees the session while the
+agent works on it: the user's message, then the assistant's text and the tool in state `running`. Booting OpenCode runs
+its SQLite migrations on the `opencode` database; in a view they apply to the view's session only and are never stored.
+The same calls work in a handler, which waits until a running or suspended turn on the key finishes.
 
 ## Tools
 
@@ -265,17 +267,17 @@ See [turns](../agents/turns.md) for a comparison with pi and LangGraph.
 
 ## Exports and options
 
-| Name                        | What it is                                                                                                              |
-| --------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `opencode(options?)`        | Configure an OpenCode agent once at module scope, returning `{ ask, open, messages, transcript }`.                      |
-| `messages(ctx, options?)`   | The session's stored `OpenCodeMessage[]` in ascending order, `[]` before the first turn (without booting or migrating). |
-| `transcript(ctx, options?)` | The session as plain `{ role, text }` `TranscriptEntry[]`, `[]` before the first turn (without booting or migrating).   |
-| `OpenCodeOptions`           | Configuration: `config`, `model`, `agent`, `plugins`, `fetch`.                                                          |
-| `OpenCodeAgent`             | Configured agent handle returned by `opencode()`: `{ ask, open, messages, transcript }`.                                |
-| `OpenCodeSession`           | Scoped `AsyncDisposable` host returned by `agent.open(ctx)`: `{ session, ask, messages, transcript, close }`.           |
-| `AskOptions`                | Per-turn options: `requestId` (default `ctx.invocation.id`).                                                            |
-| `OpenCodeMessage`           | Alias for OpenCode's `SessionMessage.Info`.                                                                             |
-| `TranscriptEntry`           | `{ role: 'user' \| 'assistant' \| 'tool call', text: string }`.                                                         |
+| Name                        | What it is                                                                                                                         |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `opencode(options?)`        | Configure an OpenCode agent once at module scope, returning `{ ask, open, messages, transcript }`.                                 |
+| `messages(ctx, options?)`   | The session's stored `OpenCodeMessage[]` in ascending order, in a handler or a view; `[]` before the first turn (without booting). |
+| `transcript(ctx, options?)` | The session as plain `{ role, text }` `TranscriptEntry[]`, in a handler or a view; `[]` before the first turn (without booting).   |
+| `OpenCodeOptions`           | Configuration: `config`, `model`, `agent`, `plugins`, `fetch`.                                                                     |
+| `OpenCodeAgent`             | Configured agent handle returned by `opencode()`: `{ ask, open, messages, transcript }`.                                           |
+| `OpenCodeSession`           | Scoped `AsyncDisposable` host returned by `agent.open(ctx)`: `{ session, ask, messages, transcript, close }`.                      |
+| `AskOptions`                | Per-turn options: `requestId` (default `ctx.invocation.id`).                                                                       |
+| `OpenCodeMessage`           | Alias for OpenCode's `SessionMessage.Info`.                                                                                        |
+| `TranscriptEntry`           | `{ role: 'user' \| 'assistant' \| 'tool call', text: string }`.                                                                    |
 
 | Option    | Required | Purpose                                                                                                                                                                                                                                                                                                                  |
 | --------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
